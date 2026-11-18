@@ -57,7 +57,7 @@ fi
 #   NETRC=/data/scratch/$USER/.netrc .venv_isaacsim/bin/wandb login && chmod 600 /data/scratch/$USER/.netrc
 export NETRC="${NETRC:-/data/scratch/$USER/.netrc}"
 WANDB=()
-if grep -q api.wandb.ai "$NETRC" 2>/dev/null || [ -n "${WANDB_API_KEY:-}" ]; then
+if grep -qE "machine (api\.wandb\.ai|api\.forge\.coreweave\.com)" "$NETRC" 2>/dev/null || [ -n "${WANDB_API_KEY:-}" ]; then
     WANDB=(--wandb_activate --wandb_project play_pretraining --wandb_group "${WANDB_GROUP:-flexiv_left_dr}"
            --wandb_name "${RUN_BASE}_${SLURM_JOB_ID:-local}")
 fi
