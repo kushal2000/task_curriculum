@@ -18,7 +18,7 @@ fi
 
 CHUNKS="${CHUNKS:-4}"
 RUN_BASE="${RUN_BASE:-play_flexiv_left_dr}"
-PARTITION="${PARTITION:-vision-pulkitag-h100}"
+PARTITION="${PARTITION:-vision-pulkitag-l40s,vision-pulkitag-h100,vision-pulkitag-a100}"   # first free
 DEP=()
 for i in $(seq 1 "$CHUNKS"); do
     JID=$(TC_ROOT="$PWD" WRENCH_DR=on sbatch --parsable --job-name="${RUN_BASE}_c${i}" --partition="$PARTITION" \

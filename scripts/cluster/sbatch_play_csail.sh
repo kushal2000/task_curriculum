@@ -6,7 +6,7 @@
 #     a checkpoint, this one restores the newest (--checkpoint_load_mode resume: weights, optimizer,
 #     epoch/frame counters).
 #   * no --capture_viewer: it loads meshes from GitHub at this branch, and this branch is not pushed.
-#   * wandb only if this account is logged in (~/.netrc); otherwise tensorboard in the run folder.
+#   * wandb only if logged in ($NETRC, default /data/scratch/$USER/.netrc); otherwise tensorboard only.
 #
 #   sbatch scripts/cluster/sbatch_play_csail.sh flexiv_wuji_human_like play_flexiv_left_dr [overrides...]
 #   (normally through submit_play_flexiv_left_dr.sh, which chains several chunks)
@@ -53,8 +53,11 @@ if [ -n "$LAST_CKPT" ]; then
     RESUME=(--checkpoint "$LAST_CKPT" --checkpoint_load_mode resume)
 fi
 
+# Compute nodes cannot read the AFS home, so the wandb login lives in scratch:
+#   NETRC=/data/scratch/$USER/.netrc .venv_isaacsim/bin/wandb login && chmod 600 /data/scratch/$USER/.netrc
+export NETRC="${NETRC:-/data/scratch/$USER/.netrc}"
 WANDB=()
-if grep -q api.wandb.ai ~/.netrc 2>/dev/null || [ -n "${WANDB_API_KEY:-}" ]; then
+if grep -q api.wandb.ai "$NETRC" 2>/dev/null || [ -n "${WANDB_API_KEY:-}" ]; then
     WANDB=(--wandb_activate --wandb_project play_pretraining --wandb_group "${WANDB_GROUP:-flexiv_left_dr}"
            --wandb_name "${RUN_BASE}_${SLURM_JOB_ID:-local}")
 fi
