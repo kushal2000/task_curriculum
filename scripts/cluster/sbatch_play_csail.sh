@@ -64,6 +64,10 @@ fi
 
 export OMNI_KIT_ACCEPT_EULA=YES
 export PYTHONUNBUFFERED=1
+# Shared nodes: /tmp/isaaclab can belong to another user (Isaac Lab logs to $TMPDIR/isaaclab/logs).
+export TMPDIR="/tmp/${USER}_${SLURM_JOB_ID:-local}"
+mkdir -p "$TMPDIR"
+trap 'rm -rf "$TMPDIR"' EXIT
 echo "[train] robot=$ROBOT task=$TASK run=$RUN_BASE dir=$RUN_DIR seed=$SEED envs=$ENVS wrench_dr=$WRENCH_DR host=$(hostname)"
 echo "[train] commit=$(git rev-parse --short HEAD) dirty=$(test -n "$(git status --porcelain)" && echo YES || echo no)"
 echo "[train] resume=${LAST_CKPT:-none} wandb=${WANDB[*]:-off} overrides=${OVERRIDES[*]:-none}"
