@@ -57,7 +57,7 @@ def run(env_cfg, agent_cfg) -> None:
     canon_names = [None] * len(lab_names)
     for j, name in enumerate(lab_names):
         canon_names[int(perm[j])] = name
-    hand_ids = inner._hand_joint_ids
+    hand_ids = [int(j) for j in inner._hand_joint_ids]   # a list in this env, a tensor elsewhere
     lo, hi = inner._hand_lower[0], inner._hand_upper[0]
     origin = inner.scene.env_origins[0]
 
@@ -97,7 +97,7 @@ def run(env_cfg, agent_cfg) -> None:
     settle(q0_hand)
     base = {"q_canon": _l(q_canon()), **frames()}
     probes = []
-    for k, lab_j in enumerate(hand_ids.tolist()):
+    for k, lab_j in enumerate(hand_ids):
         target = q0_hand.clone()
         target[k] = torch.clamp(q0_hand[k] + args_cli.delta, lo[k], hi[k])
         settle(target)
