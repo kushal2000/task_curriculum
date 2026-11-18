@@ -1,0 +1,81 @@
+#!/bin/bash
+# sbatch_play_scratch.sh's Play recipe on the MIT CSAIL cluster (slurm-login), one <=2-day chunk of a
+# resumable chain. Same task, SAPG config, env count, seed and DR as sbatch_play_scratch.sh. What changes:
+#   * partition / GPU / paths: CSAIL's vision-pulkitag-* partitions, which cap a job at 2 days.
+#   * resume: every chunk of one run writes under runs/<RUN_BASE>/<job id>/. If an earlier chunk left
+#     a checkpoint, this one restores the newest (--checkpoint_load_mode resume: weights, optimizer,
+#     epoch/frame counters).
+#   * no --capture_viewer: it loads meshes from GitHub at this branch, and this branch is not pushed.
+#   * wandb only if this account is logged in (~/.netrc); otherwise tensorboard in the run folder.
+#
+#   sbatch scripts/cluster/sbatch_play_csail.sh flexiv_wuji_human_like play_flexiv_left_dr [overrides...]
+#   (normally through submit_play_flexiv_left_dr.sh, which chains several chunks)
+#
+#SBATCH --job-name=play_csail
+#SBATCH --partition=vision-pulkitag-h100
+#SBATCH --account=vision-pulkitag
+#SBATCH --qos=vision-pulkitag-main
+#SBATCH --time=2-00:00:00
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=80G
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --output=slurm_logs/%x_%j.out
+#SBATCH --error=slurm_logs/%x_%j.out
+set -uo pipefail
+TC_ROOT="${TC_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
+cd "$TC_ROOT"
+mkdir -p slurm_logs runs
+
+ROBOT="${1:?usage: sbatch_play_csail.sh flexiv_wuji_human_like|flexiv_wuji_right_human_like RUN_BASE [overrides...]}"
+case "$ROBOT" in
+    flexiv_wuji_human_like) TASK=Isaacsimenvs-PlayFlexivWujiHumanLike-Direct-v0 ;;
+    flexiv_wuji_right_human_like) TASK=Isaacsimenvs-PlayFlexivWujiRightHumanLike-Direct-v0 ;;
+    *) echo "unknown robot $ROBOT" >&2; exit 2 ;;
+esac
+RUN_BASE="${2:?run name}"
+OVERRIDES=("${@:3}")
+SEED="${SEED:-42}"
+ENVS="${ENVS:-24576}"
+WRENCH_DR="${WRENCH_DR:-on}"
+case "$WRENCH_DR" in
+    off) WRENCH=(env.domain_randomization.force_scale=0.0 env.domain_randomization.torque_scale=0.0) ;;
+    on) WRENCH=() ;;
+    *) echo "WRENCH_DR must be on or off, got $WRENCH_DR" >&2; exit 2 ;;
+esac
+
+RUN_DIR="runs/${RUN_BASE}/${SLURM_JOB_ID:-local}"
+# Newest checkpoint from any earlier chunk of this run (last_* every save_frequency epochs, plus best).
+RESUME=()
+LAST_CKPT="$(ls -t runs/"${RUN_BASE}"/*/*/nn/*.pth 2>/dev/null | head -1 || true)"
+if [ -n "$LAST_CKPT" ]; then
+    RESUME=(--checkpoint "$LAST_CKPT" --checkpoint_load_mode resume)
+fi
+
+WANDB=()
+if grep -q api.wandb.ai ~/.netrc 2>/dev/null || [ -n "${WANDB_API_KEY:-}" ]; then
+    WANDB=(--wandb_activate --wandb_project play_pretraining --wandb_group "${WANDB_GROUP:-flexiv_left_dr}"
+           --wandb_name "${RUN_BASE}_${SLURM_JOB_ID:-local}")
+fi
+
+export OMNI_KIT_ACCEPT_EULA=YES
+export PYTHONUNBUFFERED=1
+echo "[train] robot=$ROBOT task=$TASK run=$RUN_BASE dir=$RUN_DIR seed=$SEED envs=$ENVS wrench_dr=$WRENCH_DR host=$(hostname)"
+echo "[train] commit=$(git rev-parse --short HEAD) dirty=$(test -n "$(git status --porcelain)" && echo YES || echo no)"
+echo "[train] resume=${LAST_CKPT:-none} wandb=${WANDB[*]:-off} overrides=${OVERRIDES[*]:-none}"
+nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+
+.venv_isaacsim/bin/python -m isaacsimenvs.train \
+    --task "$TASK" \
+    --agent rl_games_sapg_cfg_entry_point \
+    --headless \
+    "${RESUME[@]}" \
+    "${WANDB[@]}" \
+    "${WRENCH[@]}" \
+    "hydra.run.dir=${RUN_DIR}" \
+    "env.scene.num_envs=${ENVS}" \
+    "agent.params.config.name=0_${RUN_BASE}" \
+    "agent.params.seed=${SEED}" \
+    "${OVERRIDES[@]}"
+echo "[train] exit=$?"
