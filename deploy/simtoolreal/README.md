@@ -144,7 +144,8 @@ Everything else is unchanged:
 - Home pose is the right's: at joint 7 = 120 deg the left palm also faces the table (checked with the
   URDF FK and in the sim).
 - robot.py reads the hand's side from its firmware and refuses a mismatch (`robot.check_side=false` skips it).
-- Hand gains: no left sysid yet, so the right hand's `robot.hand_kt` is used (same motors and gearing).
+- Hand gains: per side in `config.yaml` (`robot.hand_gains.left` / `.right`), picked by `robot.side`. The left
+  hand's are its own sysid fit (`left_hand_sysid_WH2JA01260828013.yaml` has the details).
 - run.py refuses `robot.side=left` with the right hand's default `policy.checkpoint` / `policy.config`, and a
   `policy.config` whose experiment name is the other hand's: both hands take the same 134 obs and 27 actions,
   so nothing else would catch a right policy on the left hand.
@@ -277,7 +278,7 @@ rollout (32 MB) is gitignored, so it runs only where the rollout is.
 - perception.py has run on the robot PC (D415, 640 x 480: 60 Hz, ~12 ms from frame to pose), but
   only on a mask of the empty foam pad, not on the eraser. On its first run with the eraser, check in
   the viewer that the tracked mesh sits on the real object.
-- Hand gains: converted with the sysid's per-joint Kt (`robot.hand_kt`); not yet checked on the robot
+- Hand gains: converted with the sysid's per-joint Kt (`robot.hand_gains.<side>.kt`); not yet checked on the robot
   that the hand tracks like the sim.
 - Hand velocity: `hand_velocity()` in robot.py is a placeholder (a position difference) until it is
   measured on the hand.

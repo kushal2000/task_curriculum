@@ -4,4 +4,4 @@
 [submodule "third_party/aiowuji"]
 	path = third_party/aiowuji
 	url = https://github.com/Halo123188/aiowuji
-	branch = yiboc-deployment
+	branch = joy_left_deployment

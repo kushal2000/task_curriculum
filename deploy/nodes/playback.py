@@ -154,7 +154,8 @@ def main() -> None:
         finally:
             busy.release()
 
-    print(f"[playback] http://localhost:{cfg.viewer.port}", flush=True)
+    # viser moves to the next free port when viewer.port is taken (e.g. by a live viewer.py)
+    print(f"[playback] http://localhost:{server.get_port()}", flush=True)
     shown, camera_seq, dt = None, None, 1.0 / cfg.viewer.hz
     while True:
         t_tick = time.perf_counter()

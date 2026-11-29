@@ -22,7 +22,7 @@ limp. The Flexiv E-stop stops only the arm; this node then stops the hand.
 
 Gains: the arm runs aioflexiv's joint impedance, tau = kp (q* - q) - kd dq (Flexiv adds gravity),
 with the sim's kp, kd (Nm/rad). The Wuji firmware takes A/rad: kp, kd = sim / (hand_kp/kd_scale x Kt),
-Kt per joint from the aiowuji sysid (robot.hand_kt).
+Kt per joint from the aiowuji sysid (robot.hand_gains.<side>, or robot.hand_kt).
 
 Side: the spec's hand joint names (r_* / l_*) say which hand the policy was trained for. Both hands
 take the same 20 targets in the same order and sign (aiowuji thumb_S1 ... pinky_S4, + = flexion), so
@@ -79,16 +79,35 @@ def open_hand(cfg, spec, never_enable: bool = False):
         if name not in JOINT_NAMES:
             raise SystemExit(f"[robot] robot.hand_effort_limit_joints: unknown joint {name!r}; one of {JOINT_NAMES}")
         effort[JOINT_NAMES.index(name)] = float(amps)
-    hand_kt = dict(cfg.hand_kt or {})
+    kp_scale, kd_scale, hand_kt, where = hand_gains(cfg, spec_side(spec))
     if set(hand_kt) != set(JOINT_NAMES):
-        raise SystemExit(f"[robot] robot.hand_kt needs exactly the aiowuji joints {JOINT_NAMES}; got {sorted(hand_kt)}")
+        raise SystemExit(f"[robot] {where}kt needs exactly the aiowuji joints {JOINT_NAMES}; got {sorted(hand_kt)}")
     kt = np.array([float(hand_kt[n]) for n in JOINT_NAMES])     # N m/A
-    if spec_side(spec) == "left":
-        print("[robot] left hand: using robot.hand_kt as configured (the right hand's sysid unless "
-              "overridden; no left fit yet)", flush=True)
-    return WujiController(serial, kp=spec["stiffness"][HAND] / (cfg.hand_kp_scale * kt),
-                          kd=spec["damping"][HAND] / (cfg.hand_kd_scale * kt), effort_limit=effort,
-                          dry_run=cfg.hand == "dry_run" or never_enable)
+    print(f"[robot] hand gains from {where.rstrip('.')}: kp_scale {kp_scale:g}, kd_scale {kd_scale:g}", flush=True)
+    # Firmware joint feed-forward lives in the hand's RAM (it cannot be read back, and a sysid run
+    # leaves it off until the hand is power-cycled), so set it on every start. None leaves it as is.
+    feed_forward = cfg.get("hand_feed_forward", None)
+    if feed_forward is not None and not isinstance(feed_forward, bool):
+        raise SystemExit(f"[robot] robot.hand_feed_forward must be true, false or null; got {feed_forward!r}")
+    return WujiController(serial, kp=spec["stiffness"][HAND] / (kp_scale * kt),
+                          kd=spec["damping"][HAND] / (kd_scale * kt), effort_limit=effort,
+                          feed_forward=feed_forward, dry_run=cfg.hand == "dry_run" or never_enable)
+
+
+def hand_gains(cfg, side: str):
+    """(kp_scale, kd_scale, {joint: Kt}, where) for this hand: robot.hand_gains.<side> when the config
+    has per-side blocks, else the flat robot.hand_kp_scale / hand_kd_scale / hand_kt."""
+    if cfg.get("hand_gains") is None:
+        return (float(cfg.hand_kp_scale), float(cfg.hand_kd_scale), dict(cfg.hand_kt or {}),
+                "robot.hand_")
+    stale = [k for k in ("hand_kp_scale", "hand_kd_scale", "hand_kt") if cfg.get(k) is not None]
+    if stale:  # an old override string; with per-side blocks it would be silently ignored
+        raise SystemExit(f"[robot] robot.{stale[0]} is not used here: the gains are per side, "
+                         f"robot.hand_gains.{side}.{{kp_scale,kd_scale,kt}}")
+    if side not in cfg.hand_gains:
+        raise SystemExit(f"[robot] robot.hand_gains has no {side!r} block")
+    g = cfg.hand_gains[side]
+    return float(g.kp_scale), float(g.kd_scale), dict(g.kt or {}), f"robot.hand_gains.{side}."
 
 
 def spec_side(spec) -> str:

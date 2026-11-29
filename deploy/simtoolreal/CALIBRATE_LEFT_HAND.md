@@ -125,7 +125,7 @@ $PY scripts/sysid_fit.py logs/sysid-<time 1>:fingers-up logs/sysid-<time 2>:palm
 
 ## 5. Use the values in deploy
 
-Print them as one line of config overrides, after a comment line with the left/right Kt ratio per joint:
+Print them as `config.yaml`'s `robot.hand_gains.left` block, after a comment line with the left/right Kt ratio per joint:
 
 ```bash
 cd ../..   # repo root
@@ -137,17 +137,17 @@ assert p["handedness"] == "left", p["handedness"]
 right = OmegaConf.load("deploy/simtoolreal/config.yaml").robot
 law = p["firmware_law"]
 print(f"# hand {p['hand_sn']}, firmware {p['firmware']}, mounts {[r['mount'] for r in p['runs']]}")
-print("# Kt left/right: " + ", ".join(f"{n} {j['gear'] / right.hand_kt[n]:.2f}" for n, j in p["joints"].items()))
-print(f"robot.hand_kp_scale={law['kp_scale']:.4f} robot.hand_kd_scale={law['kd_scale']:.4f} "
-      + " ".join(f"robot.hand_kt.{n}={j['gear']:.4f}" for n, j in p["joints"].items()))
+print("# Kt left/right: " + ", ".join(f"{n} {j['gear'] / right.hand_gains.right.kt[n]:.2f}" for n, j in p["joints"].items()))
+print(f"    left:\n      kp_scale: {law['kp_scale']:.4f}\n      kd_scale: {law['kd_scale']:.4f}\n      kt:")
+print("\n".join(f"        {n}: {j['gear']:.4f}" for n, j in p["joints"].items()))
 EOF
 ```
 
-- **Where to put them:** add them to the left-hand commands (4c in `HARDWARE_CHECKS.md`) as overrides.
+- **Where to put them:** replace the `left:` block under `robot.hand_gains` in `config.yaml`. `robot.side=left` picks
+  it; one value can still be overridden on the command line, e.g. `robot.hand_gains.left.kt.thumb_S2=0.3`.
 - **Recommended:** keep the fit's folder, and record the hand's serial number, the firmware version and the date
   next to the values, as the right hand's comment in `config.yaml` does.
-- **Don't edit `config.yaml`'s `hand_kt` in place.** Those are the right hand's values and the right hand still uses
-  them. A per-side `hand_kt` block, picked by `robot.side`, would make this automatic.
+- **Don't touch the `right:` block.** The right hand still uses it.
 
 ## 6. After the values change
 

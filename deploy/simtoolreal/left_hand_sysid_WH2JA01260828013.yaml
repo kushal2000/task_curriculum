@@ -1,43 +1,47 @@
-# Left Wuji Hand 2 sysid fit: hand WH2JA01260828013, firmware 2.13.1, fitted 2026-11-21.
-# Same layout as config.yaml's robot block. config.yaml is unchanged (it keeps the right hand's values);
-# pass these as overrides on the left-hand run.py commands:
+# Left Wuji Hand 2 sysid fit: hand WH2JA01260828013, firmware 2.13.1, fitted 2026-11-28.
+# These values are the default: config.yaml's robot.hand_gains.left (picked by robot.side=left) holds
+# the same numbers, so no overrides are needed. This file keeps the fit's record; its robot block is
+# in the old flat layout (hand_kp_scale / hand_kd_scale / hand_kt), which robot.py now refuses as
+# overrides for simtoolreal: change config.yaml's left block instead.
 #
-#   LEFT_GAINS="robot.hand_kp_scale=2.0971 robot.hand_kd_scale=0.9949 robot.hand_kt.thumb_S1=0.4988 robot.hand_kt.thumb_S2=0.4988 robot.hand_kt.thumb_S3=0.2494 robot.hand_kt.thumb_S4=0.2494 robot.hand_kt.index_S1=1.5125 robot.hand_kt.index_S2=0.1513 robot.hand_kt.index_S3=0.2269 robot.hand_kt.index_S4=0.2269 robot.hand_kt.middle_S1=1.8859 robot.hand_kt.middle_S2=0.1886 robot.hand_kt.middle_S3=0.2829 robot.hand_kt.middle_S4=0.2829 robot.hand_kt.ring_S1=1.2215 robot.hand_kt.ring_S2=0.1222 robot.hand_kt.ring_S3=0.1832 robot.hand_kt.ring_S4=0.1832 robot.hand_kt.pinky_S1=0.9354 robot.hand_kt.pinky_S2=0.0935 robot.hand_kt.pinky_S3=0.1403 robot.hand_kt.pinky_S4=0.1403"
-#   $PY $D/run.py robot.side=left ... $LEFT_GAINS
+# Recordings (third_party/aiowuji/logs/, not committed), all with firmware feed-forward off
+# (sysid_ref_collect.py --feed-forward off, the default): with it on, this hand's calibrated
+# feed-forward adds current the PD law cannot explain (the 2026-11-21 fit's 75 mA residual).
+#   fingers-up  sysid-20261128T213341Z  gravity (0, 0, +9.81) in the wrist frame
+#   palm-down   sysid-20261128T214456Z  gravity (0, -9.81, 0): the left palm faces -y
+#   palm-up     sysid-20261128T231706Z  gravity (0, +9.81, 0): flips thumb_S2's gravity load, which
+#                                       fingers-up and palm-down leave the same sign (Kt undetermined)
+# Fit, with the per-joint sysid_fit.py (the right hand's, from wuji_hand2_sysid_data_2026-10-14.zip).
+# sysid_fit.py's palm-up/palm-down names are the right hand's, so on the left they are swapped:
+#   sysid_fit.py logs/sysid-20261128T213341Z:fingers-up logs/sysid-20261128T214456Z:palm-up \
+#       logs/sysid-20261128T231706Z:palm-down --fit-gear --out logs/sysid-20261128T231706Z/fit
 #
-# Recordings (third_party/aiowuji/logs/, not committed): fingers-up sysid-20261121T191207Z,
-# palm-down sysid-20261120T192104Z. Fit:
-#   sysid_fit.py logs/sysid-20261121T191207Z:fingers-up logs/sysid-20261120T192104Z \
-#       --gravity 0 -9.81 0 --fit-gear --out logs/sysid-20261121T191207Z/fit-gravfix
-# The palm-down run is passed with --gravity 0 -9.81 0, not :palm-down: sysid_fit.py's MOUNTS has palm-down
-# as +y in the wrist frame, which is right only for the right hand (the left palm faces -y). With :palm-down
-# every Kt pinned at the 10x search bound.
-#
-# Fit: window RMS 5.0-8.0 mrad per finger; per-finger Kt scale vs the vendor default 0.94-1.89
-# (--fit-gear fits one scale per finger, so within a finger the joints keep the vendor's ratios).
-# Caveat: the firmware-law residual is 0.075 A (right hand: 0.012 A) and kd_scale (0.995) is about
-# half the right hand's 1.944, so treat hand_kd_scale with care: dry run first (robot.hand=dry_run).
+# Fit: firmware law 1.958 kp / 1.921 kd, 2 ms lag, residual 11.2 mA (right hand: 1.966 / 1.944, 11.6 mA);
+# window RMS 5.1-7.7 mrad per finger. S1-S3 Kt agree within ~10% with a direct regression of the
+# measured current on the model's gravity torque. S4 Kt is loosely determined (gravity barely loads
+# it in any orientation); thumb_S2 (0.46) differs from the right hand's 0.20, which came from two
+# mounts only and is not determined by its data.
 robot:
-  hand_kp_scale: 2.0971     # firmware_law.kp_scale (right hand: 1.9662)
-  hand_kd_scale: 0.9949     # firmware_law.kd_scale (right hand: 1.9438); lag_steps 4
+  hand_kp_scale: 1.9581     # firmware_law.kp_scale (right hand: 1.9662)
+  hand_kd_scale: 1.9205     # firmware_law.kd_scale (right hand: 1.9438); lag_steps 2
   hand_kt:                  # N m/A, aiowuji names
-    thumb_S1: 0.4988
-    thumb_S2: 0.4988
-    thumb_S3: 0.2494
-    thumb_S4: 0.2494
-    index_S1: 1.5125
-    index_S2: 0.1513
-    index_S3: 0.2269
-    index_S4: 0.2269
-    middle_S1: 1.8859
-    middle_S2: 0.1886
-    middle_S3: 0.2829
-    middle_S4: 0.2829
-    ring_S1: 1.2215
-    ring_S2: 0.1222
-    ring_S3: 0.1832
-    ring_S4: 0.1832
-    pinky_S1: 0.9354
-    pinky_S2: 0.0935
-    pinky_S3: 0.1403
-    pinky_S4: 0.1403
+    thumb_S1: 0.5509
+    thumb_S2: 0.4611
+    thumb_S3: 0.3341
+    thumb_S4: 0.3192
+    index_S1: 0.5776
+    index_S2: 0.1764
+    index_S3: 0.2024
+    index_S4: 0.1444
+    middle_S1: 0.5213
+    middle_S2: 0.2007
+    middle_S3: 0.1934
+    middle_S4: 0.1988
+    ring_S1: 0.5103
+    ring_S2: 0.2149
+    ring_S3: 0.1975
+    ring_S4: 0.1425
+    pinky_S1: 0.4881
+    pinky_S2: 0.1447
+    pinky_S3: 0.1024
+    pinky_S4: 0.1478
