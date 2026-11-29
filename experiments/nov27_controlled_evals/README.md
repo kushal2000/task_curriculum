@@ -14,11 +14,11 @@ trained on hinged rigid plates in PhysX, evaluated zero-shot on Newton (MuJoCo-W
   - `default_table_friction_0p7.yaml`, `default_high_table_friction.yaml`: cloth-table friction 0.7 / 1.0.
   - The robot collides PhysX's convex hulls on Newton by default (`NEWTON_PUSH_APPROXIMATION=0` turns it off).
 - Start: pinned (no `--randomize`): default robot pose at rest, the cloth centred flat on the table, no reset
-  noise, no observation / action DR. `PINNED_YAW_DEG` sets the cloth's heading (default 180: a left-to-right fold
+  noise, no observation / action DR. `PINNED_YAW_DEG` sets the cloth's heading (the scripts default to 90 since 2026-11-27; 180: a left-to-right fold
   from the robot's view; 90: the half on the robot's side folds away from it, bottom to top). Non-default
   headings write to `<eval>_yaw<deg>/`.
 - Actions: sampled (`--stochastic`), never the mean.
-- Rollouts: each env scores its first episode (<= 900 steps); 64 per number (32 envs x 2 seeds). 95% CI ~ +-12 pp
+- Rollouts: each env scores its first episode (<= 900 steps); one seed, 20 envs = 20 episodes per policy (from 2026-11-27 afternoon; earlier numbers: 64 = 32 envs x 2 seeds). 95% CI ~ +-12 pp
   near 50%, ~ +-7 pp near 10 / 90%. 64 envs x 1 seed costs about the same GPU time as 32 (7.9 GB at 128 envs).
 - Metric: the Hausdorff distance to the goal configuration of the cloth (aligned in the table plane, each ply
   with its own ply; `mdp/surface_match.py`, `surface_layered.py`). Success: < 1 cm (0.1 x side), held 10 steps.
@@ -39,7 +39,7 @@ trained on hinged rigid plates in PhysX, evaluated zero-shot on Newton (MuJoCo-W
 
 ## Results (pinned, heading 180, 64 rollouts each; success / mean best Hausdorff)
 
-| world | 64live | inplace |
+| world | rigid cloth policy (64live) | rigid cloth policy (+in-place bonus) (64live_inplace) |
 |---|---|---|
 | rigid plates (PhysX) | 100% / 0.1 mm | 100% / 0.1 mm |
 | vbd.yaml | 6% / 26 mm | 5% / 29 mm |

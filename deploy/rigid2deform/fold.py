@@ -94,9 +94,9 @@ def fold_geometry(spec: dict, sheet_size: float) -> dict:
     st_centroid, st_centred; kp_folded_rest (4, 3); relabel; tolerance; max_footprint; object_scales;
     size."""
     f = spec["fold"]
-    lo, hi = f["size_range"]
+    lo, hi = f["length_range"]
     if not lo - 1e-9 <= sheet_size <= hi + 1e-9:
-        raise SystemExit(f"[fold] sheet_size={sheet_size} m outside the training range {f['size_range']}")
+        raise SystemExit(f"[fold] sheet_size={sheet_size} m outside the training range {f['length_range']}")
     size = float(sheet_size)
     grid = np.asarray(f["grid_rest"], dtype=np.float64)
     grid[:, :2] *= size / f["sheet_size_nominal"]               # fold_pool_task: rest geometry x _scale3

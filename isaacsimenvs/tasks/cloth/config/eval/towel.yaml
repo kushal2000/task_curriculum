@@ -1,0 +1,43 @@
+# A kitchen (terry) towel: default.yaml's world and contact settings with a towel's material and frictions.
+#
+# Bending is calibrated, not converted: python -m isaacsimenvs.scripts.cloth_sysid.run --protocol <this file>
+# --tests cantilever (half the sheet over the table edge, the Peirce cantilever test; targets in
+# config/sysid/kitchen_towel.yaml), damping with the flap test (a released 5 cm flap; a towel's ~0.3-0.4 s).
+# A kitchen towel's
+# bending length is about 2.5-4 cm, i.e. a 14-43 deg droop of the 5 cm overhang (about 25 deg in the middle);
+# at this world's 12 VBD iterations edge_ke 3e-2 droops 27 deg (1.5e-2: 43 deg; default.yaml's 8e-4: 84 deg).
+# VBD at 12 iterations delivers about half the bending stiffness it does at 48 (3e-2 droops 15 deg there), so
+# the calibration holds for vbd_iterations: 12 only.
+#
+# History
+#   2026-11-27  first version (edge_ke 3e-2 at 1/1440 s, edge_kd 1e-3: flap fell in 0.09 s, undamped) -- the
+#               Exp 8 / 9 results
+#   2026-11-27  calibrated at a 1/2880 s cloth step (cloth.substeps 2), where VBD delivers about twice the
+#               bending stiffness and the damping it does at 1/1440 s, chained (stiffness, then damping, then
+#               stiffness again -- damping lowers the stiffness VBD delivers): edge_ke 2.5e-2 -> cantilever 28.5 deg,
+#               a 3.0 cm bending length; edge_kd 8e-3 -> flap falls 80 -> 10 deg in 0.34 s
+#   2026-11-27  final (Exp 10): bending at the fixed point of the chained fit (cloth_sysid.fit: edge_ke and edge_kd
+#               alternated until both targets hold together, 2 rounds) -> 3.22 cm bending length, 0.344 s fall;
+#               frictions calibrated with the incline test: VBD delivers 0.56 x the configured cloth-shape friction
+#               (configured 0.8 / 1.0 / 1.3 -> slips at 0.44 / 0.56 / 0.75), so each is set to target / 0.56.
+#               The calibration holds at this cloth step, 12 VBD iterations and the 7 x 7 mesh only (at 48
+#               iterations the same edge_ke droops 16.5 deg instead of 28.5; a 13 x 13 mesh is softer).
+base: default
+
+env:
+  cloth:
+    density: 0.4                         # [kg/m^2] areal density: kitchen / terry towels 0.3-0.5 kg/m^2 (default.yaml: 2.0)
+    edge_ke: 3.58e-2                     # [N] bending stiffness (energy 0.5 * edge_ke * edge length [m] * angle^2 [rad^2]):
+                                         #   3.22 cm bending length, target 3.25 cm (default.yaml: 8.0e-4)
+    edge_kd: 1.07e-2                     # [N s] bending damping (torque edge_kd * edge length [m] * bend rate [rad/s]):
+                                         #   flap falls 80 -> 10 deg in 0.344 s, target 0.35 s (default.yaml: 1.0e-3, ~0.07 s here)
+    substeps: 2                          # [-] cloth steps per robot step: a 1/2880 s cloth step; the calibration holds at it only
+    tri_ke: 1.0e+3                       # [N/m] membrane shear modulus mu (with tri_ka: in-plane E ~ 2.7e3 N/m, a soft woven; default.yaml: 100)
+    tri_ka: 1.0e+3                       # [N/m] membrane area modulus lambda (default.yaml: 100)
+    cloth_table_friction: 0.98           # [-] configured friction coefficient; delivers 0.55, cotton on a laminate / wood
+                                         #   table (incline test; default.yaml: 0.354, delivers 0.23)
+    cloth_fingertip_friction: 1.6        # [-] configured; delivers ~0.9, cotton on silicone / rubber fingertips (the
+                                         #   table's 0.56 ratio assumed; default.yaml: 0.612)
+    cloth_robot_friction: 0.89           # [-] configured; delivers ~0.5, cotton on the palm / phalanges (default.yaml: 0.354)
+    cloth_cloth_friction: 0.65           # [-] friction coefficient, terry on terry: the loops catch (self contact, not
+                                         #   calibrated; default.yaml: 0.25)

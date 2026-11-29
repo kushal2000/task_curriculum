@@ -35,7 +35,7 @@ dr: [proprio, keypoints, action, robot, cloth]
 env:
   hand_sysid: true                  # centre values: configuration, not DR
   assets: {finger_tip_friction: 0.5, table_friction: 1.0}
-  rigid_cloth: {slat_friction: 1.0, contact_margin: 0.0015}
+  rigid_cloth: {slat_friction: 1.0, contact_radius: 0.0015}
   physx_chain: {friction_model: cloth_min}
   reset:
     table_reset_z_range: 0.015      # not DR: the episode's start distribution
@@ -69,7 +69,7 @@ A centre value -- what the robot, the sheet or a contact *is* -- is configuratio
 recipe changes them in its `env:` (`experiments/nov10_right_wuji_obs_dr/flat7FlexivWujiRHL.yaml`
 has the real setup's, with where each comes from). DR is a range around those centres, under
 `domain_randomization`, in six groups (`schema/env.py`); every range is neutral by default, and
-`task.yaml` sets one: the rigid sheet's contact-shell jitter (`cloth.contact_margin_offset`, +-3 mm).
+`task.yaml` sets one: the rigid sheet's contact-shell jitter (`cloth.contact_radius_offset`, +-3 mm).
 
 ## DR blocks
 

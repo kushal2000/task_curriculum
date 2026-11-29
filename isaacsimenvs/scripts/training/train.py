@@ -284,10 +284,16 @@ def main() -> None:
             # `a2c_common.py:110` is guarded with `if not dist.is_initialized()`, so it defers.
             import torch.distributed as dist
 
+            # NCCL for CUDA tensors (the gradient all-reduces: gloo staged every minibatch's ~50 MB flat gradient
+            # through host memory, ~1.6 s of a 2.95 s update at 4 x 6144 envs), gloo for any CPU tensor.
+            # rl_games' object collectives (broadcast_object_list, gather_object) pickle onto the current CUDA
+            # device (set above), so they ride NCCL. Verified 2026-11-27 (4.5 ms vs 91.7 ms per all-reduce, same sums):
+            # the default; TRAIN_DIST_BACKEND=gloo opts out.
+            backend = os.getenv("TRAIN_DIST_BACKEND", "cuda:nccl,cpu:gloo")
             if not dist.is_initialized():
-                dist.init_process_group("gloo", timeout=timedelta(minutes=30))
+                dist.init_process_group(backend, timeout=timedelta(minutes=30))
                 print(
-                    f"[train] process group ready: gloo, rank {dist.get_rank()}/"
+                    f"[train] process group ready: {backend}, rank {dist.get_rank()}/"
                     f"{dist.get_world_size()}",
                     flush=True,
                 )
@@ -323,8 +329,12 @@ def main() -> None:
             pc_rl.register_network()
             net = agent_cfg["params"]["network"]
             net["name"] = "pc_actor_critic"
+            # agent.params.config.torch_compile (default on): torch.compile the actor and the central value network.
+            compile_nets = bool(agent_cfg["params"]["config"].get("torch_compile", True))
             net["pc"] = {**layout, "init_student": args_cli.pc_init_student, "init_sigma": args_cli.pc_init_sigma,
-                         "freeze_norm": bool(args_cli.pc_freeze_norm)}
+                         "freeze_norm": bool(args_cli.pc_freeze_norm), "compile_net": compile_nets}
+            if compile_nets:
+                pc_rl.patch_compile_central_value()
             agent_cfg["params"]["config"]["normalize_input"] = False     # the network normalises the proprio part
             if is_main_rank:
                 pc_rl.write_student_env(hydra_run_dir, student_env(env_cfg), layout, args_cli.pc_init_sigma)
@@ -461,6 +471,8 @@ def main() -> None:
             pc_rl.patch_gradient_step()
             pc_rl.patch_actor_freeze(args_cli.pc_actor_freeze_epochs)
             pc_rl.patch_epoch_summary()
+            if os.getenv("PC_PROFILE_PLAY"):
+                pc_rl.patch_profile_play(int(os.environ["PC_PROFILE_PLAY"]), os.path.join(hydra_run_dir, "profile"))
 
         runner = Runner(MultiObserver(observers))
         # Co-locate rl_games artifacts (checkpoints, summaries) with the Hydra

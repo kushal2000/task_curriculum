@@ -528,7 +528,7 @@ class OvPhysxRigidBackend(RigidBackend):
     def _check_margin_dr(self, where: str = "start") -> None:
         """The contact-shell DR's per-env rest offsets reached the solver (written through the
         ``root_physx_view`` adapter, read back from the wheel)."""
-        want = self.physics_dr.sample["contact_margin"].cpu()
+        want = self.physics_dr.sample["contact_radius"].cpu()
         for k, art in enumerate(self.arts):
             got = art.root_physx_view.get_rest_offsets()
             err = float((got - want[self.pool.members(k).cpu()].unsqueeze(1)).abs().max())

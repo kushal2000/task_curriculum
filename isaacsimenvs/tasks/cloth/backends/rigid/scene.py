@@ -36,23 +36,97 @@ def draw_env_sizes_raw(cfg, n: int) -> tuple[np.ndarray, np.ndarray]:
     """The unquantised per-env sheet size and slab thickness draw (``fold_pool.size_seed``)."""
     p = cfg.fold_pool
     rng = np.random.default_rng(int(p.size_seed))
-    size = rng.uniform(float(p.size_range[0]), float(p.size_range[1]), n)
+    size = rng.uniform(float(p.length_range[0]), float(p.length_range[1]), n)
     slab = rng.uniform(float(p.thickness_range[0]), float(p.thickness_range[1]), n)
     return size, slab
 
 
 def draw_env_sizes(cfg, n: int):
-    """Per-env sheet size and slab thickness [m], drawn once and quantised: every env references the
-    USD of its own (size, slab)."""
+    """Per-env sheet length (x), width (y) and slab thickness [m], drawn once: every env references the USD
+    of its own (shape, length, width, slab). Quantised per env, or (``fold_pool.num_geometries``) drawn as a
+    fixed set of continuous geometries -- then also each env's shape (``draw_geometries``)."""
     size, slab = draw_env_sizes_raw(cfg, n)
     q = float(cfg.physx_chain.size_quantum)
     size = np.round(size / q) * q
     # Never the range top itself: a 0.200 m box2-mid half-plate (200 x 100 x 2 mm) fails PhysX's
     # GPU convex cooking ("failed to cook GPU-compatible mesh"; 0.199 m and 0.150 m cook) and
     # falls back to CPU collision inside the GPU pipeline. Rounding put ~1/200 of envs there.
-    top = float(cfg.fold_pool.size_range[1])
-    size = np.minimum(size, np.round((top - q) / q) * q) if top - q >= float(cfg.fold_pool.size_range[0]) else size
-    return size, np.round(slab / 1.0e-4) * 1.0e-4
+    top = float(cfg.fold_pool.length_range[1])
+    size = np.minimum(size, np.round((top - q) / q) * q) if top - q >= float(cfg.fold_pool.length_range[0]) else size
+    wr = getattr(cfg.fold_pool, "width_range", None)
+    if wr is None:
+        width = size.copy()
+    else:
+        rng = np.random.default_rng(int(cfg.fold_pool.size_seed) + 7)
+        width = np.round(rng.uniform(float(wr[0]), float(wr[1]), n) / q) * q
+    return size, width, np.round(slab / 1.0e-4) * 1.0e-4
+
+
+def draw_geometries(cfg, n: int, num_shapes: int):
+    """``fold_pool.num_geometries`` K > 0: K geometries -- shape ``g % num_shapes``, continuous length, width
+    and slab -- and each env's geometry (round-robin over a seeded shuffle, so every geometry gets n / K envs).
+    Returns per env ``(shape, length, width, slab)``."""
+    p = cfg.fold_pool
+    k = int(p.num_geometries)
+    rng = np.random.default_rng(int(p.size_seed))
+    g_shape = np.arange(k) % num_shapes
+    g_len = rng.uniform(float(p.length_range[0]), float(p.length_range[1]), k)
+    wr = p.width_range if getattr(p, "width_range", None) is not None else None
+    g_wid = rng.uniform(float(wr[0]), float(wr[1]), k) if wr is not None else g_len.copy()
+    g_slab = rng.uniform(float(p.thickness_range[0]), float(p.thickness_range[1]), k)
+    usable = _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab)   # same draws: the set does not change
+    if n >= len(usable):
+        env_g = usable[rng.permutation(np.arange(n) % len(usable))]
+    else:   # fewer envs than geometries (a viewer, a check): design by design, so every design is in the scene
+        by_d = [usable[g_shape[usable] == d] for d in range(num_shapes)]
+        env_g = np.asarray([by_d[i % num_shapes][(i // num_shapes) % len(by_d[i % num_shapes])] for i in range(n)])
+    return g_shape[env_g], np.round(g_len[env_g], 6), np.round(g_wid[env_g], 6), np.round(g_slab[env_g], 7)
+
+
+def _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab) -> np.ndarray:
+    """Indices of the geometries envs may get: all of them, unless goal_random's ``hold_limit_table`` is set -- then
+    only those that hold their fold at some tested bending length (c_max > 0). A sheet whose fold springs open even
+    at the softest material has no reachable goal (2026-11-28: 11 of 1000, narrow strips8 mostly)."""
+    import csv
+    import os
+
+    gt = getattr(cfg.fold_pool, "goal_task", None)
+    path = getattr(gt, "hold_limit_table", None) if gt is not None and getattr(gt, "placement", "") == "random" else None
+    k = len(g_shape)
+    if not path:
+        return np.arange(k)
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), *[os.pardir] * 5))   # rigid/backends/cloth/tasks/isaacsimenvs
+    full = path if os.path.isabs(path) else os.path.join(root, path)
+    tab = {}
+    for r in csv.DictReader(open(full)):
+        tab.setdefault(r["design"], []).append((float(r["length"]), float(r["width"]), float(r["slab"]), float(r["c_max"])))
+    tabs = {d: np.asarray(v) for d, v in tab.items()}
+    names = list(cfg.fold_pool.shapes)
+    # Emulated designs (design_buckets / emulate_design): the table is keyed by them; a sheet goes only if it holds
+    # nothing in ANY of them.
+    emulated = list(getattr(gt, "design_buckets", None) or []) or (
+        [cfg.fold_pool.emulate_design] if getattr(cfg.fold_pool, "emulate_design", None) else [])
+    keep = []
+    for g in range(k):
+        holds_any, measured = False, False
+        for nm in [names[int(g_shape[g])] if e == "own" else e for e in (emulated or [names[int(g_shape[g])]])]:
+            t = tabs.get(nm)
+            if t is None:
+                continue
+            dist = (np.abs(t[:, 0] - round(float(g_len[g]), 6)) + np.abs(t[:, 1] - round(float(g_wid[g]), 6))
+                    + np.abs(t[:, 2] - round(float(g_slab[g]), 7)))
+            j = int(dist.argmin())
+            if dist[j] > 1e-5:
+                continue
+            measured = True
+            holds_any |= bool(t[j, 3] > 0.0)
+        if holds_any or not measured:   # not measured: goal_random raises on it at startup
+            keep.append(g)
+    dropped = k - len(keep)
+    if dropped:
+        print(f"[fold_pool] {dropped} of {k} geometries hold no fold at any tested bending length ({path}): "
+              f"no env gets them", flush=True)
+    return np.asarray(keep, dtype=np.int64)
 
 
 # ---------------------------------------------------------------------------- the articulations
@@ -89,31 +163,52 @@ def _spawn_shape(b, s: int, shape, usd_dir: Path, park_local, layer):
     from pxr import Gf, Sdf
 
     r, pc = b.cfg.rigid_cloth, b.cfg.physx_chain
-    m = contacts.contact_margin(b)
+    m = contacts.contact_radius(b)
     envs = b.pool_envs(s)
-    keys = sorted(set(zip(np.round(b.env_size_np[envs], 6), np.round(b.env_slab_np[envs], 6))))
+    keys = sorted(set(zip(np.round(b.env_size_np[envs], 6), np.round(b.env_width_np[envs], 6),
+                          np.round(b.env_slab_np[envs], 7))))
     usd_of = {}
-    for size, slab in keys:
-        sized = fs.sized(shape.name, float(size), float(slab))
-        path = usd_dir / f"{shape.name}_{size * 1e3:.2f}mm_{slab * 1e3:.2f}mm.usda"
-        fsa.write_shape_usd(sized, path, density=r.density)
+    for size, width, slab in keys:
+        sized = fs.sized(shape.name, float(size), float(slab), width=float(width))
+        path = usd_dir / f"{shape.name}_{size * 1e3:.2f}x{width * 1e3:.2f}mm_{slab * 1e3:.3f}mm.usda"
+        self_on = bool(getattr(r, "self_collision", False))
+        fsa.write_shape_usd(sized, path, density=r.density,
+                            self_inset=float(r.self_collision_inset) if self_on else None,
+                            hinge_edge_inset=m if self_on else float(getattr(r, "hinge_collider_gap", 0.0)),
+                            # contact radius 0: plates collide; hinged neighbours do not unless filter_hinged is off
+                            filter_joined=m <= 0.0 and bool(getattr(r, "filter_hinged", True)),
+                            hinged_collide=m <= 0.0 and not bool(getattr(r, "filter_hinged", True)),
+                            self_adjacent=self_on and bool(getattr(r, "self_collision_adjacent", False)),
+                            backward_limit=(math.radians(float(r.hinge_backward_limit_deg))
+                                            if getattr(r, "hinge_backward_limit_deg", None) is not None else None),
+                            self_hinge_buffer=(float(getattr(r, "self_collision_hinge_buffer", 0.0))
+                                               + float(getattr(r, "self_collision_hinge_buffer_slabs", 0.0)) * float(slab))
+                            if self_on else 0.0)
         prepare_collider_asset(
             str(path), rest_offset=m, contact_offset=contacts.contact_offset(b),
             max_depenetration_velocity=pc.slat_max_depenetration_velocity,
         )
+        if self_on:  # the thin plate-plate colliders keep their own (small) offsets
+            from isaacsimenvs.tasks.cloth.backends.rigid.physx import set_collider_offsets
+
+            ro = float(r.self_collision_rest_offset)
+            set_collider_offsets(str(path), fsa.SELF_COLLIDER, rest_offset=ro,
+                                 contact_offset=ro + float(pc.contact_offset_margin))
         # What a spawner's `articulation_props` would set; no spawner runs here.
         if author_articulation_props(
             str(path),
-            self_collisions=m <= 0.0,
+            self_collisions=m <= 0.0 or self_on,
             position_iterations=pc.solver_position_iterations,
             velocity_iterations=pc.solver_velocity_iterations,
         ) != 1:
             raise RuntimeError(f"[fold_pool] {path} does not have exactly one articulation root")
-        usd_of[(size, slab)] = str(path)
+        usd_of[(size, width, slab)] = str(path)
+    if keys:
+        b.pool_usd[s] = usd_of[keys[0]]  # one of this shape's assets: all share its collider layout
 
     pos = Gf.Vec3d(*[float(v) for v in park_local])
     for i in envs:
-        key = (round(float(b.env_size_np[i]), 6), round(float(b.env_slab_np[i]), 6))
+        key = (round(float(b.env_size_np[i]), 6), round(float(b.env_width_np[i]), 6), round(float(b.env_slab_np[i]), 7))
         spec = Sdf.CreatePrimInLayer(layer, f"/World/envs/env_{i}/FoldPool{s}")
         spec.specifier = Sdf.SpecifierDef
         spec.typeName = "Xform"
@@ -161,9 +256,20 @@ def install_pool(b) -> None:
     # layers, one per shape, took ~100 s at 7680 envs).
     from isaaclab.sim.utils import get_current_stage
 
-    with bulk_edit_layer(get_current_stage(), "pool") as layer:
-        for s, sh in enumerate(b.shapes):
-            _spawn_shape(b, s, sh, usd_dir, park[s], layer)
+    from isaacsimenvs.tasks.cloth.startup_timing import phase
+
+    with phase("pool: write plate USDs + per-env prims (bulk layer, incl. its recomposition)"):
+        b.pool_usd = {}
+        with bulk_edit_layer(get_current_stage(), "pool") as layer:
+            for s, sh in enumerate(b.shapes):
+                with phase(f"pool: {sh.name}"):
+                    _spawn_shape(b, s, sh, usd_dir, park[s], layer)
+            # Into the same layer, so the stage recomposes ONCE for all of it (each layer of its own cost
+            # ~150 s at 24576 envs): the plates' material bindings and the fingers' contact reports.
+            hook = getattr(b, "author_into_pool_layer", None)
+            if hook is not None:
+                with phase("pool layer: material bindings + contact reports"):
+                    hook(layer)
     arts = []
     for s, sh in enumerate(b.shapes):
         cfg = ArticulationCfg(
@@ -188,11 +294,17 @@ def install_pool(b) -> None:
 
     # Per-env geometry, as tensors: in-plane factor, size [m], and the reset-centre shift that
     # keeps a large sheet's far side within the arm's reach.
-    b.xy_scale = torch.tensor(b.env_size_np / float(c.size), device=b.device, dtype=torch.float32)
+    # (N, 2): x (length) and y (width) factors -- a rectangular sheet scales its rest geometry per axis.
+    b.xy_scale = torch.tensor(np.stack((b.env_size_np, b.env_width_np), -1) / float(c.size), device=b.device,
+                              dtype=torch.float32)
     b.env_size = torch.tensor(b.env_size_np, device=b.device, dtype=torch.float32)
+    b.env_width = torch.tensor(b.env_width_np, device=b.device, dtype=torch.float32)
     reach = torch.tensor([*p.reach_shift, 0.0], device=b.device, dtype=torch.float32)
-    growth = (b.env_size - float(c.size)).clamp(min=0.0) * (0.5 * math.sqrt(2.0))
+    # The far corner's growth over a nominal square's: half the diagonal.
+    growth = (0.5 * torch.sqrt(b.env_size**2 + b.env_width**2) - float(c.size) * (0.5 * math.sqrt(2.0))).clamp(min=0.0)
     centre_offset = growth.unsqueeze(1) * reach.unsqueeze(0)
+    if bool(getattr(p, "fit_on_table", False)):
+        centre_offset = torch.zeros_like(centre_offset)  # the placement itself keeps the sheet on the table
 
     carried = None
     if b.env_shape_np is not None:
@@ -237,11 +349,12 @@ def _write_object_scale(b) -> None:
     c = b.cfg.cloth
     base = float(b.cfg.reward.object_base_size)
     size = torch.tensor(b.env_size_np, device=b.device, dtype=torch.float32)
-    # The thickness the hand meets is slab + 2 x contact margin -- by construction the cloth's
+    # The thickness the hand meets is slab + 2 x contact radius -- by construction the cloth's
     # `thickness` at the nominal slab -- so a thicker slab ADDS its difference to it.
     slab = torch.tensor(b.env_slab_np, device=b.device, dtype=torch.float32)
     felt = float(c.thickness) + slab - float(b.shapes[0].thickness)
-    b.object_scale[:] = torch.stack((size, size, felt), dim=-1) / base
+    width = torch.tensor(b.env_width_np, device=b.device, dtype=torch.float32)
+    b.object_scale[:] = torch.stack((size, width, felt), dim=-1) / base
 
 
 # ---------------------------------------------------------------------------- per episode
@@ -343,6 +456,7 @@ def build_goal_tasks(b) -> GoalTasks | None:
     return GoalTasks(
         b.shapes, int(b.cfg.cloth.resolution), g.mode, joints, fsa.JOINT_PREFIX, b.device,
         accept_lookalike=bool(g.accept_lookalike), read_hinge_abs=lambda: hinge_abs(b),
+        on_table=bool(getattr(g, "on_table", False)),
     )
 
 

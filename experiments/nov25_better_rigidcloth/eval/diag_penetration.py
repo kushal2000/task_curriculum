@@ -39,8 +39,8 @@ def main() -> None:
                 "env.cloth.keypoint_tolerance=0.015", "env.cloth.nan_policy=reset", "env.termination.success_steps=10",
                 f"env.fold_pool.shapes=[{args.shapes}]", "env.fold_pool.one_shape_per_env=true",
                 "env.fold_pool.init_fold_prob=0.0", "env.fold_pool.goal_task.mode=half_fold",
-                f"env.rigid_cloth.contact_margin={args.rest_mm / 1e3}",
-                "env.domain_randomization.cloth.contact_margin_offset=[0.0,0.0]",
+                f"env.rigid_cloth.contact_radius={args.rest_mm / 1e3}",
+                "env.domain_randomization.cloth.contact_radius_offset=[0.0,0.0]",
                 "env.termination.max_finger_penetration=1.0", *extra]
     AppLauncher(args)
 

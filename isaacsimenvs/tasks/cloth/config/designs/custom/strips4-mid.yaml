@@ -1,0 +1,23 @@
+# strips4-mid: 3 parallel fold lines (4 equal strips, free hinges), the half fold over the centre line
+#
+# The box2-mid task with the sheet cut into more strips: the centre crease is the fold, the other creases let
+# each half bend too (cloth-like). Rooted next to the centre crease, so the half fold is one hinge. Coordinates
+# in units of L = size / 2; schema: fold_shapes.load_design. Made 2026-11-27 for the fold-line study.
+name: strips4-mid
+label: 3 fold lines (4 strips)
+size: 0.1
+thickness: 0.002
+hinge: mid
+plates:  # first = root (the stationary piece); CCW polygons
+  s2: [[-0.5, -1], [0.0, -1], [0.0, 1], [-0.5, 1]]
+  s1: [[-1.0, -1], [-0.5, -1], [-0.5, 1], [-1.0, 1]]
+  s3: [[0.0, -1], [0.5, -1], [0.5, 1], [0.0, 1]]
+  s4: [[0.5, -1], [1.0, -1], [1.0, 1], [0.5, 1]]
+hinges:  # child: [parent, line start, line end]
+  s1: [s2, [-0.5, -1], [-0.5, 1]]
+  s3: [s2, [0.0, -1], [0.0, 1]]
+  s4: [s3, [0.5, -1], [0.5, 1]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{s3: 180}]
+grasp: {plate: s4, xy: [1, 0], inset: [-1, 0]}  # viewer pinch point

@@ -1,0 +1,26 @@
+# A thin cotton handkerchief: default.yaml's world and contact settings with a handkerchief's material and frictions,
+# calibrated with isaacsimenvs/scripts/cloth_sysid against config/sysid/cotton_handkerchief.yaml (bending length
+# 1.2 cm, flap fall 0.35 s) at this world's solver settings (1/2880 s cloth step, 12 VBD iterations, 7 x 7 mesh).
+# The realistic cloth for a 10 cm fold: thin enough that a released fold lies down under its own weight (a towel's
+# 3.25 cm bending length springs back open at this size; Exp 9 fold-and-release).
+#
+# History
+#   2026-11-27  first version: bending fitted by cloth_sysid.fit (edge_ke, edge_kd), frictions as towel.yaml
+#               (VBD delivers ~0.56 x the configured cloth-shape friction; incline test)
+#   2026-11-27  frictions recalibrated for this cloth: configured 0.98 delivered only 0.30 here (1.5 / 2.0 / 2.5 / 3.0
+#               -> 0.47 / 0.69 / 0.87 / 1.06); the configured-to-delivered map depends on the cloth's weight
+base: default
+
+env:
+  cloth:
+    density: 0.1                         # [kg/m^2] areal density: handkerchief / lawn 0.06-0.12 kg/m^2 (default.yaml: 2.0)
+    edge_ke: 4.33e-4                     # [N] bending stiffness: bending length 1.21 cm, target 1.2 cm (cloth_sysid.fit)
+    edge_kd: 6.49e-4                     # [N s] bending damping: flap falls 80 -> 10 deg in 0.344 s, target 0.35 s
+    substeps: 2                          # [-] cloth steps per robot step: a 1/2880 s cloth step; the calibration holds at it only
+    tri_ke: 1.0e+3                       # [N/m] membrane shear modulus mu (a woven: nearly inextensible; default.yaml: 100)
+    tri_ka: 1.0e+3                       # [N/m] membrane area modulus lambda (default.yaml: 100)
+    cloth_table_friction: 1.67           # [-] configured; delivers 0.55, cotton on a laminate / wood table (incline test:
+                                         #   this light cloth gets ~0.32 x the configured value, the towel ~0.56 x)
+    cloth_fingertip_friction: 2.57       # [-] configured; delivers ~0.9 (the table's map assumed), cotton on silicone / rubber
+    cloth_robot_friction: 1.56           # [-] configured; delivers ~0.5 (the table's map assumed), cotton on the palm
+    cloth_cloth_friction: 0.5            # [-] cotton on cotton (self contact, not calibrated; default.yaml: 0.25)

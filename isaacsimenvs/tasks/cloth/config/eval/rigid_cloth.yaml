@@ -22,7 +22,7 @@ env:
   fold_pool:
     shapes: [box2-mid]                   # two plates, one hinge along the middle
     one_shape_per_env: false
-    size_range: [0.10, 0.10]             # 10 cm, as the VBD sheet (training: 10-20 cm per env)
+    length_range: [0.10, 0.10]             # 10 cm, as the VBD sheet (training: 10-20 cm per env)
     thickness_range: [0.002, 0.002]      # 2 mm plate slab
     init_fold_prob: 0.0                  # flat starts
     goal_task:
@@ -37,7 +37,7 @@ env:
     joint_yield_deg: 0.0                 # no hinge plasticity
     slat_friction: 0.3535533905932738    # plate-table, sqrt(0.25 x 0.5) = the VBD cloth-table
     fingertip_slat_friction: 0.6123724356957945   # plate-fingertip, sqrt(0.25 x 1.5)
-    contact_margin: 0.007                # PhysX rest offset: a fingertip meets the plate at the 16 mm cloth's surface
+    contact_radius: 0.007                # PhysX rest offset: a fingertip meets the plate at the 16 mm cloth's surface
   physx_chain:
     friction_model: priority
     slat_friction_combine: min
@@ -49,7 +49,7 @@ env:
     hinge_armature: 1.0e-3
   domain_randomization:
     cloth:
-      contact_margin_offset: [0.0, 0.0]  # pinned (training: [-0.003, 0.003] per episode)
+      contact_radius_offset: [0.0, 0.0]  # pinned (training: [-0.003, 0.003] per episode)
 
   # ---------------------------------------------------------------------------- the sheet / success
   cloth:

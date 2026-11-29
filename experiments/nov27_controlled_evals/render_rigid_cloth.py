@@ -13,6 +13,7 @@ cloth (aligned, layered), the clip ends on the episode's outcome.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 from pathlib import Path
@@ -34,6 +35,8 @@ def main() -> None:
     p.add_argument("--width", type=int, default=960)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--out", default="outputs/renders/rigid_pin")
+    p.add_argument("--keep_randomization", action="store_true",
+                   help="the recipe's own episodes (starts, materials, goal_random problems), not the pinned protocol")
     AppLauncher.add_app_launcher_args(p)
     args, extra = p.parse_known_args()
     args.enable_cameras = True
@@ -71,14 +74,29 @@ def main() -> None:
         env_cfg.viewer.origin_type = "env"
         env_cfg.viewer.env_index = 0
         env_cfg.viewer.resolution = (args.width, args.height)
-        disable_randomization(env_cfg)  # the pinned start, no observation / action DR
+        if not args.keep_randomization:
+            disable_randomization(env_cfg)  # the pinned start, no observation / action DR
         _check_student_cloud(env_cfg, student["env"])
         env = gym.make(task, cfg=env_cfg, render_mode="rgb_array")
         inner = env.unwrapped
         player = EnvCloudStudentPlayer(inner, student, "cuda:0")
         fps = int(round(1.0 / float(inner.step_dt)))
         origin = inner.scene.env_origins[0]
-        tol_mm = 1000 * float(inner.task.surface_tolerance()[0])
+        point_cloud_success = bool(getattr(inner.task, "ordered", False))  # ordered / hausdorff / ordered_sym
+        tol_mm = (1000 * inner.task.success_tolerance() if point_cloud_success
+                  else 1000 * float(inner.task.surface_tolerance()[0]))
+
+        def success_dist_mm() -> float:
+            return 1000 * float(inner.task.ordered_dist[0] if point_cloud_success else inner.task.surface_dist[0])
+
+        def problem() -> str:
+            gr = getattr(inner, "goal_random", None)
+            if gr is None:
+                return ""
+            if int(gr.case[0]) == 1:
+                return (f"move {100 * float(gr.offset_dist[0]):.1f} cm, turn "
+                        f"{math.degrees(float(gr.offset_yaw[0])):+.0f} deg")
+            return "fold in place"
 
         def aim() -> None:
             c = (inner.cloth_points_w()[0].mean(0) - origin).tolist()
@@ -96,7 +114,22 @@ def main() -> None:
             return np.asarray(im)
 
         names = list(inner.robot.body_names)
-        rec = {"body_q": [], "cloth": [], "haus": [], "err": []}
+        rec = {"body_q": [], "cloth": [], "haus": [], "err": [], "plate_q": [], "goal": []}
+        ep_problem = [""]
+        # The plates themselves (each its own colour in render_recording): their names, polygons [m, in each
+        # plate's body frame = the sheet frame at rest] and per step their poses.
+        b = inner.backend
+        pool = b.pool
+        shape_i = int(pool.active[0])
+        shape = b.shapes[shape_i]
+        art = b.arts[shape_i]
+        body_names = list(art.body_names)
+        plate_names = [pl.name for pl in shape.plates]
+        plate_idx = torch.tensor([body_names.index(f"slat_{n}") for n in plate_names], device=inner.device)
+        row = int((pool.members(shape_i) == 0).nonzero()[0, 0])
+        # The polygons in sheet units (L = half the side); render_recording scales them to the recorded sheet.
+        plate_polys = [np.asarray(pl.polygon, np.float32) for pl in shape.plates]
+        plate_thickness = float(shape.thickness)
 
         def record(dist_mm: float) -> None:
             """Env 0's bodies (position, quaternion xyzw) and the sheet's 7 x 7 grid, env-relative, plus the table."""
@@ -107,17 +140,29 @@ def main() -> None:
             q = np.concatenate([np.concatenate([pos, wxyz[:, 1:], wxyz[:, :1]], 1),
                                 np.concatenate([tpos, twxyz[1:], twxyz[:1]])[None]], 0)
             rec["body_q"].append(q.astype(np.float32))
-            rec["cloth"].append((inner.fold_view().points_w[0] - origin).cpu().numpy().astype(np.float32))
+            view = inner.fold_view()
+            rec["cloth"].append((view.points_w[0] - origin).cpu().numpy().astype(np.float32))
+            rec["goal"].append((inner.task.goal_now_w(view)[0] - origin).cpu().numpy().astype(np.float32))
             rec["haus"].append(dist_mm)
+            ppos, pquat = pool._pose(art)  # (instances, bodies, 3 / 4 wxyz)
+            pp = (ppos[row, plate_idx] - origin).cpu().numpy()
+            pq = pquat[row, plate_idx].cpu().numpy()
+            rec["plate_q"].append(np.concatenate([pp, pq[:, 1:], pq[:, :1]], 1).astype(np.float32))
             rec["err"].append(1000 * float(inner.fold_error()[0]))
 
         def write_record(path: Path, outcome: str) -> None:
             np.savez_compressed(
                 path, outcome=outcome, seed=args.seed, env=0, policy_dt=float(inner.step_dt), checkpoint=args.checkpoint,
-                protocol=args.experiment, sim="physx", label=args.label,
+                protocol=args.experiment, sim="physx",
+                label=f"{args.label} | {shape.name} | {ep_problem[0]}" if ep_problem[0] else f"{args.label} | {shape.name}",
+                goal=np.stack(rec["goal"]),
+                table_size=np.array([2 * float(v) for v in inner.cfg.termination.table_half_extents]
+                                    + [2 * float(inner.cfg.reset.table_half_height)], np.float32),
                 body_label=np.array([f"/World/envs/env_0/Robot/{b}" for b in names] + ["/World/envs/env_0/Table/box"]),
                 body_q=np.stack(rec["body_q"]), cloth=np.stack(rec["cloth"]), haus_mm=np.array(rec["haus"]),
-                fold_err_mm=np.array(rec["err"]), tri_moving=np.zeros((0, 3), np.int32), tri_stationary=np.zeros((0, 3), np.int32))
+                fold_err_mm=np.array(rec["err"]), tri_moving=np.zeros((0, 3), np.int32), tri_stationary=np.zeros((0, 3), np.int32),
+                plate_names=np.array(plate_names), plate_polys=np.array(plate_polys, dtype=object),
+                plate_q=np.stack(rec["plate_q"]), plate_thickness=float(b.env_slab_np[0]))
             for k in rec:
                 rec[k] = []
 
@@ -132,7 +177,9 @@ def main() -> None:
                 player.reset_rnn(ended.nonzero(as_tuple=True)[0])
             ep_step += 1
             if not bool(ended[0]):
-                dist = 1000 * float(inner.task.surface_dist[0])
+                if ep_step == 1:
+                    ep_problem[0] = problem()
+                dist = success_dist_mm()
                 if np.isfinite(dist):
                     best = min(best, dist)
                 record(dist)
@@ -141,7 +188,8 @@ def main() -> None:
                 frames.append(label(raw, ep_step, dist, best))
                 continue
             final = extras["episode_final"]
-            outcome = next((k[5:] for k in ("done_fold_held", "done_fall", "done_hand_far", "done_timeout")
+            outcome = next((k[5:] for k in ("done_fold_held", "done_fold", "done_off_table", "done_finger_penetration",
+                                            "done_fall", "done_hand_far", "done_timeout")
                             if k in final and bool(final[k][0])), "timeout" if bool(truncated[0]) else "?")
             if frames:
                 frames += [label(raw, last[0], last[1], best, outcome)] * fps

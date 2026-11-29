@@ -26,6 +26,7 @@ import re
 import torch
 
 from isaacsimenvs.tasks.cloth.backends.rigid import assets as fsa
+from isaacsimenvs.tasks.cloth.compiled import compiled
 from isaacsimenvs.tasks.cloth.backends.rigid.usd import bulk_edit_layer
 
 __all__ = ["FingerPenetration", "author_contact_report", "finger_link_names"]
@@ -59,19 +60,42 @@ def finger_link_names(b) -> list[str]:
     return names
 
 
-def author_contact_report(b, link_names: list[str]) -> None:
-    """``PhysxContactReportAPI`` (threshold 0) on every env's finger links, in one layer."""
+def author_contact_report(b, link_names: list[str], layer=None) -> None:
+    """``PhysxContactReportAPI`` (threshold 0) on every env's finger links, in one layer (``layer``: that
+    one, still uninserted -- one recomposition for the whole scene)."""
+    import contextlib
+
     from isaaclab.sim.utils import get_current_stage
     from pxr import Sdf
 
     robot_name, _path = _robot_prim(b)
     schemas = Sdf.TokenListOp.Create(prependedItems=["PhysxContactReportAPI"])
-    with bulk_edit_layer(get_current_stage(), "finger_contact_report") as layer:
+    ctx = contextlib.nullcontext(layer) if layer is not None else bulk_edit_layer(get_current_stage(), "finger_contact_report")
+    with ctx as layer:
         for env in range(b.num_envs):
             for link in link_names:
                 spec = Sdf.CreatePrimInLayer(layer, f"/World/envs/env_{env}/{robot_name}/{link}")
                 spec.SetInfo("apiSchemas", schemas)
                 Sdf.AttributeSpec(spec, "physxContactReport:threshold", Sdf.ValueTypeNames.Float).default = 0.0
+
+
+#: Contacts per (finger link, plate) pair the sync-free readout looks at; a pair with more is counted
+#: (``FingerPenetration.overflow``, reported) and its contacts past this many are not read.
+PAIR_SLOTS = 2 * CONTACTS_PER_PAIR
+
+
+@compiled("penetration.packed_depth")
+def _packed_depth(depth, separation, pair_counts, pair_starts, sensor_env):
+    """``(depth with each env's deepest contact of one view, pairs with more than PAIR_SLOTS contacts)``: pair p's
+    contacts are ``starts[p] .. starts[p] + counts[p] - 1``; read as a fixed (pairs, PAIR_SLOTS) block -- no host
+    read of the contact count."""
+    counts = pair_counts.long().flatten()
+    starts = pair_starts.long().flatten()
+    k = torch.arange(PAIR_SLOTS, device=separation.device)
+    idx = (starts.unsqueeze(1) + k).clamp(max=separation.shape[0] - 1)
+    d = torch.where(k < counts.unsqueeze(1), (-separation[idx]).clamp(min=0.0), torch.zeros((), device=separation.device))
+    pair_env = sensor_env[torch.arange(counts.shape[0], device=separation.device) // pair_counts.shape[1]]
+    return depth.scatter_reduce(0, pair_env, d.amax(dim=1), "amax"), (counts > PAIR_SLOTS).sum()
 
 
 class FingerPenetration:
@@ -127,9 +151,42 @@ class FingerPenetration:
         )
 
     def read(self) -> torch.Tensor:
+        """With the env's ``torch_compile`` on (``compiled.enabled()``) and the buffers packed in pair order
+        (checked on the first read with contacts), the sync-free fixed-size readout (``_packed_depth``);
+        else the original one below (a host read of the contact count per view)."""
         b = self.b
         if self.views is None:
             self._build_views()
+        from isaacsimenvs.tasks.cloth import compiled
+
+        if compiled.enabled() and getattr(self, "_packed", None) is not False:
+            depth = torch.zeros(b.num_envs, device=b.device)
+            for view, sensor_env in self.views:
+                _force, _point, _normal, separation, pair_counts, pair_starts = view.get_contact_data(dt=self.physics_dt)
+                if getattr(self, "_packed", None) is None:  # once: packing check (a sync), and the result of it
+                    counts = pair_counts.to(b.device).long().flatten()
+                    if int(counts.sum()) == 0:
+                        return self._read_counted()
+                    starts = pair_starts.to(b.device).long().flatten()
+                    self._packed = bool(((torch.cumsum(counts, 0) - counts) == starts).all())
+                    print(f"[finger_penetration] contact buffers packed in pair order: {self._packed} "
+                          f"({'sync-free readout' if self._packed else 'counted readout'})", flush=True)
+                    if not self._packed:
+                        return self._read_counted()
+                depth, over = _packed_depth(depth, separation.to(b.device).reshape(-1), pair_counts.to(b.device),
+                                            pair_starts.to(b.device), sensor_env)
+                self.overflow = over if getattr(self, "overflow", None) is None else self.overflow + over
+            self.episode_max = torch.maximum(self.episode_max, depth)
+            self._reads = getattr(self, "_reads", 0) + 1
+            if self._reads % 256 == 0 and int(self.overflow):  # a host read every 256 steps, not every step
+                print(f"[finger_penetration] {int(self.overflow)} (link, plate) pairs had more than {PAIR_SLOTS} contacts "
+                      f"in the last 256 reads (contacts past {PAIR_SLOTS} not read)", flush=True)
+                self.overflow.zero_()
+            return depth
+        return self._read_counted()
+
+    def _read_counted(self) -> torch.Tensor:
+        b = self.b
         depth = torch.zeros(b.num_envs, device=b.device)
         for view, sensor_env in self.views:
             _force, _point, _normal, separation, pair_counts, pair_starts = view.get_contact_data(dt=self.physics_dt)

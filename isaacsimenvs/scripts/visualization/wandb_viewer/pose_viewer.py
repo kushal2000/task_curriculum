@@ -255,6 +255,7 @@ def build_pose_viewer_html(
     github_raw_base: str | None = None,
     url_check: str = "skip",
     deformables: dict | None = None,
+    frame_labels: list[str] | None = None,
     draw_rigid_object: bool = True,
     robot_urdf_relative_path: str = ROBOT_URDF_RELATIVE_PATH,
 ) -> str:
@@ -320,6 +321,7 @@ def build_pose_viewer_html(
         robot_base_poses=np.stack([frame["robot_base_pose"] for frame in frames]),
         timestamps=timestamps,
         deformables=deformables,
+        frame_labels=frame_labels,
     )
 
 
@@ -345,6 +347,13 @@ class PlayPoseViewerWrapper(gym.Wrapper):
         url_check: str = "skip",
     ) -> None:
         super().__init__(env)
+        # wandb.log checks every value for a pandas DataFrame, importing pandas on first use. Done mid-training
+        # inside Isaac Sim that import deadlocks (2026-11-27: the run hung in wandb.log of the first rollout,
+        # every rank waiting on it). Import it now, at construction, on the main thread.
+        try:
+            import pandas  # noqa: F401
+        except Exception:  # noqa: BLE001 - no pandas, nothing for wandb to import
+            pass
         if capture_len <= 0:
             raise ValueError(f"capture_viewer_len must be > 0, got {capture_len}")
         if url_check not in {"skip", "warn", "error"}:
@@ -405,11 +414,24 @@ class PlayPoseViewerWrapper(gym.Wrapper):
         return buf is None or int(buf[self.env_id]) == 0
 
     def step(self, action):
+        try:
+            return self._step_impl(action)
+        except BaseException:
+            # Printed here: wandb's own excepthook fails on some of these and hides the original error.
+            import traceback
+
+            traceback.print_exc()
+            import sys
+
+            sys.stderr.flush()
+            raise
+
+    def _step_impl(self, action):
         result = self.env.step(action)
         self._step += 1
 
         started = self._episode_started()
-        if self._frames and started:
+        if self._frames and started and not getattr(self, "span_episodes", False):
             self._finalize_capture()
         if self._frames is None and self._pending is not None and started:
             self._label, self._pending = self._pending, None
@@ -519,6 +541,7 @@ class PlayPoseViewerWrapper(gym.Wrapper):
 
         try:
             epoch, global_step = self._label
+            print(f"[pose_viewer] logging WandB Html ({len(html_text)} bytes) ...", flush=True)
             wandb.log({self.wandb_key: wandb.Html(html_text), f"{self.wandb_key}_epoch": epoch,
                        "global_step": global_step})
             print(f"[pose_viewer] logged WandB Html key={self.wandb_key} epoch={epoch}", flush=True)

@@ -27,6 +27,7 @@ from isaacsimenvs.tasks.cloth.perception.keypoints import OBJECT_FIELDS, Keypoin
 from isaacsimenvs.tasks.cloth.perception.proprio import FIELD_SIZES as PROPRIO_FIELD_SIZES
 from isaacsimenvs.tasks.cloth.perception.proprio import PER_JOINT_FIELDS, ProprioObservation
 
+from ..compiled import compiled
 from .actions import JointController
 from .randomization import DomainRandomization
 from .robot import NUM_FINGERTIPS, RobotLayout
@@ -56,6 +57,14 @@ def obs_dim(fields, num_joints: int) -> int:
 
 def _stack(obs: dict[str, torch.Tensor], fields) -> torch.Tensor:
     return torch.cat([obs[f].reshape(obs[f].shape[0], -1) for f in fields], dim=-1)
+
+
+@compiled("observations.nonfinite_rows")
+def _nonfinite_rows(quantities, obs):
+    """``(per quantity (N,) non-finite rows, any of them, the obs tensors with non-finite values zeroed)``."""
+    bad = [~torch.isfinite(t.reshape(t.shape[0], -1)).all(dim=-1) for t in quantities]
+    offenders = torch.stack(bad).any(dim=0)
+    return bad, offenders, [torch.nan_to_num(t, nan=0.0, posinf=0.0, neginf=0.0) for t in obs]
 
 
 class ObservationBuilder:
@@ -99,7 +108,7 @@ class ObservationBuilder:
         if bool(getattr(pc, "split_goal", False)):
             # Two clouds, one PointNet each (pc_rl): the live group, then the goal group.
             setup = self.pointcloud.setup
-            if setup.goal_mode not in ("goal_fixed", "goal_any") or setup.fk_points > 0:
+            if setup.goal_mode not in ("goal_fixed", "goal_any", "goal_live") or setup.fk_points > 0:
                 raise ValueError("obs.pointcloud.split_goal needs goal goal_fixed / goal_any and no fk points")
             out.update(split_goal=True, n_live=int(setup.n_points),
                        widths=list(pc.pointnet_widths), compile=bool(pc.compile_pointnet))
@@ -108,6 +117,10 @@ class ObservationBuilder:
     def reset(self, env_ids: torch.Tensor) -> None:
         self.proprio.reset(env_ids)
         self.keypoints.reset(env_ids)
+        # [torch_compile] the envs reset since the last observation (their first step's camera draws, without a sync)
+        prev = getattr(self, "_reset_ids", None)
+        ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long).reshape(-1)
+        self._reset_ids = ids if prev is None or prev.numel() == 0 else torch.cat((prev, ids)).unique()
 
     # ------------------------------------------------------------------ the observation
 
@@ -131,11 +144,21 @@ class ObservationBuilder:
         first step."""
         cfg = self.cfg
         robot_now = self.proprio.observe(state, self.env_origins)
+        clip = cfg.obs.clamp_abs_observations
+        if self.pointcloud is not None and not bool(getattr(cfg.obs.pointcloud, "teacher", True)):
+            # RL on the clouds: no keypoint observation (only the teacher vector reads it).
+            obs_clean = {**robot_now.fields, **self._task_fields(episode_length_buf, reward_buf)}
+            if any(k not in obs_clean for k in cfg.obs.state_list):  # a critic that reads sheet keypoint fields
+                sheet = self.keypoints.observe(view, self.task, self.env_origins, robot_now.palm_pos, start)
+                obs_clean.update(sheet.clean)
+            obs_noisy = {**obs_clean, **self.proprio.noised(robot_now.fields)}
+            critic = _stack(obs_clean, cfg.obs.state_list)
+            return self._pointcloud_obs(state, view, episode_length_buf, start, obs_clean, obs_noisy, critic, clip,
+                                        teacher=False)
         sheet = self.keypoints.observe(view, self.task, self.env_origins, robot_now.palm_pos, start)
         obs_clean = {**robot_now.fields, **sheet.clean, **self._task_fields(episode_length_buf, reward_buf)}
         obs_noisy = {**obs_clean, **sheet.observed, **self.proprio.noised(robot_now.fields)}
 
-        clip = cfg.obs.clamp_abs_observations
         critic = _stack(obs_clean, cfg.obs.state_list)
         if self.pointcloud is not None:
             return self._pointcloud_obs(state, view, episode_length_buf, start, obs_clean, obs_noisy, critic, clip)
@@ -146,22 +169,45 @@ class ObservationBuilder:
         policy = _stack(obs_noisy, cfg.obs.obs_list)
         return {"policy": policy.clamp(-clip, clip), "critic": critic.clamp(-clip, clip)}
 
-    def _pointcloud_obs(self, state, view, episode_length_buf, start, obs_clean, obs_noisy, critic, clip):
+    def _pointcloud_obs(self, state, view, episode_length_buf, start, obs_clean, obs_noisy, critic, clip, teacher=True):
         """``obs.object: pointcloud``: the policy reads ``[proprio | points | mask]``, the proprioception
         ``proprio_lag`` steps old and the cloud as the cameras deliver it; ``teacher`` is the clean
         keypoint vector (DAgger labels it, a student's auxiliary head regresses its sheet fields)."""
-        teacher = _stack(obs_clean, self.cfg.obs.obs_list).clamp(-clip, clip)
+        teacher = _stack(obs_clean, self.cfg.obs.obs_list).clamp(-clip, clip) if teacher else None
         proprio = _stack(self.proprio.delayed(obs_noisy, start), self.proprio_fields).clamp(-clip, clip)
         proprio = torch.nan_to_num(proprio, nan=0.0, posinf=0.0, neginf=0.0)
+        start_ids = self._start_ids(start, episode_length_buf)
         points, mask = self.pointcloud.observe(
-            state, view, episode_length_buf, start, self.dr.proprio_lag, self.env_origins, self.task.geometry.goal_sheet
+            state, view, episode_length_buf, start, self.dr.proprio_lag, self.env_origins, self.task.geometry.goal_sheet,
+            start_ids=start_ids,
         )
         policy = torch.cat((proprio, points.flatten(1), mask.to(points.dtype)), dim=1)
         critic = critic.clamp(-clip, clip)
         grid_side = int(self.cfg.obs.pointcloud.critic_grid_side)
         if grid_side > 0:
             critic = torch.cat((critic, self._critic_grids(view, grid_side)), dim=1)
-        return {"policy": policy, "critic": critic, "teacher": teacher}
+        out = {"policy": policy, "critic": critic}
+        if teacher is not None:
+            out["teacher"] = teacher
+        return out
+
+    def _start_ids(self, start: torch.Tensor, episode_length_buf: torch.Tensor):
+        """The envs ``start`` marks, from the resets this builder saw (``reset``) instead of a host read of
+        ``start``: an env is on its episode's first step exactly when it was reset since the last observation.
+        None (read ``start``) with ``torch_compile`` off or before the first reset; ``CLOTH_COMPILE_VERIFY``
+        checks the two agree."""
+        from isaacsimenvs.tasks.cloth import compiled
+
+        ids = getattr(self, "_reset_ids", None)
+        if not compiled.enabled() or ids is None:
+            self._reset_ids = None if ids is None else ids[:0]
+            return None
+        self._reset_ids = ids[:0]
+        if compiled._VERIFY:
+            want = start.nonzero(as_tuple=True)[0]
+            if not torch.equal(want, ids):
+                raise RuntimeError(f"start ids from resets {ids.tolist()[:8]} != from start {want.tolist()[:8]}")
+        return ids
 
     def _critic_grids(self, view: FoldView, grid_side: int) -> torch.Tensor:
         """``(N, 3 * grid_side**2 * 3)``: three clean ``grid_side x grid_side`` sample grids of the sheet
@@ -174,8 +220,10 @@ class ObservationBuilder:
         cloud = self.pointcloud.cloud
         origins = self.env_origins.unsqueeze(1)
         sheets_w = (view.points_w, self.task.goal_now_w(view), self.task.goal_reference_w(view))
+        # grid_side == resolution: the sheet's own particle grid already is the sample grid (no interpolation).
+        grid = (lambda s: s) if grid_side == resolution else (lambda s: dense_grid(s, resolution, grid_side))
         in_cloud_frame = [
-            ((dense_grid(sheet_w, resolution, grid_side) - origins - cloud.centre) * float(cloud.cfg.scale)).flatten(1)
+            ((grid(sheet_w) - origins - cloud.centre) * float(cloud.cfg.scale)).flatten(1)
             for sheet_w in sheets_w
         ]
         return torch.nan_to_num(torch.cat(in_cloud_frame, dim=1), nan=0.0, posinf=0.0, neginf=0.0)
@@ -205,10 +253,32 @@ class ObservationBuilder:
             "robot_body_quat_w": state.body_quat_w,
             "obs": obs["policy"],
         }
-        offenders = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        # Every step without a GPU -> CPU sync: the offenders are zeroed and flagged for reset. The per-quantity
+        # diagnosis (and nan_policy raise) runs every METRIC_EVERY steps, or when that cheap check finds any.
+        from isaacsimenvs.tasks.cloth.mdp.task import METRIC_EVERY
+
+        bad, offenders, cleaned = _nonfinite_rows(list(quantities.values()), list(obs.values()))
+        masks = dict(zip(quantities, bad))
+        for tensor, clean in zip(obs.values(), cleaned):
+            tensor.copy_(clean)  # in place, as before
+        task.nonfinite_envs |= offenders
+        if not hasattr(self, "_nf_acc"):
+            self._nf_acc = torch.zeros((), device=self.device)
+            self._nf_step = 0
+        self._nf_acc += offenders.sum()
+        self._nf_step += 1
+        if self._nf_step % METRIC_EVERY:
+            return
+        n_bad = int(self._nf_acc)
+        self._nf_acc.zero_()
+        task.nonfinite_count += n_bad
+        self.extras["nonfinite_envs"] = n_bad / (self.num_envs * METRIC_EVERY)
+        self.extras["nonfinite_total"] = float(task.nonfinite_count)
+        if n_bad == 0:
+            return
         for name, tensor in quantities.items():
             flat = tensor.reshape(tensor.shape[0], -1)
-            bad = ~torch.isfinite(flat).all(dim=-1)
+            bad = masks[name]
             if not bool(bad.any()):
                 continue
             offenders |= bad
@@ -226,11 +296,4 @@ class ObservationBuilder:
                 raise RuntimeError(msg)
             print(f"[cloth] {msg} -- resetting those envs", flush=True)
 
-        if not bool(offenders.any()):
-            return
-        for tensor in obs.values():
-            torch.nan_to_num_(tensor, nan=0.0, posinf=0.0, neginf=0.0)
-        task.nonfinite_envs |= offenders
-        task.nonfinite_count += int(offenders.sum())
-        self.extras["nonfinite_envs"] = float(offenders.float().mean())
-        self.extras["nonfinite_total"] = float(task.nonfinite_count)
+        # (zeroed and flagged above, every step)

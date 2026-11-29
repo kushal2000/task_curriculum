@@ -32,11 +32,41 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["BODY_PREFIX", "JOINT_PREFIX", "SEAM_PREFIX", "root_prim_name", "write_shape_usd"]
+__all__ = ["BODY_PREFIX", "JOINT_PREFIX", "SELF_BODY_PREFIX", "SELF_COLLIDER", "SEAM_PREFIX", "inset_polygon", "root_prim_name",
+           "write_shape_usd"]
 
 BODY_PREFIX = "slat_"
 JOINT_PREFIX = "slat_joint_"
 SEAM_PREFIX = "seam_"
+#: Name of a plate's thin plate-plate collider (``rigid_cloth.self_collision``); its margin-inflated
+#: robot / table collider is ``collision``.
+SELF_COLLIDER = "self_collision"
+#: Prefix of the bodies that carry the SELF_COLLIDER shapes: one per plate, fixed to it. Separate bodies
+#: because PhysX filters contact per BODY pair (a shape-level FilteredPairs switches the bodies off).
+SELF_BODY_PREFIX = "selfc_"
+#: Share of each plate's mass and inertia its SELF_BODY carries (the pair together is the plate).
+SELF_MASS_SHARE = 0.01
+
+
+def inset_polygon(polygon, d):
+    """A convex CCW polygon with edge k moved ``d[k]`` inward (``d`` a number: every edge), the intersection of
+    the shifted edge lines."""
+    P = np.asarray(polygon, float)
+    n = len(P)
+    ds = [float(d)] * n if np.isscalar(d) else [float(x) for x in d]
+    lines = []
+    for k in range(n):
+        a, b = P[k], P[(k + 1) % n]
+        t = (b - a) / np.linalg.norm(b - a)
+        nrm = np.array([-t[1], t[0]])  # inward for a CCW polygon
+        lines.append((a + ds[k] * nrm, t))
+    out = []
+    for k in range(n):
+        (p0, t0), (p1, t1) = lines[k - 1], lines[k]
+        A = np.array([t0, -t1]).T
+        s_ = np.linalg.solve(A, p1 - p0)
+        out.append(tuple(p0 + s_[0] * t0))
+    return out
 
 
 def root_prim_name(shape) -> str:
@@ -168,10 +198,48 @@ def _revolute(stage, path: str, body0: str, body1: str, a, b, z: float, limits=N
     return j
 
 
-def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0) -> Path:
+def _ccw(poly):
+    area2 = sum(poly[k][0] * poly[(k + 1) % len(poly)][1] - poly[(k + 1) % len(poly)][0] * poly[k][1]
+                for k in range(len(poly)))
+    return list(poly) if area2 > 0 else list(reversed(poly))
+
+
+def _hinge_edge_insets(shape, plate, d: float) -> list[float]:
+    """Per edge of ``plate`` (CCW order): ``d`` where the edge lies on one of its hinge or seam lines, else 0."""
+    lines = [(h.a, h.b) for h in shape.hinges if plate.name in (h.parent, h.child)]
+    lines += [(sm.a, sm.b) for sm in shape.seams if plate.name in (sm.plate1, sm.plate2)]
+    P = _ccw(plate.polygon)
+    out = []
+    for k in range(len(P)):
+        a, b = np.asarray(P[k], float), np.asarray(P[(k + 1) % len(P)], float)
+        on = False
+        for la, lb in lines:
+            la, lb = np.asarray(la, float), np.asarray(lb, float)
+            u = (lb - la) / np.linalg.norm(lb - la)
+            off = lambda q: abs(float(np.cross(u, q - la)))
+            if off(a) < 1e-6 and off(b) < 1e-6:
+                on = True
+        out.append(d if on else 0.0)
+    return out
+
+
+def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0, self_inset: float | None = None,
+                    hinge_edge_inset: float = 0.0, filter_joined: bool = False, hinged_collide: bool = False,
+                    self_adjacent: bool = False, self_hinge_buffer: float = 0.0,
+                    backward_limit: float | None = None) -> Path:
     """Write ``shape`` as a floating-base USD articulation at ``out_path``.
 
     ``density`` is per AREA [kg/m^2], as ``VbdClothCfg.density`` -- every pool sheet weighs 20 g.
+    ``self_inset`` (``rigid_cloth.self_collision``): also give every plate a ``SELF_COLLIDER`` -- its slab
+    inset by this much [m] -- for plate-plate contact. ``hinge_edge_inset``: move each plate's padded collider
+    this far [m] in from its hinge and seam lines. ``filter_joined``: no contact between plates joined by a
+    hinge or seam (PhysX collides jointed links otherwise), for plate self-collision with one collider per plate (its padding then does not reach across a fold line).
+    ``self_adjacent`` (with ``self_inset``): the self colliders of hinged / seamed plates collide too -- every plate pair
+    is in contact; the inset leaves a collider-free band of 2 x ``self_inset`` along each crease, so a hinge bends
+    back freely until the corners meet, then contact stops it (PhysX never collides a link with its parent, hence
+    the separate self-collider links). ``self_hinge_buffer``: pull each self collider back a further this much [m]
+    from its plate's hinge and seam lines only (a collider-free band of 2 x (inset + buffer) at every crease, the
+    outer edges inset by ``self_inset`` alone).
 
     Hinge axes are written as the sheet line FROM ``Hinge.a`` TO ``Hinge.b``, which is not
     necessarily the fold_shapes axis (oriented so +angle folds UP). Where the two disagree the line is
@@ -194,6 +262,8 @@ def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0) -> Pat
         prim = UsdGeom.Xform.Define(stage, path).GetPrim()
         UsdPhysics.RigidBodyAPI.Apply(prim)
         m, com, inertia = _mass(shape, plate, density)
+        share = 1.0 - SELF_MASS_SHARE if self_inset is not None else 1.0
+        m, inertia = m * share, np.asarray(inertia) * share
         mass = UsdPhysics.MassAPI.Apply(prim)
         mass.CreateMassAttr(float(m))
         mass.CreateCenterOfMassAttr(Gf.Vec3f(*[float(x) for x in com]))
@@ -203,10 +273,38 @@ def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0) -> Pat
         if plate.name == shape.root:
             UsdPhysics.ArticulationRootAPI.Apply(prim)
         color = (0.85, 0.35, 0.55) if plate.name == shape.root else palette[(i - 1) % len(palette)]
-        _prism(stage, f"{path}/collision", plate.polygon, shape.thickness, color)
+        if hinge_edge_inset > 0.0:
+            _prism(stage, f"{path}/collision",
+                   inset_polygon(_ccw(plate.polygon), _hinge_edge_insets(shape, plate, hinge_edge_inset)),
+                   shape.thickness, color)
+        else:
+            _prism(stage, f"{path}/collision", plate.polygon, shape.thickness, color)
+        if self_inset is not None:
+            # The plate's thin plate-plate collider, on its own body fixed to the plate.
+            poly = plate.polygon
+            area2 = sum(poly[k][0] * poly[(k + 1) % len(poly)][1] - poly[(k + 1) % len(poly)][0] * poly[k][1]
+                        for k in range(len(poly)))
+            ccw = list(poly) if area2 > 0 else list(reversed(poly))
+            spath = f"{root}/{SELF_BODY_PREFIX}{plate.name}"
+            sprim = UsdGeom.Xform.Define(stage, spath).GetPrim()
+            UsdPhysics.RigidBodyAPI.Apply(sprim)
+            m_all, _c, i_all = _mass(shape, plate, density)
+            smass = UsdPhysics.MassAPI.Apply(sprim)
+            smass.CreateMassAttr(float(m_all * SELF_MASS_SHARE))
+            smass.CreateCenterOfMassAttr(Gf.Vec3f(*[float(x) for x in com]))
+            sdiag, saxes = _principal(np.asarray(i_all) * SELF_MASS_SHARE)
+            smass.CreateDiagonalInertiaAttr(sdiag)
+            smass.CreatePrincipalAxesAttr(saxes)
+            d_edge = [float(self_inset) + x for x in _hinge_edge_insets(shape, plate, float(self_hinge_buffer))]
+            _prism(stage, f"{spath}/{SELF_COLLIDER}", inset_polygon(_ccw(plate.polygon), d_edge), shape.thickness, color)
+            fj = UsdPhysics.FixedJoint.Define(stage, f"{root}/joints/selfc_fix_{plate.name}")
+            fj.CreateBody0Rel().SetTargets([path])
+            fj.CreateBody1Rel().SetTargets([spath])
 
     UsdGeom.Scope.Define(stage, f"{root}/joints")
     lo, hi = shape.joint_range()
+    if backward_limit is not None:   # rigid_cloth.hinge_backward_limit_deg: no hinge bends back further than this
+        lo = max(lo, -float(backward_limit))
     for h in shape.hinges:
         _p, u = shape.axis(h.child)
         # Line direction a->b vs the fold-up axis u: reverse the line where they disagree.
@@ -222,12 +320,44 @@ def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0) -> Pat
             shape.hinge_z,
             limits=(lo, hi),
         )
+        if hinged_collide:  # USD joints default to collisionEnabled = false: PhysX then skips this body pair
+            j.CreateCollisionEnabledAttr(True)
         # Gains are Isaac Lab's (ImplicitActuatorCfg); the drive only has to EXIST so Newton builds an
         # actuator for the joint. Zero here, overwritten at spawn.
         drive = UsdPhysics.DriveAPI.Apply(j.GetPrim(), "angular")
         drive.CreateTypeAttr("force")
         drive.CreateStiffnessAttr(0.0)
         drive.CreateDampingAttr(0.0)
+    if self_inset is not None:
+        # Contact is filtered per BODY pair (PhysX also collides links joined by an articulation joint, and a
+        # shape-level filter switches the whole body pair off). Plates (margin colliders) never meet any other
+        # plate or any self body; self bodies meet each other except where their plates are hinged or seamed
+        # together, so a hinge folds freely and only layers that are not joined stack.
+        names = [pl.name for pl in shape.plates]
+        joined = {frozenset((h.parent, h.child)) for h in shape.hinges} | {frozenset((sm.plate1, sm.plate2)) for sm in shape.seams}
+        mode = os.environ.get("RC_SELF_FILTER_MODE", "all")  # debug: all | plates_only | none
+        for a_ in names:
+            if mode == "none":
+                break
+            rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{BODY_PREFIX}{a_}")).CreateFilteredPairsRel()
+            for b_ in names:
+                if b_ != a_:
+                    rel.AddTarget(f"{root}/{BODY_PREFIX}{b_}")
+                if mode == "all" or (mode == "joined" and (b_ == a_ or frozenset((a_, b_)) in joined)):
+                    rel.AddTarget(f"{root}/{SELF_BODY_PREFIX}{b_}")
+            if mode == "none":
+                continue
+            srel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{SELF_BODY_PREFIX}{a_}")).CreateFilteredPairsRel()
+            for b_ in names:
+                if b_ != a_ and frozenset((a_, b_)) in joined and not self_adjacent:
+                    srel.AddTarget(f"{root}/{SELF_BODY_PREFIX}{b_}")
+    if filter_joined and self_inset is None:
+        for h in shape.hinges:
+            rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{BODY_PREFIX}{h.parent}")).CreateFilteredPairsRel()
+            rel.AddTarget(f"{root}/{BODY_PREFIX}{h.child}")
+        for sm in shape.seams:
+            rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{BODY_PREFIX}{sm.plate1}")).CreateFilteredPairsRel()
+            rel.AddTarget(f"{root}/{BODY_PREFIX}{sm.plate2}")
     for k, s in enumerate(shape.seams):
         j = _revolute(
             stage,

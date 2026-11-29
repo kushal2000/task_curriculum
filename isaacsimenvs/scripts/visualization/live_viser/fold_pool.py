@@ -20,7 +20,7 @@ def even_env_sizes():
 
     def even(cfg, n: int):
         p = cfg.fold_pool
-        return np.linspace(*map(float, p.size_range), n), np.linspace(*map(float, p.thickness_range), n)
+        return np.linspace(*map(float, p.length_range), n), np.linspace(*map(float, p.thickness_range), n)
 
     scene.draw_env_sizes_raw = even
     try:

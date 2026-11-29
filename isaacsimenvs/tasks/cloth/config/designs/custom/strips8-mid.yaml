@@ -1,0 +1,31 @@
+# strips8-mid: 7 parallel fold lines (8 equal strips, free hinges), the half fold over the centre line
+#
+# The box2-mid task with the sheet cut into more strips: the centre crease is the fold, the other creases let
+# each half bend too (cloth-like). Rooted next to the centre crease, so the half fold is one hinge. Coordinates
+# in units of L = size / 2; schema: fold_shapes.load_design. Made 2026-11-27 for the fold-line study.
+name: strips8-mid
+label: 7 fold lines (8 strips)
+size: 0.1
+thickness: 0.002
+hinge: mid
+plates:  # first = root (the stationary piece); CCW polygons
+  s4: [[-0.25, -1], [0.0, -1], [0.0, 1], [-0.25, 1]]
+  s1: [[-1.0, -1], [-0.75, -1], [-0.75, 1], [-1.0, 1]]
+  s2: [[-0.75, -1], [-0.5, -1], [-0.5, 1], [-0.75, 1]]
+  s3: [[-0.5, -1], [-0.25, -1], [-0.25, 1], [-0.5, 1]]
+  s5: [[0.0, -1], [0.25, -1], [0.25, 1], [0.0, 1]]
+  s6: [[0.25, -1], [0.5, -1], [0.5, 1], [0.25, 1]]
+  s7: [[0.5, -1], [0.75, -1], [0.75, 1], [0.5, 1]]
+  s8: [[0.75, -1], [1.0, -1], [1.0, 1], [0.75, 1]]
+hinges:  # child: [parent, line start, line end]
+  s3: [s4, [-0.25, -1], [-0.25, 1]]
+  s2: [s3, [-0.5, -1], [-0.5, 1]]
+  s1: [s2, [-0.75, -1], [-0.75, 1]]
+  s5: [s4, [0.0, -1], [0.0, 1]]
+  s6: [s5, [0.25, -1], [0.25, 1]]
+  s7: [s6, [0.5, -1], [0.5, 1]]
+  s8: [s7, [0.75, -1], [0.75, 1]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{s5: 180}]
+grasp: {plate: s8, xy: [1, 0], inset: [-1, 0]}  # viewer pinch point

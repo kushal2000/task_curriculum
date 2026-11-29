@@ -1,0 +1,21 @@
+# strips4-top-both: strips4-top (hinge axes on the top face) that also bend the other way (-180..180 deg): a full fold
+# lands flat one slab up; plates hinged together never collide in PhysX, so bending back is free. Made 2026-11-27.
+name: strips4-top-both
+label: 3 fold lines (4 strips)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  s2: [[-0.5, -1], [0.0, -1], [0.0, 1], [-0.5, 1]]
+  s1: [[-1.0, -1], [-0.5, -1], [-0.5, 1], [-1.0, 1]]
+  s3: [[0.0, -1], [0.5, -1], [0.5, 1], [0.0, 1]]
+  s4: [[0.5, -1], [1.0, -1], [1.0, 1], [0.5, 1]]
+hinges:  # child: [parent, line start, line end]
+  s1: [s2, [-0.5, -1], [-0.5, 1]]
+  s3: [s2, [0.0, -1], [0.0, 1]]
+  s4: [s3, [0.5, -1], [0.5, 1]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{s3: 180}]
+grasp: {plate: s4, xy: [1, 0], inset: [-1, 0]}  # viewer pinch point

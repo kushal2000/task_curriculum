@@ -33,7 +33,7 @@ def main() -> None:
         raise SystemExit(f"[fake_sheet] task={cfg.task}: only fold so far")
     src = sheet_source(cfg)
     spec = load_spec(repo_path(cfg.spec_path))
-    size = src.sheet_size(cfg) or spec["fold"]["size_range"][0]   # a cloth without fold.sheet_size: the smallest trained
+    size = src.sheet_size(cfg) or spec["fold"]["length_range"][0]   # a cloth without fold.sheet_size: the smallest trained
     sheet = src.init(cfg, spec, fold_geometry(spec, size))
     fold_rad = np.radians(cfg.fold.fake_fold_deg)
     if src is rigid_plates:

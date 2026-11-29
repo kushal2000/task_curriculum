@@ -120,3 +120,98 @@ class SurfaceGoal(Feature):
                                 f"unlabelled {aligned_mm:.1f} mm, in place {in_place_mm:.1f} mm")]
         return [("surface", f"aligned **{criterion_mm:.1f} mm** ({verdict} {tolerance_mm:.1f} mm), "
                             f"in place {in_place_mm:.1f} mm")]
+
+
+def _kabsch(src: np.ndarray, dst: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(R, t)`` with ``R @ src_i + t ~ dst_i`` (least squares, no reflection)."""
+    cs, cd = src.mean(0), dst.mean(0)
+    u, _, vt = np.linalg.svd((src - cs).T @ (dst - cd))
+    d = np.sign(np.linalg.det(vt.T @ u.T))
+    r = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+    return r, cd - r @ cs
+
+
+class TaskGoal(Feature):
+    """The goal the task scores this episode, drawn as the sheet itself in its goal configuration: the same
+    plates (slab thickness and all, same colours), posed by the design's kinematics at the goal's hinge angles
+    and placed onto the goal sheet the ordered distance and the fold reward measure against
+    (``ClothTask.goal_now_w``; rigid fit of the posed particle grid onto it). Its own panel (:meth:`top_gui`):
+    shown or not, its opacity, and the current sheet shown or not."""
+
+    def __init__(self, viewer) -> None:
+        super().__init__(viewer)
+        self.show = None
+        self._ep = None   # (task, design, size, width, slab) the posed plates were built for
+        self._posed = None
+
+    def top_gui(self) -> None:
+        gui = self.v.server.gui
+        with gui.add_folder("Goal", expand_by_default=True):
+            self.show_sheet = gui.add_checkbox("show current cloth", True)
+            self.show = gui.add_checkbox("show goal cloth", True)
+            self.opacity = gui.add_slider("goal opacity", 0.0, 1.0, 0.05, 0.5)
+
+            @self.show_sheet.on_update
+            def _(_e):
+                self.apply_sheet_visibility()
+
+            # While paused nothing steps, so the goal is redrawn on each change (the viewer's loop does it).
+            for h in (self.show, self.opacity):
+                h.on_update(lambda _e: setattr(self.v, "redraw", True))
+
+    def sheet_visible(self) -> bool:
+        return self.show is None or bool(self.show_sheet.value)
+
+    def apply_sheet_visibility(self) -> None:
+        for h in getattr(self.v, "object_handles", []):
+            h.visible = self.sheet_visible()
+
+    def clear(self) -> None:
+        super().clear()
+        self._ep = self._posed = None
+
+    def _pose_plates(self, w: int):
+        """``(grid (P, 3) sheet frame, {plate: (R, t)})`` of env ``w``'s sheet in its goal state, at its size."""
+        from isaacsimenvs.tasks.cloth.backends.rigid.assets import JOINT_PREFIX
+        from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
+        from isaacsimenvs.tasks.cloth.mdp.geometry import fold_states as fst
+
+        inner = self.v.inner
+        b, geo = inner.backend, inner.task.geometry
+        g = geo._active_goal_tasks()
+        s = int(b.pool.active[w])
+        key = (int(g.task[w]), s, float(b.env_size_np[w]), float(b.env_width_np[w]), float(b.env_slab_np[w]))
+        if key != self._ep:
+            shape = fs.sized(b.shapes[s].name, key[2], key[4], width=key[3])
+            q = g.m_q_signed[key[0], 0].detach().cpu().numpy()
+            names = list(b.arts[s].joint_names)
+            ang = {h.child: float(q[names.index(f"{JOINT_PREFIX}{h.child}")]) for h in shape.hinges}
+            grid = fst.state_grid(shape, [ang[h.child] for h in shape.hinges], int(geo.layout.resolution))
+            self._ep, self._posed = key, (grid, shape.transforms(ang))
+        return self._posed
+
+    def draw(self, w: int) -> None:
+        shapes = getattr(self.v, "object_shapes", [])
+        names = [f"goal_plate{i}" for i in range(len(shapes))]
+        geo = self.v.inner.task.geometry
+        if self.show is None or not self.show.value or not shapes or geo._active_goal_tasks() is None:
+            self.hide(*names)
+            return
+        inner = self.v.inner
+        frozen = getattr(self.v, "frozen", None)  # paused on an ended episode's last frame: its goal
+        goal_w = frozen["goal"] if frozen is not None else inner.task.goal_now_w(inner.fold_view())[w].detach().cpu().numpy()
+        goal = goal_w - self.v.origins[w]
+        grid, tf = self._pose_plates(w)
+        rk, tk = _kabsch(grid, goal)       # the posed sheet onto the goal the task scores
+        if getattr(self, "_fit_logged", None) != self._ep:  # once per episode: the posed sheet IS the goal
+            self._fit_logged = self._ep
+            res = np.linalg.norm(grid @ rk.T + tk - goal, axis=1).max()
+            print(f"[live] goal cloth: posed {len(tf)} plates, max fit residual to the scored goal {1000 * res:.2f} mm", flush=True)
+        op = float(self.opacity.value)
+        for name, (sh, plate) in zip(names, shapes):
+            if plate not in tf:
+                self.hide(name)
+                continue
+            r, t = tf[plate]
+            rw, tw = rk @ r, rk @ t + tk
+            self.mesh(name, sh.verts @ rw.T + tw, sh.faces, sh.rgb, opacity=op)

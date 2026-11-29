@@ -14,13 +14,13 @@ env:
   rigid_cloth:
     density: 1.0                       # x mass_scale -> 1-10 kg/m^2
     joint_damping: 2.0e-3              # x hinge_damping_scale -> 2e-3 .. 2e-2 N m s/rad
-    contact_margin: 0.005              # +- contact_margin_offset -> rest offset 0-10 mm
+    contact_radius: 0.005              # +- contact_radius_offset -> rest offset 0-10 mm
   physx_chain:
     contact_offset_margin: 0.002
     contact_offset_follows_rest: true  # contact offset = rest offset + 2 mm, per env
   fold_pool:
     shapes: [plate2]
-    size_range: [0.10, 0.30]
+    length_range: [0.10, 0.30]
     park_spacing: 0.5                  # > sqrt(2) x 0.30 (fold_pool.check)
     thickness_range: [0.001, 0.001]
   termination:
@@ -32,4 +32,4 @@ env:
       hinge_stiffness_log: true
       hinge_damping_scale: [1.0, 10.0]
       hinge_yield_deg: [20.0, 45.0]
-      contact_margin_offset: [-0.005, 0.005]
+      contact_radius_offset: [-0.005, 0.005]

@@ -5,7 +5,7 @@
 # Each half has one crease, drawn independently of the other half; it meets the centre crease only
 # at its ends (0, +-1), so the plates form a chain l_out - l_in - r_in - r_out and need no seam.
 # The target is the half fold; the flap folds give folded starts. The sheet size is set per env by
-# the recipe (fold_pool.size_range); `size` here is nominal.
+# the recipe (fold_pool.length_range); `size` here is nominal.
 # Coordinates are in units of L = size / 2 (the sheet frame is [-1, 1]^2, +z up); fold angles in
 # degrees, +180 = a full fold up and over onto the parent. Schema: fold_shapes.load_design.
 name: 2flaps_hinge_29

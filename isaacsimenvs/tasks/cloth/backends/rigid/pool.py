@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import torch
 
+from isaacsimenvs.tasks.cloth.compiled import compiled
+
 __all__ = ["PlatePool", "to_torch"]
 
 
@@ -57,6 +59,53 @@ def _yaw_quat(yaw: torch.Tensor) -> torch.Tensor:
     out[:, 3] = torch.sin(half)
     return out
 
+
+
+def _grid_full(t: torch.Tensor, members: torch.Tensor | None, num_envs: int) -> torch.Tensor:
+    """An ``(n_s, ...)`` per-instance tensor as ``(num_envs, ...)``, zero where absent (``members=None``: identity)."""
+    if members is None:
+        return t
+    out = torch.zeros((num_envs, *t.shape[1:]), device=t.device, dtype=t.dtype)
+    out[members] = t
+    return out
+
+
+@compiled("pool.grid_points")
+def _grid_points(pos, quat, lin, ang, body_idx, local, members, active, num_envs: int):
+    """``(positions, velocities or None)`` of :meth:`PlatePool.points`: per shape the grid ``p + q * local``
+    (velocity ``v + omega x (q * local)``) of its plates, selected by each env's active shape."""
+    out_p = out_v = None
+    for s in range(len(pos)):
+        idx = body_idx[s]
+        arm = _quat_apply(quat[s][:, idx, :], local[s])
+        p = _grid_full(pos[s][:, idx, :] + arm, members[s], num_envs)
+        sel = (active == s).view(-1, 1, 1)
+        out_p = p if out_p is None else torch.where(sel, p, out_p)
+        if lin is not None:
+            v = _grid_full(lin[s][:, idx, :] + torch.cross(ang[s][:, idx, :], arm, dim=-1), members[s], num_envs)
+            out_v = v if out_v is None else torch.where(sel, v, out_v)
+    return out_p, out_v
+
+
+#: ``CLOTH_DIRECT_READS=0``: read the plates through Isaac Lab's data properties (the reference path).
+_DIRECT_READS = __import__("os").environ.get("CLOTH_DIRECT_READS", "1") == "1"
+
+
+@compiled("pool.grid_points_raw")
+def _grid_points_raw(transforms, velocities, layout: str, body_idx, local, members, active, num_envs: int):
+    """:func:`_grid_points` from the PhysX views' raw buffers: ``(n_s, B, 7)`` link transforms (quaternion xyzw)
+    and ``(n_s, B, 6)`` link velocities -- the quaternion rolled to wxyz as Isaac Lab's ``body_link_pose_w``
+    does, then the pool's measured layout."""
+    pos, quat, lin, ang = [], [], [], []
+    for s in range(len(transforms)):
+        t = transforms[s]
+        pos.append(t[..., 0:3])
+        quat.append(_sim_quat_to_wxyz(torch.cat((t[..., 6:7], t[..., 3:6]), dim=-1), layout))  # xyzw -> wxyz
+        if velocities is not None:
+            lin.append(velocities[s][..., 0:3])
+            ang.append(velocities[s][..., 3:6])
+    return _grid_points.fn(pos, quat, lin if velocities is not None else None, ang if velocities is not None else None,
+                           body_idx, local, members, active, num_envs)  # the plain function: one compiled region
 
 
 class PlatePool:
@@ -104,7 +153,8 @@ class PlatePool:
         scale = (
             torch.ones(self._num_envs, device=device) if xy_scale is None else xy_scale.to(device)
         )
-        self._scale3 = torch.stack((scale, scale, torch.ones_like(scale)), dim=-1).unsqueeze(1)
+        sx, sy = (scale, scale) if scale.dim() == 1 else (scale[:, 0], scale[:, 1])  # (N, 2): rectangular
+        self._scale3 = torch.stack((sx, sy, torch.ones_like(sx)), dim=-1).unsqueeze(1)
         self._body_idx: list[torch.Tensor] | None = None
         self._quat_layout = "wxyz"
         #: Which shape each env is running. Set by :meth:`select`.
@@ -288,33 +338,50 @@ class PlatePool:
     def positions(self) -> torch.Tensor:
         """``(num_envs, P, 3)``: each env's ACTIVE shape. Every shape is evaluated and selected --
         five gathers of 49 points beat a data-dependent branch inside a captured step."""
-        out = None
-        for s in range(self.num_shapes):
-            p = self.shape_positions(s)
-            sel = (self.active == s).view(-1, 1, 1)
-            out = p if out is None else torch.where(sel, p, out)
-        return out
+        return self.points(velocities=False)[0]
 
     def velocities(self) -> torch.Tensor:
         """``(num_envs, P, 3)`` world velocities ``v + omega x r`` of the active shape."""
-        out = None
-        for s, art in enumerate(self._arts):
-            data = art.data
-            lin = getattr(data, "body_lin_vel_w", None)
-            if lin is None:
-                lin = data.body_com_lin_vel_w
-            ang = getattr(data, "body_ang_vel_w", None)
-            if ang is None:
-                ang = data.body_com_ang_vel_w
-            idx = self._resolve_bodies()[s]
-            lin = to_torch(lin)[:, idx, :]
-            ang = to_torch(ang)[:, idx, :]
-            quat = self._pose(art)[1][:, idx, :]
-            local = self._local[s].unsqueeze(0) * self._scale3[self.members(s)]
-            v = self._full(s, lin + torch.cross(ang, _quat_apply(quat, local), dim=-1))
-            sel = (self.active == s).view(-1, 1, 1)
-            out = v if out is None else torch.where(sel, v, out)
-        return out
+        return self.points()[1]
+
+    def _locals(self) -> list[torch.Tensor]:
+        """Per shape, ``(n_s, P, 3)`` its grid points in their plates' frames at each instance's size (fixed)."""
+        if getattr(self, "_local_scaled", None) is None:
+            self._local_scaled = [self._local[s].unsqueeze(0) * self._scale3[self.members(s)] for s in range(self.num_shapes)]
+        return self._local_scaled
+
+    def points(self, velocities: bool = True) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """``(positions, velocities)`` ``(num_envs, P, 3)`` of each env's active shape, in one pass: the
+        articulations' body states are read here, the grid math is one compiled function (``_grid_points``)."""
+        body_idx = self._resolve_bodies()
+        self._resolve_members()
+        members = [None if self._identity[s] else self._members[s] for s in range(self.num_shapes)]
+        views = [getattr(art, "root_physx_view", None) for art in self._arts]
+        if _DIRECT_READS and all(hasattr(v, "get_link_transforms") for v in views):
+            # The PhysX views directly (what Isaac Lab's body_link_pose_w / body_com_vel_w read, without their
+            # clone, quaternion roll and buffers): forward kinematics first, as Isaac Lab does before a pose read.
+            self._arts[0].data._physics_sim_view.update_articulations_kinematic()
+            raw = [v.get_link_transforms() for v in views]
+            vel = [v.get_link_velocities() for v in views] if velocities else None
+            return _grid_points_raw(raw, vel, self._quat_layout, body_idx, self._locals(), members, self.active,
+                                    self._num_envs)
+        pos, quat, lin, ang = [], [], [], []
+        for art in self._arts:
+            p, q = self._pose(art)
+            pos.append(p)
+            quat.append(q)
+            if velocities:
+                data = art.data
+                lv = getattr(data, "body_lin_vel_w", None)
+                if lv is None:
+                    lv = data.body_com_lin_vel_w
+                av = getattr(data, "body_ang_vel_w", None)
+                if av is None:
+                    av = data.body_com_ang_vel_w
+                lin.append(to_torch(lv))
+                ang.append(to_torch(av))
+        return _grid_points(pos, quat, lin if velocities else None, ang if velocities else None, body_idx,
+                            self._locals(), members, self.active, self._num_envs)
 
     # ------------------------------------------------------------ selection
 
@@ -350,7 +417,8 @@ class PlatePool:
 
     # ------------------------------------------------------------ writes
 
-    def place(self, env_ids: torch.Tensor, centre_xy: torch.Tensor, yaw: torch.Tensor) -> None:
+    def place(self, env_ids: torch.Tensor, centre_xy: torch.Tensor, yaw: torch.Tensor,
+              z: torch.Tensor | None = None) -> None:
         """Lay the active shape of ``env_ids`` at ``centre_xy`` (n, 2, world) and heading ``yaw``
         (n,), at the spawn height, at rest -- at its start angles (:meth:`set_start_joints`), else
         flat; park the rest of each env's shapes, flat and at rest."""
@@ -360,14 +428,19 @@ class PlatePool:
         centre = torch.zeros((n, 3), device=self._device)
         centre[:, :2] = centre_xy
         centre = centre + self._centre_offset[env_ids]
-        centre[:, 2] = self._spawn_z
+        centre[:, 2] = self._spawn_z if z is None else z.to(self._device, centre.dtype)  # z: per env (spawn_on_table)
         quat = _yaw_quat(yaw)  # wxyz
         active = self.active[env_ids]
+        if not hasattr(self, "root_pos_w"):
+            #: ``(N, 3)`` / ``(N,)`` the active shape's root plate as last placed (world), and its heading.
+            self.root_pos_w = torch.zeros((self._num_envs, 3), device=self._device)
+            self.root_yaw = torch.zeros(self._num_envs, device=self._device)
         park_q = torch.zeros((n, 4), device=self._device)
         park_q[:, 0] = 1.0
         for s, art in enumerate(self._arts):
             on = (active == s).unsqueeze(1)
             placed = centre + _quat_apply(quat, self._root_offset[s].expand(n, -1))
+            self.root_pos_w[env_ids] = torch.where(on, placed, self.root_pos_w[env_ids])
             parked = self._origins[env_ids] + self._park_local[s]
             pose = torch.cat((torch.where(on, placed, parked), torch.where(on, quat, park_q)), dim=-1)
             keep, local = self.local_rows(s, env_ids)
@@ -376,6 +449,7 @@ class PlatePool:
             if local.numel():
                 art.write_root_pose_to_sim(pose, local)
             self._stop(s, env_ids)
+        self.root_yaw[env_ids] = yaw.to(self._device, torch.float32)
 
     def park(self) -> None:
         """Re-place every parked shape at its hover pose, at rest. Called once per policy step.

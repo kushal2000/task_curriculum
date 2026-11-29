@@ -76,7 +76,15 @@ class PointCloudObsCfg:
     goal: str = MISSING
     """An extra group of points that says what to do: ``none``; ``label`` (the cloth at ``ref_step``
     with moving / stationary labels); ``goal_fixed`` (the folded goal sheet where it belongs) or
-    ``goal_any`` (its shape only, at any yaw) -- these two need ``fold_pool.goal_task``."""
+    ``goal_any`` (its shape only, at any yaw) or ``goal_live`` (the folded goal sheet re-placed every step on
+    the stationary half's live pose) -- these need ``fold_pool.goal_task``."""
+    visibility: bool = True
+    """The camera model. False: the live cloud is ``n_points`` uniform samples on the whole sheet every step
+    (no occlusion, no camera; needs ``manipuland_only``)."""
+    teacher: bool = True
+    """Also build the ``teacher`` observation (the clean keypoint vector) and the keypoint observation it needs,
+    for DAgger distillation. False (RL from a point-cloud policy): neither is computed -- the actor reads only
+    proprioception and the clouds, the critic only state fields and grids."""
     ref_step: int = MISSING
     """The episode step the ``label`` / ``goal_fixed`` group is taken at (the sheet spawns ~4 cm up
     and lands by step ~12)."""
@@ -187,6 +195,9 @@ class ResetCfg:
     table_reset_z: float = MISSING
     table_reset_z_range: float = MISSING
     table_object_z_offset: float = MISSING
+    table_half_height: float = 0.15
+    """[m] Half the table box's height (``assets/urdf/table_fold_pool.urdf``: 0.3 m, origin at its centre): the
+    top is at the table pose + this. ``goal_task.on_table`` places the goal there (+ half the slab)."""
 
 
 @configclass
@@ -195,7 +206,15 @@ class SurfaceSuccessCfg:
 
     ref_step: int = MISSING
     """The goal sheet is frozen where it is at this episode step (the sheet spawns above the table
-    and lands by step ~12): the same step as the policy's ``goal_fixed`` cloud."""
+    and lands by step ~12): the same step as the policy's ``goal_fixed`` cloud. With ``goal: analytic``
+    only the step from which the sheet is scored."""
+    goal: str = "frozen"
+    """The goal sheet the fold is scored against. ``frozen``: the designated goal carried on the stationary
+    half's live pose, copied at ``ref_step``. ``analytic``: the folded goal shape from the sheet's nominal
+    geometry (``FoldGeometry.goal_sheet``'s own-frame grid), lying flat on this episode's table -- its
+    particles at the table top + half ``cloth.thickness`` -- at the env origin, yaw 0. The aligned / layered
+    distances move the sheet in the table plane onto it, so only the folded shape is scored, never where
+    the sheet lies; the in-place distance (and its gate) then means nothing."""
     tolerance_frac: float = MISSING
     """Folded when the aligned two-sided max distance is below this fraction of the sheet's side."""
     fine_side: int = MISSING
@@ -243,6 +262,22 @@ class TerminationCfg:
     surface, both ways, after the best in-plane placement -- any fold that looks like the goal
     (needs ``fold_pool.goal_task``)."""
     surface: SurfaceSuccessCfg = SurfaceSuccessCfg()
+    ordered_tolerance: float = 0.005
+    tolerance_curriculum: bool = False
+    """``success: ordered / hausdorff``: start the success tolerance at ``tolerance_start`` and tighten it by
+    ``tolerance_step`` (x) whenever the success rate over the last ``tolerance_window`` finished episodes reaches
+    ``tolerance_target_success``, down to ``ordered_tolerance``. Logged as ``success_tolerance``."""
+    tolerance_start: float = 0.02
+    """[m] The first success tolerance of the curriculum."""
+    tolerance_step: float = 0.8
+    """Each tightening multiplies the tolerance by this."""
+    tolerance_target_success: float = 0.5
+    """Success rate over a window at which the tolerance tightens."""
+    tolerance_window: int = 5000
+    """Finished episodes (this process's envs) per success-rate window."""
+    """``success: ordered``: the fold is made when every grid point of the sheet is within this distance [m, 3D]
+    of ITS OWN point of the goal -- particle i against goal point i, no matching, no alignment -- with the goal
+    re-placed every step on the stationary half's live pose. One subtraction and a max per step."""
     max_in_place_dist: float = MISSING
     """``success: surface`` only: a fold also needs the two-sided max distance to the frozen goal,
     NOT aligned, below this [m] (the in-place gate); ``.inf``: off."""
@@ -255,12 +290,25 @@ class TerminationCfg:
     (reason ``finger_penetration``; a fold entered on that step does not count); 0 = off. Measured
     past the plate's contact shell, into the slab itself (``backends/rigid/penetration.py``). Rigid
     backend only."""
+    finger_penetration_steps: int = 1
+    """How many CONSECUTIVE policy steps a finger must stay deeper than ``max_finger_penetration`` before
+    the episode ends (1: the first such step, the original behaviour). The streak restarts whenever the
+    finger is out again."""
+    off_table: bool = False
+    """End the episode as a failure (reason ``off_table``) once ANY point of the cloth's grid is outside the
+    table top's footprint, ``table_half_extents`` about the table's centre (the env origin; the table is
+    never yawed)."""
+    table_half_extents: tuple[float, float] = (0.30, 0.20)
+    """[m] Half the table top's x and y size: ``assets/urdf/table_fold_pool.urdf``'s 0.6 x 0.4 m box."""
 
     def check(self) -> None:
+        if int(self.finger_penetration_steps) < 1:
+            raise ValueError(f"termination.finger_penetration_steps must be >= 1, got {self.finger_penetration_steps}")
         if float(self.max_finger_penetration) < 0.0:
             raise ValueError(f"termination.max_finger_penetration must be >= 0, got {self.max_finger_penetration}")
-        if self.success not in ("fold_error", "surface"):
-            raise ValueError(f"termination.success must be fold_error or surface, got {self.success!r}")
+        if self.success not in ("fold_error", "surface", "ordered", "hausdorff", "ordered_sym"):
+            raise ValueError("termination.success must be fold_error, surface, ordered, hausdorff or ordered_sym, "
+                             f"got {self.success!r}")
         gc = self.gate_curriculum
         if len(gc.max_in_place_dist) != len(gc.slide_penalty_scale):
             raise ValueError("termination.gate_curriculum: max_in_place_dist and slide_penalty_scale need one length")
@@ -395,8 +443,22 @@ class ClothDRCfg:
     """Hinge yield angle [deg], uniform per episode; ``(0, 0)`` keeps ``rigid_cloth.joint_yield_deg``."""
     mass_scale: tuple[float, float] = (1.0, 1.0)
     """Factor on every plate's mass and inertia together (the mass distribution keeps its shape)."""
-    contact_margin_offset: tuple[float, float] = (0.0, 0.0)
-    """Added to ``rigid_cloth.contact_margin`` [m]: where the surface a fingertip meets sits. The
+    bending_length: tuple[float, float] = (0.0, 0.0)
+    """[m] The fabric's bending length c (Peirce / ASTM D1388), log-uniform per episode; (0, 0): off. With
+    ``hinge_from_material``, replaces ``hinge_stiffness``: the bending rigidity is B = w g c^3 from this
+    episode's areal density w (``rigid_cloth.density`` x ``mass_scale``), so stiffness and weight always make
+    a real fabric (a towel ~3 cm, a handkerchief ~1.2 cm)."""
+    bending_time: tuple[float, float] = (0.0, 0.0)
+    """[s] The fabric's bending relaxation time tau = damping / stiffness, log-uniform per episode; (0, 0):
+    off. Replaces ``hinge_damping_scale``: every hinge's damping = tau x its stiffness, so a stiff sheet is
+    damped as much as a limp one relative to its spring (the towel fits: tau 0.29 s on every design, a flap
+    falling 80 -> 10 deg in 0.35 s)."""
+    design_bending_correction: list = []
+    """``[[shape name, factor], ...]``: per pool shape, a factor on B (a list, not a mapping: Isaac Lab's
+    config loader only takes the keys a dict default already has): a coarse hinge chain must be stiffer than the continuous sheet to droop
+    the same (the towel cantilever fits: box2-mid 3.9, strips4 2.3, strips6 1.8, strips8 1.55). Missing: 1."""
+    contact_radius_offset: tuple[float, float] = (0.0, 0.0)
+    """Added to ``rigid_cloth.contact_radius`` [m]: where the surface a fingertip meets sits. The
     rigid task's is +-3 mm (``config/task.yaml``)."""
 
 
@@ -434,6 +496,11 @@ class ClothEnvCfg(DirectRLEnvCfg):
     origin, its top at 0.53 m, so the base moves instead: y = 0.2 + 0.31, z = 0.53 - 0.33.
     ``palm_pos`` is observed as if it stood at the Play task's (0, 0.8, 0)
     (``observations.PLAY_ROBOT_ROOT_POS``), where the Play priors and the deploy code have it."""
+
+    torch_compile: bool = True
+    """``torch.compile`` the per-step tensor math (the fold, goal, dones, reward, observation pieces in
+    ``compiled.py``): the step is launch-bound, and fusing it cuts the CPU time per step several-fold. Same
+    results to float rounding (``scripts/evaluation/compile_equivalence.py``); ``false`` runs it eagerly."""
 
     decimation: int = MISSING
     episode_length_s: float = MISSING

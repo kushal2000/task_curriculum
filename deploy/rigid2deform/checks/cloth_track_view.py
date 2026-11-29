@@ -115,8 +115,8 @@ class Sheet:
     def __init__(self):
         self.spec = json.loads(SPEC.read_text())
         f = self.spec["fold"]
-        self.spec["fold"] = dict(f, size_range=[0.0, 1e9])   # any cloth: the real range is only warned about
-        self.size_range = f["size_range"]
+        self.spec["fold"] = dict(f, length_range=[0.0, 1e9])   # any cloth: the real range is only warned about
+        self.length_range = f["length_range"]
         self.unit = np.asarray(f["grid_rest"], dtype=np.float64) / f["sheet_size_nominal"]
         self.n = int(f["resolution"])
         self.on_moving = np.array([p == f["moving_plate"] for p in f["grid_plate"]])
@@ -190,7 +190,7 @@ class Plan:
         else:
             raise ValueError("too little depth on the sheet to measure it: give --sheet_size")
         sides = np.full(4, np.nan) if sides is None else sides
-        lo, hi = sheet.size_range
+        lo, hi = sheet.length_range
         self.note = ""
         if not lo <= self.size <= hi:
             self.note = f"size {100 * self.size:.1f} cm outside training's {100 * lo:.0f}-{100 * hi:.0f} cm"

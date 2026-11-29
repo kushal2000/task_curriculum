@@ -8,7 +8,7 @@
 #   hinges, mass   per episode: hinge damping x0.5-3 (log-uniform), hinge stiffness 0-5e-4 N m/rad
 #                  (limp to slightly springy), plate mass x0.7-1.5 (flat7DRABC's C layer)
 #
-# The contact shell's per-episode jitter (contact_margin_offset) is part of the shell's
+# The contact shell's per-episode jitter (contact_radius_offset) is part of the shell's
 # configuration and stays where task.yaml or the recipe sets it: +-3 mm in task.yaml, +-1 mm with
 # the real setup's 1.5 mm shell (flat7FlexivWujiRHL).
 domain_randomization:

@@ -20,10 +20,10 @@
 #   bending viscosity C   1e-3 - 1e-2 N m s  joint_damping 1e-3 x hinge_damping_scale      per episode
 #                                            [1, 10] (log-uniform), x factor
 #   yield angle           20 - 45 deg        hinge_yield_deg (uniform)                     per episode
-#   rest offset           0 - 10 mm          contact_margin 5 mm + offset [-5, +5] mm      per episode
+#   rest offset           0 - 10 mm          contact_radius 5 mm + offset [-5, +5] mm      per episode
 #   contact offset        rest offset + 2 mm contact_offset_follows_rest, margin 2 mm      with the rest offset
 #   plate thickness       1 mm               fold_pool.thickness_range                     fixed
-#   sheet size            10 - 30 cm square  fold_pool.size_range (uniform, 1 mm steps)    per env, once
+#   sheet size            10 - 30 cm square  fold_pool.length_range (uniform, 1 mm steps)    per env, once
 # All but the two hinge rows come from plate2.yaml unchanged.
 base: experiments/nov25_better_rigidcloth/plate2/plate2.yaml
 

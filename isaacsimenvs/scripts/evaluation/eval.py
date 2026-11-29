@@ -91,7 +91,7 @@ def _summarise(goals: list[int], lengths: list[int]) -> dict:
 
 
 #: Point-cloud goal groups (obs.pointcloud.goal): the student is shown the folded goal sheet.
-GOAL_CLOUDS = ("goal_fixed", "goal_any")
+GOAL_CLOUDS = ("goal_fixed", "goal_any", "goal_live")
 
 
 def _student_checkpoint(path: str) -> dict | None:
@@ -155,6 +155,10 @@ def _goal_student_success(env_cfg) -> None:
               f"({env_cfg.termination.success})", flush=True)
         return
     term = env_cfg.termination
+    if str(term.success) in ("ordered", "hausdorff", "ordered_sym"):  # already scored against the placed goal
+        print(f"[episodes] goal point-cloud student: keeping the world's {term.success} criterion "
+              f"({1000 * float(term.ordered_tolerance):.1f} mm)", flush=True)
+        return
     term.success = "surface"
     term.surface.ref_step = int(obs.pointcloud.ref_step)
     print(
@@ -389,6 +393,7 @@ def main() -> None:
         best_in_place_dist = torch.full((num_envs,), float("inf"), device=device) if surface_success else None
         surface_layered = surface_success and bool(task.surface_layered)
         best_layered_dist = torch.full((num_envs,), float("inf"), device=device) if surface_layered else None
+        best_layered_frozen = None
         # Layering (cloth only): the moving half's height above the stationary half where they overlap in xy,
         # median over the overlapping particles. A fold whose flap went THROUGH the bottom ply is negative.
         # Read each step; at an episode's end the previous step's value is kept (the env resets on done).
@@ -516,6 +521,12 @@ def main() -> None:
                   best_layered_dist = torch.where(
                       scoring, torch.minimum(best_layered_dist, task.layered_dist), best_layered_dist
                   )
+                  if hasattr(task, "layered_dist_frozen_goal"):   # surface.goal analytic: the old goal, same rollouts
+                      if best_layered_frozen is None:
+                          best_layered_frozen = torch.full_like(best_layered_dist, float("inf"))
+                      best_layered_frozen = torch.where(
+                          scoring, torch.minimum(best_layered_frozen, task.layered_dist_frozen_goal), best_layered_frozen
+                      )
 
               done = (terminated.bool() | truncated.bool()) & scoring
               if _layer:
@@ -681,6 +692,7 @@ def main() -> None:
             result["surface"] = {
                 "tolerance_frac": float(surface_cfg.tolerance_frac),
                 "ref_step": int(surface_cfg.ref_step),
+                "goal": str(getattr(surface_cfg, "goal", "frozen")),
                 "layered": surface_layered,
                 "max_in_place_dist": float(inner.cfg.termination.max_in_place_dist),
                 "tolerance_m": [round(float(v), 4) for v in surface_tolerance_m],
@@ -689,6 +701,8 @@ def main() -> None:
                 # ply with its own ply; the criterion when "layered"), and without the placement.
                 "best_aligned_dist": [round(float(v), 4) for v in aligned_dist],
                 "best_layered_dist": [round(float(v), 4) for v in best_layered_dist.cpu()] if surface_layered else None,
+                "best_layered_dist_frozen_goal": [round(float(v), 4) for v in best_layered_frozen.cpu()]
+                if best_layered_frozen is not None else None,
                 "best_in_place_dist": [round(float(v), 4) for v in in_place_dist],
                 "envs_within_tolerance": int((criterion_dist < surface_tolerance_m).sum()),
                 # The continuous metric to chase: the criterion's distance, best per episode, summarised

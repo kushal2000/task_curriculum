@@ -52,7 +52,8 @@ def verify_placement(b, reset_table) -> None:
     # checked against.
     mass = _plate_mass(b)
     carried = b.pool.carried
-    want_mass = carried.sum(dim=0).float() * float(b.cfg.rigid_cloth.density) * b.env_size**2
+    width = getattr(b, "env_width", b.env_size)
+    want_mass = carried.sum(dim=0).float() * float(b.cfg.rigid_cloth.density) * b.env_size * width
     mass_err = float(((mass - want_mass).abs() / want_mass).max())
     if mass_err > 1e-3:
         raise RuntimeError(

@@ -39,7 +39,142 @@ __all__ = ["ClothPoseViewerWrapper", "capture_cloth_viewer_frame"]
 MOVING_COLOR = (0.95, 0.30, 0.10)      # vermilion: the half that must travel
 STATIONARY_COLOR = (0.98, 0.78, 0.15)  # gold: the half that must not
 GOAL_COLOR = (0.15, 0.85, 0.35)        # green: where the moving half must end up
-GOAL_OPACITY = 0.45
+GOAL_OPACITY = 0.5
+#: One colour per rigid plate (strip), none of them blue. Repeats after 8.
+PLATE_COLORS = (
+    (0.95, 0.30, 0.10), (0.98, 0.78, 0.15), (0.20, 0.78, 0.30), (0.85, 0.25, 0.60),
+    (0.60, 0.38, 0.18), (0.98, 0.55, 0.05), (0.55, 0.78, 0.12), (0.70, 0.15, 0.20),
+)
+
+
+def _plate_slabs(env, env_id: int):
+    """Rigid plates only: ``(names, slab vertices (P, V, 3) env frame, triangles per plate)`` -- each plate's
+    polygon (at this env's length and width) extruded by this env's slab thickness, at its body's pose. ``None``
+    on a backend without plates (VBD)."""
+    import numpy as np
+    import torch
+
+    b = getattr(env, "backend", None)
+    pool = getattr(b, "pool", None)
+    if pool is None or not hasattr(b, "arts"):
+        return None
+    k = int(pool.active[env_id])
+    shape, art = b.shapes[k], b.arts[k]
+    row = int((pool.members(k) == env_id).nonzero()[0, 0])
+    names = list(art.body_names)
+    pos, quat = pool._pose(art)  # (instances, bodies, 3), wxyz
+    xy = b.xy_scale[env_id].detach().cpu().numpy() if getattr(b, "xy_scale", None) is not None else np.ones(2)
+    sx, sy = (float(xy), float(xy)) if np.ndim(xy) == 0 else (float(xy[0]), float(xy[1]))
+    half_t = 0.5 * float(b.env_slab_np[env_id]) if getattr(b, "env_slab_np", None) is not None else 0.5 * shape.thickness
+    origin = env.scene.env_origins[env_id].detach().cpu().numpy()
+    out_names, out_verts, out_tris = [], [], []
+    for pl in shape.plates:
+        i = names.index(f"slat_{pl.name}")
+        poly = np.asarray(pl.polygon, float) * np.array([sx, sy])
+        n = len(poly)
+        local = np.concatenate([np.c_[poly, np.full(n, -half_t)], np.c_[poly, np.full(n, half_t)]])
+        w, x, y, z = (float(v) for v in quat[row, i].detach().cpu().numpy())
+        R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        out_verts.append(local @ R.T + pos[row, i].detach().cpu().numpy() - origin)
+        tris = [(0, j + 1, j) for j in range(1, n - 1)]                       # bottom
+        tris += [(n, n + j, n + j + 1) for j in range(1, n - 1)]              # top
+        for j in range(n):                                                    # sides
+            a, c = j, (j + 1) % n
+            tris += [(a, c, n + c), (a, n + c, n + a)]
+        out_names.append(pl.name)
+        out_tris.append(tris)
+    return out_names, out_verts, out_tris
+
+
+def _kabsch(src, dst):
+    """``(R, t)`` with ``R @ src_i + t ~ dst_i`` (least squares, no reflection)."""
+    import numpy as np
+
+    cs, cd = src.mean(0), dst.mean(0)
+    u, _, vt = np.linalg.svd((src - cs).T @ (dst - cd))
+    d = np.sign(np.linalg.det(vt.T @ u.T))
+    r = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+    return r, cd - r @ cs
+
+
+def _goal_plate_slabs(env, env_id: int, cur_verts):
+    """Each plate's slab at the GOAL the task scores (``ClothTask.goal_now_w``), as the Play viser draws it: the
+    design posed by its own kinematics at the goal's hinge angles (``FoldShape.transforms``), then the whole posed
+    grid fitted rigidly onto the goal grid. Per plate, a fit of its own points would be undetermined for a strip
+    whose points lie on one line (it would copy the current plate's tilt). ``None`` when there is no goal."""
+    import numpy as np
+
+    from isaacsimenvs.tasks.cloth.backends.rigid.assets import JOINT_PREFIX
+    from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
+    from isaacsimenvs.tasks.cloth.mdp.geometry import fold_states as fst
+
+    b = env.backend
+    task = getattr(env, "task", None)
+    if task is None or not hasattr(task, "goal_now_w"):
+        return None
+    geo = task.geometry
+    g = geo._active_goal_tasks()
+    if g is None:
+        return None
+    k = int(b.pool.active[env_id])
+    L, W, t = float(b.env_size_np[env_id]), float(b.env_width_np[env_id]), float(b.env_slab_np[env_id])
+    key = (int(g.task[env_id]), k, L, W, t)
+    cache = getattr(b, "_viewer_goal_pose", None)
+    if cache is None or cache[0] != key:
+        shape = fs.sized(b.shapes[k].name, L, t, width=W)
+        q = g.m_q_signed[key[0], 0].detach().cpu().numpy()
+        names = list(b.arts[k].joint_names)
+        ang = {h.child: float(q[names.index(f"{JOINT_PREFIX}{h.child}")]) for h in shape.hinges}
+        grid = fst.state_grid(shape, [ang[h.child] for h in shape.hinges], int(geo.layout.resolution))
+        h = 0.5 * t
+        local = {}
+        for pl in shape.plates:
+            poly = np.asarray(pl.polygon, float)
+            n = len(poly)
+            local[pl.name] = np.concatenate([np.c_[poly, np.full(n, -h)], np.c_[poly, np.full(n, h)]])
+        cache = b._viewer_goal_pose = (key, grid, shape.transforms(ang), local)
+    _, grid, tf, local = cache
+    origin = env.scene.env_origins[env_id].detach().cpu().numpy()
+    goal = task.goal_now_w(env.fold_view())[env_id].detach().cpu().numpy() - origin
+    rk, tk = _kabsch(np.asarray(grid, float), goal)
+    out = []
+    for pl in b.shapes[k].plates:
+        if pl.name not in tf or pl.name not in local:
+            return None
+        r, tt = tf[pl.name]
+        out.append(local[pl.name] @ (rk @ r).T + (rk @ tt + tk))
+    return out
+
+
+def _problem_label(env, env_id: int) -> str:
+    """What this env is running: goal_random's case and bucket, the geometry, the material, the error now."""
+    b = env.backend
+    parts = []
+    gr = getattr(env, "goal_random", None)
+    if gr is not None:
+        names = getattr(gr, "_viewer_bucket_names", None)
+        if names is None:
+            names = gr._viewer_bucket_names = gr.bucket_names()
+        k = int(gr.bucket[env_id])
+        parts.append(names[k % gr.K] if k >= 0 else "fold in place (a move with no feasible goal, not scored)")
+    try:
+        nm = b.shapes[int(b.pool.active[env_id])].name
+        parts.append(f"{nm} {100 * float(b.env_size_np[env_id]):.1f}x{100 * float(b.env_width_np[env_id]):.1f} cm, "
+                     f"slab {1000 * float(b.env_slab_np[env_id]):.1f} mm")
+    except Exception:  # noqa: BLE001 - a backend without plates (VBD)
+        pass
+    mf = getattr(b, "material_fixed", None)
+    if mf is not None:
+        dens = float(env.cfg.rigid_cloth.density)
+        parts.append(f"c {1000 * float(mf['c'][env_id]):.1f} mm, w {dens * float(mf['mass'][env_id]):.2f} kg/m2, "
+                     f"tau {float(mf['tau'][env_id]):.2f} s")
+    od = getattr(getattr(env, "task", None), "ordered_dist", None)
+    if od is not None:
+        parts.append(f"error {1000 * float(od[env_id]):.1f} mm")
+    parts.append(f"step {int(env.episode_length_buf[env_id])}")
+    return " | ".join(parts)
 
 
 def capture_cloth_viewer_frame(env, env_id: int) -> dict[str, Any]:
@@ -55,13 +190,24 @@ def capture_cloth_viewer_frame(env, env_id: int) -> dict[str, Any]:
     ghost = env.folded_half_w()[env_id] - origin
     frame["goal_vertices"] = ghost.detach().cpu().numpy().tolist()
     # Reported so the HTML caption can carry the same numbers as the mp4 HUD.
+    slabs = _plate_slabs(env, env_id)
+    if slabs is not None:
+        frame["plate_names"], verts, frame["plate_tris"] = slabs
+        frame["plate_vertices"] = [v.tolist() for v in verts]
+        goal_slabs = _goal_plate_slabs(env, env_id, verts)
+        if goal_slabs is not None:
+            frame["goal_plate_vertices"] = [v.tolist() for v in goal_slabs]
+    frame["problem"] = _problem_label(env, env_id)
     frame["fold_err"] = float(env.fold_error()[env_id])
     frame["footprint"] = float(env.footprint_ratio()[env_id])
     return frame
 
 
 class ClothPoseViewerWrapper(PlayPoseViewerWrapper):
-    """Play viewer plus the cloth sheet and its fold target."""
+    """Play viewer plus the cloth sheet and its fold target. A capture starts at an episode start and runs
+    ``capture_len`` frames, on through the episodes after it."""
+
+    span_episodes = True
 
     def _capture_frame(self):  # pragma: no cover - exercised in training
         return capture_cloth_viewer_frame(self.env.unwrapped, self.env_id)
@@ -86,6 +232,35 @@ class ClothPoseViewerWrapper(PlayPoseViewerWrapper):
         tri = np.asarray(sheet_tris, dtype=int).reshape(-1, 3)
         in_moving = np.isin(tri, list(moving)).sum(axis=1) >= 2
 
+        if frames and "plate_vertices" in frames[0]:
+            # Rigid plates: each plate as the slab it is (its own thickness), one colour per plate.
+            # Rigid plates: each plate as the slab it is, one colour per plate -- now ("current") and at the goal
+            # the task scores ("goal"): the same plates, same colours, posed at the goal; the viewer toggles each
+            # and sets the goal's opacity. The env's geometry is fixed, so frames of later episodes match.
+            deformables = {}
+            has_goal = all("goal_plate_vertices" in f for f in frames)
+            for p_i, name in enumerate(frames[0]["plate_names"]):
+                idx = np.asarray(frames[0]["plate_tris"][p_i], dtype=int).reshape(-1).tolist()
+                col = PLATE_COLORS[p_i % len(PLATE_COLORS)]
+                deformables[f"plate_{name}"] = {
+                    "indices": idx, "vertices": np.asarray([f["plate_vertices"][p_i] for f in frames], dtype=float),
+                    "color": col, "group": "current",
+                }
+                if has_goal:
+                    deformables[f"goal_plate_{name}"] = {
+                        "indices": idx,
+                        "vertices": np.asarray([f["goal_plate_vertices"][p_i] for f in frames], dtype=float),
+                        "color": col, "opacity": GOAL_OPACITY, "group": "goal",
+                    }
+            if not has_goal:
+                deformables["fold_goal"] = {"indices": ghost_tris, "vertices": ghost, "color": GOAL_COLOR,
+                                            "opacity": GOAL_OPACITY, "group": "goal"}
+            return build_pose_viewer_html(
+                frames=frames, object_urdf_text=self._object_urdf_text, table_urdf_text=self._table_urdf_text,
+                object_urdf_path=self._object_urdf_path, table_urdf_path=self._table_urdf_path,
+                github_raw_base=self.github_raw_base, url_check=self.url_check, draw_rigid_object=False,
+                deformables=deformables, frame_labels=[f.get("problem", "") for f in frames],
+            )
         return build_pose_viewer_html(
             frames=frames,
             object_urdf_text=self._object_urdf_text,

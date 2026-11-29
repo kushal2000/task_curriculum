@@ -1,0 +1,41 @@
+# materials: rigid plates randomized over everyday fabrics, silk to thick towel (PhysX).
+#
+# Per episode, one fabric -> every hinge:
+#   stiffness  k = w * g * c^3 * design_correction * crease_factor
+#   damping    d = tau * k
+# Code: backends/rigid/randomization.py. Values: cloth sysid (scripts/cloth_sysid) + textile data.
+domain_randomization:
+  cloth:
+    hinge_from_material: true
+
+    # c [m], log-uniform. Silk 0.8, handkerchief 1.2, shirting 2, our towel 3.25, thick terry 4 cm.
+    bending_length: [0.008, 0.04]
+
+    # Coarser hinge chains need stiffer hinges to droop like cloth (towel fits, rigid_fit.py).
+    design_bending_correction:
+      - [box2-mid, 3.9]
+      - [strips4-mid, 2.3]
+      - [strips6-mid, 1.8]
+      - [strips8-mid, 1.55]
+      - [box2-top, 3.9]       # top-face hinges: same plates, same corrections
+      - [strips4-top, 2.3]
+      - [strips6-top, 1.8]
+      - [strips8-top, 1.55]
+      - [box2-top-both, 3.9]
+      - [strips4-top-both, 2.3]
+      - [strips6-top-both, 1.8]
+      - [strips8-top-both, 1.55]
+      - ["2flaps_any_*", 2.3]  # 2026-11-29: two plates across each half like strips4 (not fitted: rigid_fit.py
+                               #   handles creases parallel to the fold only; the flap creases are slanted)
+
+    # w = 0.2 kg/m^2 x this = 0.06 - 0.5. Silk 0.06, handkerchief 0.1, shirting 0.13, towels 0.3 - 0.5.
+    mass_scale: [0.3, 2.5]
+
+    # tau [s], log-uniform. Our towel 0.29 (flap falls in 0.35 s); 0.1 quick, 0.6 slow. Not measured: wide.
+    bending_time: [0.1, 0.6]
+
+    # Friction, per env. cloth_min: each contact takes the lower of its two values.
+    slat_friction_scale: [0.8, 1.2]    # cloth 0.6 -> 0.48 - 0.72 (cotton on cotton 0.5 - 0.7)
+    table_friction_scale: [0.6, 1.4]   # table 0.55 -> 0.33 - 0.77 (cotton on wood 0.3 - 0.7)
+    robot_friction_scale: [0.7, 1.3]   # robot 0.9 -> 0.63 - 1.17 (rubber on cotton 0.6 - 1.2)
+    # Limit: finger-cloth grip <= cloth-cloth; the whole robot shares one friction.

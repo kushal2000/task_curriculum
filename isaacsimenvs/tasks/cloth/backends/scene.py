@@ -48,11 +48,25 @@ def setup_scene(backend) -> None:
         if not stage.GetPrimAtPath(env_path).IsValid():
             stage.DefinePrim(env_path, "Xform")
 
-    backend.robot = Articulation(
-        robot_usd.build_robot_articulation_usd_cfg(robot_path, spec=backend.robot_spec, root_pos=cfg.robot_root_pos)
-    )
-    backend.table = RigidObject(robot_usd.build_rigid_object_cfg("/World/envs/env_.*/Table", [table_path]))
-    backend.goal_viz = RigidObject(robot_usd.build_rigid_object_cfg("/World/envs/env_.*/GoalViz", [marker_path]))
+    robot_cfg = robot_usd.build_robot_articulation_usd_cfg(robot_path, spec=backend.robot_spec, root_pos=cfg.robot_root_pos)
+    table_cfg = robot_usd.build_rigid_object_cfg("/World/envs/env_.*/Table", [table_path])
+    marker_cfg = robot_usd.build_rigid_object_cfg("/World/envs/env_.*/GoalViz", [marker_path])
+    if getattr(backend, "fast_spawn", False):
+        # One USD reference per env per asset, all in ONE layer, instead of Isaac Lab's spawner (which edits the
+        # root layer env by env: ~170 s for the robot, table and marker at 24576 envs). The assets attach to them.
+        from isaacsimenvs.tasks.cloth.startup_timing import phase
+
+        with phase("robot, table, goal marker: per-env references (one layer)"):
+            _reference_into_envs(stage, backend.scene.env_prim_paths, [
+                ("Robot", robot_path, tuple(float(v) for v in cfg.robot_root_pos)),
+                ("Table", table_path, (0.0, 0.0, 0.0)),
+                ("GoalViz", marker_path, (0.0, 0.0, 0.0)),
+            ])
+        for c in (robot_cfg, table_cfg, marker_cfg):
+            c.spawn = None
+    backend.robot = Articulation(robot_cfg)
+    backend.table = RigidObject(table_cfg)
+    backend.goal_viz = RigidObject(marker_cfg)
     spawn_ground_plane(prim_path="/World/ground", cfg=GroundPlaneCfg())
     light = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
     light.func("/World/Light", light)
@@ -64,6 +78,28 @@ def setup_scene(backend) -> None:
     backend.object_scale = torch.zeros(backend.num_envs, 3, device=backend.device)
     backend.install_sheet()
     _pin_env_order(stage, backend.scene.env_prim_paths)
+
+
+def _reference_into_envs(stage, env_paths: list[str], assets: list[tuple[str, str, tuple]]) -> None:
+    """``(name, usd file, translate)``: under every env, a prim ``name`` referencing the file's default prim at
+    that translation -- what Isaac Lab's ``UsdFileCfg`` spawner authors, as plain specs in one bulk layer."""
+    from pxr import Gf, Sdf
+
+    from isaacsimenvs.tasks.cloth.backends.rigid.usd import bulk_edit_layer
+
+    with bulk_edit_layer(stage, "assets") as layer:
+        for env in env_paths:
+            for name, usd, pos in assets:
+                spec = Sdf.CreatePrimInLayer(layer, f"{env}/{name}")
+                spec.specifier = Sdf.SpecifierDef
+                spec.typeName = "Xform"
+                spec.referenceList.Prepend(Sdf.Reference(str(usd)))
+                t = Sdf.AttributeSpec(spec, "xformOp:translate", Sdf.ValueTypeNames.Double3)
+                t.default = Gf.Vec3d(*pos)
+                q = Sdf.AttributeSpec(spec, "xformOp:orient", Sdf.ValueTypeNames.Quatd)
+                q.default = Gf.Quatd(1.0, 0.0, 0.0, 0.0)
+                o = Sdf.AttributeSpec(spec, "xformOpOrder", Sdf.ValueTypeNames.TokenArray)
+                o.default = ["xformOp:translate", "xformOp:orient"]
 
 
 def _pin_env_order(stage, env_paths: list[str]) -> None:
@@ -93,9 +129,15 @@ def _bake_robot(backend, usd_dir: Path, bake_dir: Path) -> str:
         converted, bake_dir, "robot",
         props=dict(
             disable_gravity=True, max_depenetration_velocity=1000.0, enabled_self_collisions=self_collision,
-            solver_position_iterations=8, solver_velocity_iterations=0,
+            # RC_ROBOT_POS_ITERS: test-only override (experiments/nov27_controlled_evals/audit_finger_penetration.py)
+            solver_position_iterations=int(__import__("os").environ.get("RC_ROBOT_POS_ITERS", "8")),
+            solver_velocity_iterations=int(__import__("os").environ.get("RC_ROBOT_VEL_ITERS", "0")),
+            # RC_ROBOT_SPEC_CCD=1: speculative CCD on every robot link (test-only, press evaluation)
+            speculative_ccd=True if __import__("os").environ.get("RC_ROBOT_SPEC_CCD") == "1" else None,
         ),
         apply_physx_articulation=True,
+        # physx_chain.robot_contact_offset (rigid backend); None: the baker's default (2 mm, or RC_ROBOT_CONTACT_OFFSET)
+        contact_offset=getattr(getattr(backend.cfg, "physx_chain", None), "robot_contact_offset", None),
     )
 
 

@@ -92,6 +92,7 @@ params:
     multi_gpu: True
     ppo: True
     mixed_precision: True
+    torch_compile: True        # point-cloud actor + central value network compiled (scripts/distillation/pc_rl.compile_network)
     normalize_input: True
     normalize_value: True
     value_bootstrap: True

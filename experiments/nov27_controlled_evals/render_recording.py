@@ -27,11 +27,33 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[2]
 VISUAL = ROOT / "outputs/renders/visual_flexiv_wuji.npz"
 
-TABLE_SIZE = (0.475, 0.4, 0.3)          # assets/urdf/table_narrow.urdf
+TABLE_SIZE = (0.475, 0.4, 0.3)          # fallback (assets/urdf/table_narrow.urdf); recordings carry their own
+GOAL_RGB = (0.15, 0.85, 0.30)          # goal grid points
 TABLE_RGB = (0.82, 0.56, 0.35)          # its "wood" material
 FLOOR_RGB = (0.80, 0.81, 0.83)
 CLOTH_RGB = {"vbd": (0.35, 0.59, 0.84), "physx": (0.52, 0.27, 0.80)}   # cloth blue, plates purple / green
 PLATE2_RGB = (0.16, 0.68, 0.38)         # the rigid plates' second half (each plate its own colour)
+#: Recordings with per-plate poses: one colour per plate, ordered by the plate's x so neighbours differ; none
+#: close to the wood table or the VBD cloth's blue.
+PLATE_PALETTE = [(0.52, 0.27, 0.80), (0.16, 0.68, 0.38), (0.86, 0.22, 0.50), (0.10, 0.62, 0.70),
+                 (0.98, 0.82, 0.10), (0.35, 0.35, 0.42), (0.60, 0.85, 0.25), (0.75, 0.40, 0.95)]
+
+
+def prism_mesh(poly: np.ndarray, thickness: float) -> tuple[np.ndarray, np.ndarray]:
+    """A CCW polygon (n, 2) extruded to +-thickness/2: top, bottom and side faces with their own vertices."""
+    poly = np.asarray(poly, np.float32)
+    n, h = len(poly), 0.5 * thickness
+    top = np.c_[poly, np.full(n, h)]
+    bot = np.c_[poly, np.full(n, -h)]
+    v = [top, bot]
+    f = [[(0, i, i + 1) for i in range(1, n - 1)], [(n, n + i + 1, n + i) for i in range(1, n - 1)]]
+    off = 2 * n
+    for i in range(n):
+        j = (i + 1) % n
+        v.append(np.stack([bot[i], bot[j], top[j], top[i]]))
+        f.append([(off, off + 1, off + 2), (off, off + 2, off + 3)])
+        off += 4
+    return np.concatenate(v).astype(np.float32), np.asarray([t for g in f for t in g], np.int32)
 SMOOTH = 4                              # cloth surface: Catmull-Rom samples per grid interval
 
 
@@ -97,6 +119,22 @@ def load_visuals(path: Path):
              tuple(float(c) / 255.0 for c in d["rgb"][i])) for i, k in enumerate(d["keys"])]
 
 
+#: The policies' names in figures (checkpoint stem / label token -> name).
+POLICY_NAMES = {"64live_inplace": "rigid cloth policy (+in-place bonus)", "inplace": "rigid cloth policy (+in-place bonus)",
+                "64live": "rigid cloth policy"}
+
+
+def split_label(label: str) -> tuple[str, str]:
+    """``"<world> · <policy>[ · extra]"`` (or ``|``) -> (world, the policy's figure name [+ extra])."""
+    parts = [p.strip() for p in label.replace("|", "·").split("·")]
+    world = parts[0]
+    rest = parts[1:]
+    if rest and rest[0] in POLICY_NAMES:
+        rest[0] = POLICY_NAMES[rest[0]]
+    rest = [r for r in rest if not r.startswith("yaw")]  # the heading is the protocol's, not a label
+    return world, " · ".join(rest)
+
+
 class Renderer:
     def __init__(self, width: int, height: int, visual: Path):
         from newton.viewer import ViewerGL
@@ -109,10 +147,11 @@ class Renderer:
         except OSError:
             self.font = ImageFont.load_default()
 
-    def _mesh(self, name, verts, faces, color, cull=True):
+    def _mesh(self, name, verts, faces, color, cull=True, hidden=False):
+        """``hidden``: an instancing template (log_mesh would otherwise also draw it at the origin)."""
         self.v.log_mesh(name, wp.array(np.asarray(verts, np.float32), dtype=wp.vec3),
                         wp.array(np.asarray(faces, np.int32).ravel(), dtype=wp.int32), color=color,
-                        backface_culling=cull)
+                        backface_culling=cull, hidden=hidden)
 
     def _place(self, name, mesh, q7, color):
         xf = wp.array([wp.transform(wp.vec3(*map(float, q7[:3])), wp.quat(*map(float, q7[3:7])))], dtype=wp.transform)
@@ -129,20 +168,37 @@ class Renderer:
         W = catmull_rom_weights(res, SMOOTH)
         cf = grid_faces(W.shape[0])
         halves = grid_faces_split(W.shape[0], (res // 2) * SMOOTH) if sim == "physx" else None
+        plates = None
+        if "plate_q" in ep.files:  # draw the plates themselves, one colour each
+            polys = [np.asarray(pp, np.float64) for pp in ep["plate_polys"]]
+            # The polygons span the sheet: scale them to the recorded sheet's own half-side at the first step
+            # (robust to how the recorder scaled them; early recordings stored them at a wrong scale).
+            half = 0.5 * float(np.ptp(np.asarray(cloth[0])[:, :2], axis=0).max())
+            span = max(float(np.abs(pp).max()) for pp in polys)
+            polys = [pp * (half / span) for pp in polys]
+            order = np.argsort([float(np.mean(np.asarray(pp)[:, 0])) for pp in polys])
+            colour = {int(k): PLATE_PALETTE[r % len(PLATE_PALETTE)] for r, k in enumerate(order)}
+            plates = []
+            for k, pp in enumerate(polys):
+                name = f"/plate_m{k}_{rec.stem}"
+                self._mesh(name, *prism_mesh(pp, float(ep["plate_thickness"])), colour[k], hidden=True)
+                plates.append((name, colour[k]))
         haus = ep["haus_mm"] if "haus_mm" in ep.files else None
+        goal = ep["goal"] if "goal" in ep.files else None          # (T, P, 3): drawn as green dots, one per goal point
+        table_size = tuple(float(x) for x in ep["table_size"]) if "table_size" in ep.files else TABLE_SIZE
         outcome = str(ep["outcome"]).replace("_", " ")
         fps = int(round(1.0 / float(ep["policy_dt"])))
         label = label or str(ep["label"]) if ("label" in ep.files or label) else rec.parent.name
 
         if not self.meshes_logged:
             for k, (body, v, f, rgb) in enumerate(self.visuals):
-                self._mesh(f"/vis/m{k}", v, f, rgb)
-            self._mesh("/table/m", *box_mesh(*(0.5 * s for s in TABLE_SIZE)), TABLE_RGB)
-            self._mesh("/floor/m", *box_mesh(2.0, 2.0, 0.005), FLOOR_RGB)
+                self._mesh(f"/vis/m{k}", v, f, rgb, hidden=True)
+            self._mesh("/floor/m", *box_mesh(2.0, 2.0, 0.005), FLOOR_RGB, hidden=True)
             self.meshes_logged = True
+        self._mesh(f"/table/m{rec.stem}", *box_mesh(*(0.5 * s for s in table_size)), TABLE_RGB, hidden=True)  # its own size
         table_i = names.index("box") if "box" in names else None
         table_q = body_q[0][table_i] if table_i is not None else np.asarray(ep["table_q"], np.float32)
-        floor_z = float(table_q[2]) - 0.5 * TABLE_SIZE[2]
+        floor_z = float(table_q[2]) - 0.5 * table_size[2]
         view_dir = np.array([0.30, -0.75, 0.60]) / np.linalg.norm([0.30, -0.75, 0.60])
         wrist = names.index("link7")
         cam = None
@@ -163,9 +219,16 @@ class Renderer:
             for k, (body, _v, _f, rgb) in enumerate(self.visuals):
                 if body in names:
                     self._place(f"/vis/i{k}", f"/vis/m{k}", q[names.index(body)], rgb)
-            self._place("/table/i", "/table/m", table_q, TABLE_RGB)
+            self._place("/table/i", f"/table/m{rec.stem}", table_q, TABLE_RGB)
+            if goal is not None:
+                gp = np.asarray(goal[t], np.float32)
+                self.v.log_points("/goal", wp.array(gp, dtype=wp.vec3), 0.004,
+                                  wp.array(np.tile(np.asarray(GOAL_RGB, np.float32), (len(gp), 1)), dtype=wp.vec3))
             self._place("/floor/i", "/floor/m", np.array([0, 0, floor_z - 0.005, 0, 0, 0, 1], np.float32), FLOOR_RGB)
-            if halves is None:
+            if plates is not None:
+                for k, (name, rgb) in enumerate(plates):
+                    self._place(f"/plate_i{k}", name, ep["plate_q"][t][k], rgb)
+            elif halves is None:
                 self._mesh("/cloth", pts, cf, CLOTH_RGB.get(sim, CLOTH_RGB["vbd"]), cull=False)
             else:  # rigid plates: one colour per plate
                 self._mesh("/cloth", pts, halves[0], CLOTH_RGB["physx"], cull=False)
@@ -182,13 +245,16 @@ class Renderer:
         print(f"[render_recording] wrote {out} ({T} steps, {outcome})", flush=True)
 
     def _label(self, img, label, step, h, best, outcome):
+        """Three short lines: the world, the policy, then step / Hausdorff (best) / outcome."""
+        world, policy = split_label(label)
         im = Image.fromarray(img)
         d = ImageDraw.Draw(im)
-        d.rectangle((0, 0, im.width, 66), fill=(0, 0, 0))
-        d.text((10, 5), label, fill=(255, 255, 255), font=self.font)
+        d.rectangle((0, 0, im.width, 98), fill=(0, 0, 0))
+        d.text((10, 5), world, fill=(255, 255, 255), font=self.font)
+        d.text((10, 36), policy, fill=(200, 200, 255), font=self.font)
         line = f"step {step}" + (f" | Hausdorff {h:.0f} mm (best {best:.0f})" if np.isfinite(h) else "") \
             + (f" | {outcome}" if outcome else "")
-        d.text((10, 36), line, fill=(120, 230, 120) if best < 10.0 else (220, 220, 220), font=self.font)
+        d.text((10, 67), line, fill=(120, 230, 120) if best < 10.0 else (220, 220, 220), font=self.font)
         return np.asarray(im)
 
 

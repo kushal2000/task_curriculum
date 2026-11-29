@@ -10,15 +10,32 @@ from isaacsimenvs.tasks.cloth.backends.rigid.physx import (
     DEFAULT_MU,
     bind_materials,
     collider_paths,
+    collider_paths_in_asset,
     define_scene_material,
 )
 
-__all__ = ["bind_contact_materials", "check_contacts", "contact_margin", "contact_offset"]
+
+def _pool_shape_targets(b):
+    """Per pool shape ``(asset prim name, its envs, collider paths under the asset)`` -- from the plate USD
+    file, so it works before the pool's layer is on the stage."""
+    out = []
+    for k in range(len(b.shapes)):
+        envs = b.pool_envs(k)
+        if not len(envs):
+            continue
+        rels = collider_paths_in_asset(b.pool_usd[k])
+        if not rels:
+            raise RuntimeError(f"[physx] no collider in {b.pool_usd[k]}")
+        out.append((f"FoldPool{k}", envs, rels))
+    return out
+
+__all__ = ["bind_contact_materials", "bind_self_collision_groups", "check_contacts", "contact_radius",
+           "contact_offset", "self_collider_mask"]
 
 
-def contact_margin(b) -> float:
-    """The plates' PhysX rest offset [m] (``rigid_cloth.contact_margin``, resolved by the backend)."""
-    return float(b.cfg.rigid_cloth.contact_margin)
+def contact_radius(b) -> float:
+    """The plates' PhysX rest offset [m] (``rigid_cloth.contact_radius``, resolved by the backend)."""
+    return float(b.cfg.rigid_cloth.contact_radius)
 
 
 def contact_offset(b) -> float:
@@ -30,20 +47,71 @@ def contact_offset(b) -> float:
     not where the surface rests.
 
     With ``physx_chain.contact_offset_follows_rest`` this is only the value the USD is built with:
-    ``rigid_cloth.contact_margin`` + the margin, and ``PlateRandomization`` rewrites each env's
+    ``rigid_cloth.contact_radius`` + the margin, and ``PlateRandomization`` rewrites each env's
     contact offset with its rest offset.
     """
     pc = b.cfg.physx_chain
     if pc.contact_offset_follows_rest:
-        return contact_margin(b) + float(pc.contact_offset_margin)
-    top = float(b.cfg.domain_randomization.cloth.contact_margin_offset[1])
-    return contact_margin(b) + max(top, 0.0) + float(pc.contact_offset_margin)
+        return contact_radius(b) + float(pc.contact_offset_margin)
+    top = float(b.cfg.domain_randomization.cloth.contact_radius_offset[1])
+    return contact_radius(b) + max(top, 0.0) + float(pc.contact_offset_margin)
 
 
 # ---------------------------------------------------------------------------- binding (before the simulator)
 
 
-def bind_contact_materials(b) -> None:
+def bind_self_collision_groups(b) -> None:
+    """``rigid_cloth.self_collision``: two scene collision groups. ``plate_contact`` (every plate's margin-
+    inflated ``collision`` shape) is filtered against itself and ``plate_self``, so plates meet each other
+    only through their thin ``self_collision`` shapes (group ``plate_self``, which collides with itself);
+    the robot and the table are in neither group and meet both. Membership is explicit per prim, in one
+    bulk layer (``physx.bind_materials``' reasons)."""
+    from isaaclab.sim.utils import get_current_stage
+    from pxr import Sdf, UsdPhysics
+
+    from isaacsimenvs.tasks.cloth.backends.rigid.assets import SELF_COLLIDER
+    from isaacsimenvs.tasks.cloth.backends.rigid.usd import bulk_edit_layer
+
+    stage = get_current_stage()
+    contact_g, self_g = "/World/collisionGroups/plate_contact", "/World/collisionGroups/plate_self"
+    members = {contact_g: [], self_g: []}
+    for k, art in enumerate(b.arts):
+        asset = art.cfg.prim_path.rsplit("/", 1)[-1]
+        envs = b.pool_envs(k)
+        rels = collider_paths(stage, f"/World/envs/env_{envs[0]}/{asset}")
+        for rel in rels:
+            g = self_g if rel.rsplit("/", 1)[-1] == SELF_COLLIDER else contact_g
+            members[g].extend(f"/World/envs/env_{int(i)}/{asset}/{rel}" for i in envs)
+    if not members[self_g]:
+        raise RuntimeError("[rigid_cloth] self_collision: no self_collision colliders were written")
+    with bulk_edit_layer(stage, "self_collision_groups") as layer:
+        for g, paths in members.items():
+            spec = Sdf.CreatePrimInLayer(layer, g)
+            spec.specifier = Sdf.SpecifierDef
+            spec.typeName = "PhysicsCollisionGroup"
+            spec.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["CollectionAPI:colliders"]))
+            inc = Sdf.RelationshipSpec(spec, "collection:colliders:includes", custom=False)
+            inc.targetPathList.explicitItems = [Sdf.Path(p_) for p_ in paths]
+            rule = Sdf.AttributeSpec(spec, "collection:colliders:expansionRule", Sdf.ValueTypeNames.Token)
+            rule.default = "explicitOnly"
+        filt = Sdf.RelationshipSpec(layer.GetPrimAtPath(contact_g), "physics:filteredGroups", custom=False)
+        filt.targetPathList.explicitItems = [Sdf.Path(contact_g), Sdf.Path(self_g)]
+    print(f"[rigid_cloth] self collision: {len(members[self_g])} plate-plate colliders (rest offset "
+          f"{b.cfg.rigid_cloth.self_collision_rest_offset * 1e3:.1f} mm, inset "
+          f"{b.cfg.rigid_cloth.self_collision_inset * 1e3:.1f} mm); {len(members[contact_g])} margin colliders "
+          "filtered from every plate", flush=True)
+
+
+def self_collider_mask(b, view, rest) -> "torch.Tensor":
+    """Per shape of an articulation view: True for the thin ``self_collision`` colliders, told apart by their
+    rest offset (they are authored at ``self_collision_rest_offset``, the others at the contact radius)."""
+    r = b.cfg.rigid_cloth
+    if not getattr(r, "self_collision", False):
+        return torch.zeros(rest.shape[1], dtype=torch.bool)
+    return ((rest[0] - float(r.self_collision_rest_offset)).abs() < 1e-7).cpu()
+
+
+def bind_contact_materials(b, layer=None) -> None:
     """Two scene-level materials -- slat and fingertip -- bound to those colliders in every env.
 
     ONE material each, not one per env: PhysX caps a scene at 64K materials, and a material
@@ -56,7 +124,7 @@ def bind_contact_materials(b) -> None:
     r, pc = b.cfg.rigid_cloth, b.cfg.physx_chain
     stage = get_current_stage()
     if pc.friction_model == "cloth_min":
-        _bind_cloth_min_materials(b, stage)
+        _bind_cloth_min_materials(b, stage, layer)
         return
     slat = "/World/PhysicsMaterials/slat"
     tip = "/World/PhysicsMaterials/fingertip"
@@ -70,12 +138,7 @@ def bind_contact_materials(b) -> None:
     # Every shape's slats and the fingertips in ONE layer (bind_materials: a layer per call recomposes
     # the stage; 8 calls took ~110 s at 7680 envs).
     bindings = []
-    for k, art in enumerate(b.arts):
-        asset = art.cfg.prim_path.rsplit("/", 1)[-1]
-        envs = b.pool_envs(k)
-        rels = collider_paths(stage, f"/World/envs/env_{envs[0]}/{asset}")
-        if not rels:
-            raise RuntimeError(f"[physx] no collider under env_{envs[0]}/{asset}")
+    for asset, envs, rels in _pool_shape_targets(b):
         bindings.extend((f"/World/envs/env_{int(i)}/{asset}/{rel}", slat) for i in envs for rel in rels)
     slats = len(bindings)
     tips = tuple(b.robot_spec.fingertip_link_names)
@@ -87,7 +150,7 @@ def bind_contact_materials(b) -> None:
     if not rels:
         raise RuntimeError(f"[physx] no fingertip collider ({tips}) under env_0/{robot}")
     bindings.extend((f"/World/envs/env_{i}/{robot}/{rel}", tip) for i in range(n) for rel in rels)
-    bind_materials(stage, bindings, tag="bind_contacts")
+    bind_materials(stage, bindings, tag="bind_contacts", layer=layer)
     b.fingertip_colliders = len(rels)
     print(
         f"[physx] bound {slats} slat colliders to {slat} and {n * len(rels)} fingertip colliders "
@@ -111,7 +174,7 @@ def _draw_friction_buckets(b, scale, gen) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.linspace(lo, hi, nb), torch.randint(0, nb, (n,), generator=gen)
 
 
-def _bind_cloth_min_materials(b, stage) -> None:
+def _bind_cloth_min_materials(b, stage, layer=None) -> None:
     """``physx_chain.friction_model: cloth_min``: one ``min`` slat material per friction bucket,
     bound to the slats of the envs drawn into it. The robot's and the table's (average-mode)
     frictions are tensor-written once the simulator runs (:func:`check_contacts`)."""
@@ -137,16 +200,11 @@ def _bind_cloth_min_materials(b, stage) -> None:
     # Every env's slats to its bucket's material, all pool shapes, in ONE layer (bind_materials).
     s_idx_list = s_idx.tolist()
     bindings = []
-    for k, art in enumerate(b.arts):
-        asset = art.cfg.prim_path.rsplit("/", 1)[-1]
-        envs = b.pool_envs(k)
-        rels = collider_paths(stage, f"/World/envs/env_{envs[0]}/{asset}")
-        if not rels:
-            raise RuntimeError(f"[physx] no collider under env_{envs[0]}/{asset}")
+    for asset, envs, rels in _pool_shape_targets(b):
         bindings.extend(
             (f"/World/envs/env_{int(i)}/{asset}/{rel}", paths[s_idx_list[int(i)]]) for i in envs for rel in rels
         )
-    slats = bind_materials(stage, bindings, tag="bind_slats_cloth_min")
+    slats = bind_materials(stage, bindings, tag="bind_slats_cloth_min", layer=layer)
     b.fingertip_colliders = 0
     print(
         f"[physx] friction model cloth_min: bound {slats} slat colliders to {len(paths)} "
@@ -209,7 +267,7 @@ def check_contacts(b) -> None:
     """Contacts are already authored; read them back and refuse to run on a mismatch. Under
     ``cloth_min`` the robot's and the table's frictions are written here first."""
     r, pc = b.cfg.rigid_cloth, b.cfg.physx_chain
-    m = contact_margin(b)
+    m = contact_radius(b)
     cloth_min = pc.friction_model == "cloth_min"
     if cloth_min:
         _write_cloth_min_frictions(b)
@@ -219,7 +277,11 @@ def check_contacts(b) -> None:
         mats = view.get_material_properties()
         rest = view.get_rest_offsets()
         bad_mu = 0.0 if cloth_min else float((mats[..., 0] - r.slat_friction).abs().max())
-        bad_rest = float((rest - m).abs().max())
+        selfm = self_collider_mask(b, view, rest)
+        if getattr(r, "self_collision", False) and int(selfm.sum()) * 2 != rest.shape[1]:
+            raise RuntimeError(f"[physx] {art.cfg.prim_path}: {int(selfm.sum())} self_collision shapes of "
+                               f"{rest.shape[1]} (expected one per plate)")
+        bad_rest = float((rest[:, ~selfm] - m).abs().max())
         if bad_mu > 1e-4 or bad_rest > 1e-6:
             raise RuntimeError(
                 f"[physx] {art.cfg.prim_path}: slat friction off by {bad_mu:.4f} or rest offset off "
@@ -227,7 +289,7 @@ def check_contacts(b) -> None:
             )
     if cloth_min:
         print(
-            f"[rigid_cloth] contact margin {m * 1e3:.2f} mm as PhysX rest offset on every slat "
+            f"[rigid_cloth] contact radius {m * 1e3:.2f} mm as PhysX rest offset on every slat "
             f"(contact offset {contact_offset(b) * 1e3:.1f} mm)",
             flush=True,
         )
@@ -247,8 +309,8 @@ def check_contacts(b) -> None:
         f"links and table {DEFAULT_MU} (average) -> slat-table/link {min(r.slat_friction, DEFAULT_MU):.3f}, "
         f"slat-fingertip {r.fingertip_slat_friction:.3f}, fingertip-table "
         f"{max(r.fingertip_slat_friction, DEFAULT_MU):.3f}\n"
-        f"[rigid_cloth] contact margin {m * 1e3:.2f} mm as PhysX rest offset on every slat "
+        f"[rigid_cloth] contact radius {m * 1e3:.2f} mm as PhysX rest offset on every slat "
         f"(contact offset {contact_offset(b) * 1e3:.1f} mm); slat-slat contact "
-        f"{'off (articulation self-collision disabled)' if m > 0.0 else 'on'}",
+        f"{'on (thin self_collision shapes)' if getattr(r, 'self_collision', False) else 'off (articulation self-collision disabled)' if m > 0.0 else 'on'}",
         flush=True,
     )

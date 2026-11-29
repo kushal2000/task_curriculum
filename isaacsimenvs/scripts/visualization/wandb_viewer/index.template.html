@@ -181,6 +181,7 @@
             <strong>Interactive Robot Viewer</strong>
             <span>Three.js + urdf-loader prototype for W&amp;B</span>
           </div>
+          <span id="problem-label" style="margin: 0 12px; font-weight: 600"></span>
           <span id="frame-meta">Frame 0 / 0</span>
         </div>
         <div id="controls">
@@ -189,6 +190,11 @@
           <button id="reset" type="button">Reset</button>
           <input id="timeline" type="range" min="0" max="0" value="0" step="1" />
           <div id="status">t = 0.00s</div>
+        </div>
+        <div id="cloth-controls" style="display: none; gap: 14px; align-items: center; margin-top: 6px">
+          <label><input id="show-current" type="checkbox" checked /> show current cloth</label>
+          <label><input id="show-goal" type="checkbox" checked /> show goal cloth</label>
+          <label>goal opacity <input id="goal-opacity" type="range" min="0" max="1" step="0.05" value="0.5" /></label>
         </div>
       </div>
     </div>
@@ -288,8 +294,36 @@
         });
         const mesh = new THREE.Mesh(geometry, material);
         scene.add(mesh);
-        deformableMeshes.set(name, { mesh, geometry });
+        deformableMeshes.set(name, { mesh, geometry, group: spec.group ?? null });
       });
+
+      // Current / goal cloth: two show-toggles and the goal's opacity (deformables carry a "group").
+      const clothControlsEl = document.getElementById("cloth-controls");
+      const showCurrentEl = document.getElementById("show-current");
+      const showGoalEl = document.getElementById("show-goal");
+      const goalOpacityEl = document.getElementById("goal-opacity");
+      function applyClothControls() {
+        const op = parseFloat(goalOpacityEl.value);
+        deformableMeshes.forEach((entry) => {
+          if (entry.group === "current") {
+            entry.mesh.visible = showCurrentEl.checked;
+          } else if (entry.group === "goal") {
+            entry.mesh.visible = showGoalEl.checked && op > 0;
+            entry.mesh.material.transparent = op < 1.0;
+            entry.mesh.material.opacity = op;
+            entry.mesh.material.depthWrite = op >= 1.0;
+            entry.mesh.material.needsUpdate = true;
+          }
+        });
+      }
+      if ([...deformableMeshes.values()].some((e) => e.group)) {
+        clothControlsEl.style.display = "flex";
+        [showCurrentEl, showGoalEl].forEach((el) => el.addEventListener("change", applyClothControls));
+        goalOpacityEl.addEventListener("input", applyClothControls);
+        applyClothControls();
+      }
+      const problemLabelEl = document.getElementById("problem-label");
+      const frameLabels = trajectory.frame_labels ?? null;
 
       const floor = new THREE.Mesh(
         new THREE.CircleGeometry(3.5, 96),
@@ -359,6 +393,9 @@
         const timestamp = timestamps[frameIndex];
         statusEl.textContent = `t = ${timestamp.toFixed(2)}s`;
         frameMetaEl.textContent = `Frame ${frameIndex + 1} / ${timestamps.length}`;
+        if (frameLabels) {
+          problemLabelEl.textContent = frameLabels[frameIndex] ?? "";
+        }
       }
 
       function applyFrame(frameIndex) {

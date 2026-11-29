@@ -27,7 +27,7 @@ RECIPE = "experiments/nov24_play_pc_rl/play_pc_rl_A.yaml"
 FIXED_OVERRIDES = [
     "env.fold_pool.shapes=[box2-mid]",
     "env.fold_pool.one_shape_per_env=false",
-    "env.fold_pool.size_range=[0.15,0.15]",
+    "env.fold_pool.length_range=[0.15,0.15]",
     "env.episode_length_s=30.0",
 ]
 

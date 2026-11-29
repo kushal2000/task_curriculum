@@ -198,12 +198,13 @@ class VbdClothCfg(ClothCfg):
     proxy_relaxation_min: float = MISSING
     """Aitken lower bound."""
 
-    use_cuda_graph: bool = False
-    """Capture the coupled MJWarp + VBD step as a CUDA graph. Off by default because every result so
-    far was produced without it (inherited from the cable, whose reason -- entries stepping at
-    different rates -- was never measured: the substep counts are fixed, so a graph records them).
-    At small env counts the step is kernel-LAUNCH bound (decimation 2 x substeps 6 x 12 VBD
-    iterations per policy step), which is what makes the live viewer's cloth ~4 steps/s."""
+    use_cuda_graph: bool = True
+    """Capture the coupled MJWarp + VBD step as a CUDA graph. At small env counts the step is
+    kernel-LAUNCH bound (thousands of small kernels per policy step), so replaying it as one graph is
+    the main speed lever: on 2026-11-27 a 20-env pinned eval of default.yaml took 4:06 with the graph
+    against 18:11 without (same GPU model), with the same results within noise (2/20, 1/20 against
+    1/20, 0/20). On by default since then; results before it were produced without the graph.
+    VBD_FLEX=1 needs it off."""
 
     soft_contact_ke: float = MISSING
     """Body-particle contact stiffness [N/m]. SIM1 Table 2 (was 8.0e3 here).

@@ -48,6 +48,7 @@ from dataclasses import dataclass
 
 import torch
 
+from isaacsimenvs.tasks.cloth.compiled import compiled
 from isaacsimenvs.tasks.cloth.mdp.delay import DelayLine
 
 
@@ -57,11 +58,13 @@ def visible_warp(*args, **kwargs):
 
     return fn(*args, **kwargs)
 
-__all__ = ["CAMERA_SETS", "GOAL_MODES", "PointCloudSetup", "PointCloud", "look_at", "quat_rotate"]
+__all__ = ["CAMERA_SETS", "GOAL_MODES", "GOAL_SHEET_MODES", "PointCloudSetup", "PointCloud", "look_at", "quat_rotate"]
 
 #: The goal group of the cloud (module doc). Checkpoints from before 2026-11-19 name them first /
 #: scene / shape (``scripts/distillation/student.legacy_env_overrides`` translates).
-GOAL_MODES = ("none", "label", "goal_fixed", "goal_any")
+GOAL_MODES = ("none", "label", "goal_fixed", "goal_any", "goal_live")
+#: The goal modes that carry a cloud of the folded goal sheet.
+GOAL_SHEET_MODES = ("goal_fixed", "goal_any", "goal_live")
 
 #: ``PointCloudSetup.cameras`` -> the one camera the cloud comes from (0 = A, 1 = B; None: both).
 CAMERA_SETS = {"ab": None, "a": 0, "b": 1}
@@ -87,7 +90,11 @@ class PointCloudSetup:
     from its body poses inside the kernel and never built as points."""
     goal_mode: str = "none"
     """``none``, ``label`` (first-frame cloth cloud with moving / stationary labels), ``goal_fixed``
-    or ``goal_any`` (a cloud of the folded goal sheet, in place / as a bare shape at any yaw)."""
+    or ``goal_any`` (a cloud of the folded goal sheet, in place / as a bare shape at any yaw), or
+    ``goal_live`` (the folded goal sheet in place, re-placed EVERY step on the stationary half's live pose)."""
+    visibility: bool = True
+    """The camera model (occlusion, the visible cloth only). False: the live cloud is ``n_points`` uniform
+    samples on the whole sheet every step -- no occlusion, no camera (needs ``manipuland_only``)."""
     n_ref: int = 192
     use_labels: bool = True
     """One-hot group labels on every point when the cloud has more than one group. False: bare xyz (a
@@ -171,7 +178,7 @@ class PointCloudSetup:
         out = ["live"]
         if self.goal_mode == "label":
             out += ["ref_moving", "ref_stationary"]
-        if self.goal_mode in ("goal_fixed", "goal_any"):
+        if self.goal_mode in GOAL_SHEET_MODES:
             out.append("goal")
         if self.fk_points > 0:
             out.append("fk")
@@ -220,6 +227,7 @@ def _small_rotation(angles: torch.Tensor) -> torch.Tensor:
     return rz @ ry @ rx
 
 
+@compiled("pointcloud.bilinear")
 def _bilinear(grid: torch.Tensor, r: int, uv: torch.Tensor) -> torch.Tensor:
     """``(n, k, 3)``: the ``(n, r*r, 3)`` grid (row-major) at grid coordinates ``uv`` ``(n, k, 2)``."""
     i0 = uv.floor().clamp(max=r - 2).long()
@@ -493,12 +501,24 @@ class PointCloud:
         proprioception; default the current ones).
         """
         c, n, dev = self.cfg, particles.shape[0], particles.device
-        parts = [
-            self._live(slice(lo, min(lo + int(c.chunk), n)), particles[lo:lo + int(c.chunk)],
-                       body_pos[lo:lo + int(c.chunk)], body_quat[lo:lo + int(c.chunk)])
-            for lo in range(0, n, int(c.chunk))
-        ]
-        xyz, mask, cam, is_cloth = (torch.cat([p[i] for p in parts], dim=0) for i in range(4))
+        if not c.visibility and c.goal_mode != "label":
+            # No camera model: uniform samples on the whole sheet, every step (the camera model is never run).
+            xyz = self._sample_sheet(particles, int(c.n_points))
+            mask = torch.isfinite(xyz).all(dim=-1)
+            cam = torch.zeros(mask.shape, dtype=torch.long, device=dev)
+            is_cloth = torch.ones(mask.shape, dtype=torch.bool, device=dev)
+        else:
+            parts = [
+                self._live(slice(lo, min(lo + int(c.chunk), n)), particles[lo:lo + int(c.chunk)],
+                           body_pos[lo:lo + int(c.chunk)], body_quat[lo:lo + int(c.chunk)])
+                for lo in range(0, n, int(c.chunk))
+            ]
+            xyz, mask, cam, is_cloth = (torch.cat([p[i] for p in parts], dim=0) for i in range(4))
+            if not c.visibility:
+                xyz = self._sample_sheet(particles, int(c.n_points))
+                mask = torch.isfinite(xyz).all(dim=-1)
+                cam = torch.zeros(mask.shape, dtype=torch.long, device=dev)
+                is_cloth = torch.ones(mask.shape, dtype=torch.bool, device=dev)
         if c.goal_mode == "label":          # the candidates themselves: only the label group reads them
             cl_pts, cl_ok, cl_moving = (torch.cat([p[4][i] for p in parts], dim=0) for i in range(3))
         self.last_count = mask.float().sum(dim=1)
@@ -514,11 +534,15 @@ class PointCloud:
                 self.ref_moving[take] = torch.gather(cl_moving, 1, idx)[take]
                 self.ref_valid[take] = True
 
-        if c.goal_mode in ("goal_fixed", "goal_any"):
-            # goal_fixed: taken once the sheet has landed (ref_step); goal_any: there from the first step.
+        if c.goal_mode in GOAL_SHEET_MODES:
+            # goal_fixed: taken once the sheet has landed (ref_step); goal_any: there from the first step;
+            # goal_live: retaken every step (the goal follows the stationary half).
+            live = c.goal_mode == "goal_live"
             take = ~self.ref_valid & ((step >= int(c.ref_step)) | (c.goal_mode == "goal_any"))
-            if bool(take.any()):
-                if c.goal_mode == "goal_fixed":
+            if live:
+                take = torch.ones_like(take)
+            if live or bool(take.any()):  # goal_live: every env every step, no check (no sync)
+                if c.goal_mode in ("goal_fixed", "goal_live"):
                     pts = self._sample_sheet(goal_now, int(c.n_ref))
                     if self.only_cam is not None:   # the real goal is cut from that camera's cloud
                         pts = self._calibration_error(pts, self.only_cam)
@@ -531,8 +555,13 @@ class PointCloud:
                     pts = torch.stack((cy * pts[..., 0] - sy * pts[..., 1], sy * pts[..., 0] + cy * pts[..., 1], pts[..., 2]), dim=-1)
                     pts = pts + self.centre
                     ok = torch.isfinite(pts).all(dim=-1)
-                self.ref_pts[take], self.ref_mask[take] = pts[take], ok[take]
-                self.ref_valid[take] = True
+                if live:  # every env: plain copies (boolean-mask indexing would sync on the mask)
+                    self.ref_pts.copy_(pts)
+                    self.ref_mask.copy_(ok)
+                    self.ref_valid.fill_(True)
+                else:
+                    self.ref_pts[take], self.ref_mask[take] = pts[take], ok[take]
+                    self.ref_valid[take] = True
 
         if c.delay_max > 0:                 # stored relative to the box centre (float16)
             now = torch.cat((xyz - self.centre, mask.unsqueeze(-1).to(xyz.dtype)), dim=-1)
@@ -544,7 +573,7 @@ class PointCloud:
         groups = [(xyz, mask, torch.zeros(mask.shape, dtype=torch.long, device=dev))]
         if c.goal_mode == "label":
             groups.append((self.ref_pts, self.ref_mask, torch.where(self.ref_moving, 1, 2)))
-        if c.goal_mode in ("goal_fixed", "goal_any"):
+        if c.goal_mode in GOAL_SHEET_MODES:
             groups.append((self.ref_pts, self.ref_mask, torch.ones(self.ref_mask.shape, dtype=torch.long, device=dev)))
         if c.fk_points > 0:
             fk = self.robot_points(body_pos if fk_pos is None else fk_pos, body_quat if fk_quat is None else fk_quat, self.fk_idx)

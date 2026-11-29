@@ -189,6 +189,8 @@ def _build_deformables(deformables: dict, *, num_frames: int) -> dict:
             entry["color"] = [float(c) for c in spec["color"]]
         if spec.get("opacity") is not None:
             entry["opacity"] = float(spec["opacity"])
+        if spec.get("group") is not None:   # "current" / "goal": the viewer's show-toggles and goal opacity
+            entry["group"] = str(spec["group"])
         out[name] = entry
     return out
 
@@ -205,6 +207,7 @@ def create_html(
     robot_name: str = "robot",
     template_path: Path = DEFAULT_TEMPLATE_PATH,
     deformables: dict | None = None,
+    frame_labels: list[str] | None = None,
 ) -> str:
     """
     Render a full viewer HTML string from array-shaped robot and object trajectories.
@@ -225,6 +228,8 @@ def create_html(
         robot_name=robot_name,
         deformables=deformables,
     )
+    if frame_labels is not None:   # per frame: what problem is running (shown in the title bar)
+        trajectory["frame_labels"] = [str(x) for x in frame_labels]
     return render_template(template_path, {"robots": robots, "trajectory": trajectory})
 
 

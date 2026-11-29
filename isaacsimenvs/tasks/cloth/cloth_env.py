@@ -30,6 +30,7 @@ from isaaclab.envs import DirectRLEnv
 
 from isaacsimenvs.robots import robot_spec
 
+from . import compiled
 from .backends.base import ClothBackend
 from .mdp.actions import JointController
 from .mdp.observations import ObservationBuilder, obs_dim
@@ -47,6 +48,7 @@ class ClothEnv(DirectRLEnv):
 
     def __init__(self, cfg, render_mode: str | None = None, *, backend: type[ClothBackend], **kwargs) -> None:
         cfg.check()  # after every override (task.yaml, recipe, command line)
+        compiled.configure(bool(getattr(cfg, "torch_compile", False)))  # [torch_compile] before anything runs
         self.robot_spec = robot_spec(cfg.hand_sysid)
         n_joints = self.robot_spec.num_joints
         cfg.action_space = n_joints
@@ -89,6 +91,13 @@ class ClothEnv(DirectRLEnv):
         self._write_goal(view)
         self._step_state: tuple[SimState, FoldView] | None = None
         self.backend.start(self._reset_table)
+        #: goal_random (``fold_pool.goal_task.placement: random``): each episode's problem and fixed goal.
+        self.goal_random = None
+        gtc = getattr(getattr(cfg, "fold_pool", None), "goal_task", None)
+        if gtc is not None and str(getattr(gtc, "placement", "live")) == "random":
+            from .mdp.goal_random import GoalRandom
+
+            self.goal_random = GoalRandom(self)
 
     def _check_env_order(self) -> None:
         """Row i of every PhysX asset view must be env i: Isaac Lab indexes asset data by env id."""
@@ -139,6 +148,20 @@ class ClothEnv(DirectRLEnv):
         """Draw the table's pose and move it there."""
         self.table.write_root_pose_to_sim(self._to_world(env_ids, self.task.sample_table(env_ids)), env_ids=env_ids)
 
+    def _table_top_w(self, ids: torch.Tensor) -> torch.Tensor:
+        """``(n,)`` world height of the table tops of ``ids`` this episode (their drawn table pose + half its box)."""
+        return self.task.table_z[ids] + self.scene.env_origins[ids, 2] + float(self.cfg.reset.table_half_height)
+
+    def _set_goal_height(self, ids: torch.Tensor) -> None:
+        """``goal_task.on_table``: the goal of ``ids`` on this episode's table (world z of its top + half the slab)."""
+        g = self.task.geometry.goal_tasks
+        if g is None or not g.on_table:
+            return
+        if not hasattr(self, "_slab_t"):
+            slab = getattr(self.backend, "env_slab_np", None)
+            self._slab_t = torch.as_tensor(slab, device=self.device, dtype=torch.float32)
+        self.task.geometry.set_goal_height(ids, self._table_top_w(ids), self._slab_t[ids])
+
     def _derive_sheet(self) -> FoldView:
         """The fold from the sheet alone (no robot read): at startup and after a reset's writes."""
         return self.task.geometry.derive(*self.backend.read_points())
@@ -168,6 +191,7 @@ class ClothEnv(DirectRLEnv):
         state = self.sim_state()
         view = self.task.derive(state)
         self._step_state = (state, view)
+        self._reset_since_dones = False  # [torch_compile] derive once: _get_observations reuses it
         max_penetration = float(self.cfg.termination.max_finger_penetration)
         finger_penetrated = self.backend.finger_penetration() > max_penetration if max_penetration > 0.0 else None
         dones = self.task.compute_dones(
@@ -180,13 +204,18 @@ class ClothEnv(DirectRLEnv):
         state, view = self._step_state
         reward = self.task.compute_reward(state, view)
         self._publish_metrics()
+        self._publish_goal_random()
         self.backend.add_episode_final(self.extras["episode_final"], self.task.termination_reasons, self.episode_length_buf)
         return reward
 
     def _reset_idx(self, env_ids) -> None:
+        self._reset_since_dones = True  # [torch_compile] the sim changed: _get_observations reads it again
         if env_ids is None:
             env_ids = torch.arange(self.num_envs, device=self.device)
         ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long).reshape(-1)
+        gr = getattr(self, "goal_random", None)
+        if gr is not None:  # before task.reset: the ended episodes' successes go to their curriculum buckets
+            gr.pre_reset(ids)
         self.backend.begin_reset(ids)
         super()._reset_idx(env_ids)
         # Draws in a fixed order (it sets the random stream): robot, table, sheet, then DR.
@@ -194,22 +223,48 @@ class ClothEnv(DirectRLEnv):
         self.robot.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=ids)
         self.controller.reset(ids, joint_pos)
         self._reset_table(ids)
-        self.backend.write_sheet(ids, self._to_world(ids, self.task.sample_sheet(ids)))
+        if gr is not None:
+            gr.set_start(ids)
+        self.backend.write_sheet(ids, self._to_world(ids, self.task.sample_sheet(ids)), table_top_w=self._table_top_w(ids),
+                                 yaw=gr.start_yaw(ids) if gr is not None else None)
+        no_offset = gr.place_goals(ids) if gr is not None else None
         self.task.reset(ids)
         self.dr.reset(ids)
         self.observations.reset(ids)
-        self._write_goal(self._derive_sheet())
+        self._set_goal_height(ids)
+        if not compiled.DERIVE_ONCE:  # [torch_compile] _get_observations, which always follows, refreshes the goal of every env
+            self._write_goal(self._derive_sheet())
         self.backend.end_reset(ids)
+        if gr is not None and no_offset.numel():
+            # A move with no feasible offset (rare): flat, folded in place, not recorded.
+            gr.as_fold(no_offset)
+            gr.set_start(no_offset)
+            self.backend.write_sheet(no_offset, self._to_world(no_offset, self.task.sample_sheet(no_offset)),
+                                     table_top_w=self._table_top_w(no_offset), yaw=gr.start_yaw(no_offset))
+            gr.place_goals(no_offset)
+        if gr is not None:
+            gr.started = True
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
-        state = self.sim_state()
-        view = self.task.derive(state)
+        if self._step_state is not None and not getattr(self, "_reset_since_dones", True) and compiled.DERIVE_ONCE:
+            state, view = self._step_state  # [torch_compile] nothing wrote to the sim since the dones read it
+        else:
+            state = self.sim_state()
+            view = self.task.derive(state)
         # The goal rides on the stationary half's live frame: refreshed before it is observed.
         self._write_goal(view)
         start = self.task.episode_start(self.episode_length_buf)
         obs = self.observations.build(state, view, self.episode_length_buf, self.reward_buf, start)
         self.observations.guard_finite(obs, state, view, self.episode_length_buf)
         return obs
+
+    def _publish_goal_random(self) -> None:
+        gr = getattr(self, "goal_random", None)
+        if gr is not None:
+            gr.tick()   # the SGS step clock: outcomes are stamped with it (the most recent across GPUs)
+        if gr is not None and getattr(self.task, "_metric_step", 1) % 16 == 0:
+            gr.sync()   # pool the SGS estimates over GPUs (every rank reaches this step together)
+            self.extras.update(gr.stats())  # wandb keys as named: sgs_fold/..., sgs_move/..., sgs_by_*/..., sgs_share/...
 
     def _publish_metrics(self) -> None:
         """Step extras for the RL-Games observer and the evaluation harness: per-step reward terms

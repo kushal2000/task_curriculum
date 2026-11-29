@@ -39,8 +39,8 @@ def main() -> None:
             "env.fold_pool.init_fold_prob=0.0", "env.fold_pool.goal_task.mode=half_fold",
             "env.termination.max_finger_penetration=1.0"]
     if args.rest_mm is not None:
-        over += [f"env.rigid_cloth.contact_margin={args.rest_mm / 1e3}",
-                 "env.domain_randomization.cloth.contact_margin_offset=[0.0,0.0]"]
+        over += [f"env.rigid_cloth.contact_radius={args.rest_mm / 1e3}",
+                 "env.domain_randomization.cloth.contact_radius_offset=[0.0,0.0]"]
     sys.argv = [sys.argv[0], *over, *extra]
     AppLauncher(args)
 

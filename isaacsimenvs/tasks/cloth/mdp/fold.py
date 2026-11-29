@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import torch
 
+from ..compiled import compiled
+from .geometry import rotfit
 from .geometry.grid import half_indices, half_mesh
 from .state import FoldView, SheetLayout
 
@@ -66,28 +68,24 @@ def _rotation_to_wxyz(r: torch.Tensor) -> torch.Tensor:
     can divide by ~0) when the rotation approaches 180 degrees -- exactly the case a completed fold
     produces.
     """
-    n = r.shape[0]
-    q = torch.zeros((n, 4), device=r.device, dtype=r.dtype)
+    # Every branch for every env, then a select: no data-dependent indexing, so no GPU -> CPU sync.
     trace = r[:, 0, 0] + r[:, 1, 1] + r[:, 2, 2]
-
-    big = trace > 0
-    if bool(big.any()):
-        sq = torch.sqrt(trace[big] + 1.0) * 2.0
-        q[big, 0] = 0.25 * sq
-        q[big, 1] = (r[big, 2, 1] - r[big, 1, 2]) / sq
-        q[big, 2] = (r[big, 0, 2] - r[big, 2, 0]) / sq
-        q[big, 3] = (r[big, 1, 0] - r[big, 0, 1]) / sq
-    rest = ~big
+    cands = []
+    sq = torch.sqrt((trace + 1.0).clamp(min=1e-12)) * 2.0
+    cands.append(torch.stack((0.25 * sq, (r[:, 2, 1] - r[:, 1, 2]) / sq, (r[:, 0, 2] - r[:, 2, 0]) / sq,
+                              (r[:, 1, 0] - r[:, 0, 1]) / sq), dim=-1))
     for i in range(3):
         j, k = (i + 1) % 3, (i + 2) % 3
-        sel = rest & (r[:, i, i] >= r[:, j, j]) & (r[:, i, i] >= r[:, k, k])
-        if not bool(sel.any()):
-            continue
-        sq = torch.sqrt(1.0 + r[sel, i, i] - r[sel, j, j] - r[sel, k, k]) * 2.0
-        q[sel, 0] = (r[sel, k, j] - r[sel, j, k]) / sq
-        q[sel, 1 + i] = 0.25 * sq
-        q[sel, 1 + j] = (r[sel, j, i] + r[sel, i, j]) / sq
-        q[sel, 1 + k] = (r[sel, k, i] + r[sel, i, k]) / sq
+        sq = torch.sqrt((1.0 + r[:, i, i] - r[:, j, j] - r[:, k, k]).clamp(min=1e-12)) * 2.0
+        qi = [None] * 4
+        qi[0] = (r[:, k, j] - r[:, j, k]) / sq
+        qi[1 + i] = 0.25 * sq
+        qi[1 + j] = (r[:, j, i] + r[:, i, j]) / sq
+        qi[1 + k] = (r[:, k, i] + r[:, i, k]) / sq
+        cands.append(torch.stack(qi, dim=-1))
+    diag = torch.stack((r[:, 0, 0], r[:, 1, 1], r[:, 2, 2]), dim=-1)
+    which = torch.where(trace > 0, torch.zeros_like(trace, dtype=torch.long), 1 + diag.argmax(dim=-1))
+    q = torch.stack(cands, dim=1).gather(1, which.view(-1, 1, 1).expand(-1, 1, 4)).squeeze(1)
     # eps guards a zero-norm quaternion, which a degenerate fit can produce.
     return torch.nn.functional.normalize(q, dim=-1, eps=1e-12)
 
@@ -110,18 +108,67 @@ def kabsch_quat_wxyz(rest: torch.Tensor, cur: torch.Tensor) -> torch.Tensor:
         p = rest - rest.mean(dim=1, keepdim=True)
         h = torch.einsum("nki,nkj->nij", p, q)
     h = h + 1e-8 * torch.eye(3, device=h.device, dtype=h.dtype).unsqueeze(0)
-    u, _, vh = torch.linalg.svd(h)
-    v = vh.transpose(-2, -1)
-    det = torch.linalg.det(v @ u.transpose(-2, -1))
-    d = torch.ones((cur.shape[0], 3), device=cur.device)
-    d[:, 2] = det
-    r = v @ torch.diag_embed(d) @ u.transpose(-2, -1)
+    r = rotfit.best_rotation(h)  # V diag(1, 1, det(V U^T)) U^T, SVD-free (geometry/rotfit.py)
     quat = _rotation_to_wxyz(r)
-    bad = ~torch.isfinite(quat).all(dim=-1)
-    if bool(bad.any()):
-        quat = quat.clone()
-        quat[bad] = torch.tensor([1.0, 0.0, 0.0, 0.0], device=quat.device, dtype=quat.dtype)
-    return quat
+    bad = ~torch.isfinite(quat).all(dim=-1, keepdim=True)
+    ident = torch.tensor([1.0, 0.0, 0.0, 0.0], device=quat.device, dtype=quat.dtype)
+    return torch.where(bad, ident, quat)
+
+
+# ---------------------------------------------------------------------- pure per-step math (compiled.py)
+# Per-env rest geometry (the rigid pool) is (N, ...) and shared (VBD) is unbatched: told apart by shape.
+
+
+def _stationary_frame(points_w: torch.Tensor, stationary_idx: torch.Tensor, st_rest_centred: torch.Tensor):
+    """:meth:`FoldGeometry.stationary_frame` as a function of tensors."""
+    cur = points_w[:, stationary_idx, :]
+    centroid = cur.mean(dim=1)
+    q = cur - centroid.unsqueeze(1)
+    if st_rest_centred.dim() == 3:
+        h = torch.einsum("nki,nkj->nij", st_rest_centred, q)
+    else:
+        h = torch.einsum("ki,nkj->nij", st_rest_centred, q)
+    h = h + 1e-8 * torch.eye(3, device=h.device, dtype=h.dtype).unsqueeze(0)
+    r = rotfit.best_rotation(h)  # V diag(1, 1, det(V U^T)) U^T, SVD-free (geometry/rotfit.py)
+    bad = ~torch.isfinite(r).all(dim=-1).all(dim=-1)
+    r = torch.where(bad.view(-1, 1, 1), torch.eye(3, device=r.device, dtype=r.dtype), r)  # no sync
+    return r, centroid
+
+
+def _folded_w(frame_r: torch.Tensor, frame_c: torch.Tensor, folded_rest: torch.Tensor,
+              st_rest_centroid: torch.Tensor) -> torch.Tensor:
+    """:meth:`FoldGeometry.folded_w` as a function of tensors."""
+    if st_rest_centroid.dim() == 2:  # per env
+        local = folded_rest - st_rest_centroid.unsqueeze(1)
+        return torch.einsum("nij,nmj->nmi", frame_r, local) + frame_c.unsqueeze(1)
+    local = folded_rest - st_rest_centroid
+    return torch.einsum("nij,mj->nmi", frame_r, local) + frame_c.unsqueeze(1)
+
+
+def _footprint(points_w: torch.Tensor, frame_r: torch.Tensor, axis: int, size) -> torch.Tensor:
+    coord = torch.einsum("npi,ni->np", points_w, frame_r[:, :, axis])
+    return (coord.amax(dim=1) - coord.amin(dim=1)) / size
+
+
+@compiled("fold.half_fold")
+def _half_fold(points_w, points_vel_w, stationary_idx, st_rest_centred, st_rest_centroid, keypoint_idx,
+               kp_folded_rest, corner_rest, axis: int, size):
+    """The stage-1 fold's tensors (:meth:`FoldGeometry._derive_half_fold`)."""
+    r, c = _stationary_frame(points_w, stationary_idx, st_rest_centred)
+    keypoints = points_w[:, keypoint_idx, :]
+    targets = _folded_w(r, c, kp_folded_rest, st_rest_centroid)
+    # The max, not the mean: a fold with one corner still flat on the table is not a fold.
+    fold_error = (keypoints - targets).norm(dim=-1).amax(dim=-1)
+    return (r, c, keypoints, targets, fold_error, _footprint(points_w, r, axis, size), keypoints.mean(dim=1),
+            kabsch_quat_wxyz(corner_rest, keypoints), points_vel_w[:, keypoint_idx, :].mean(dim=1))
+
+
+@compiled("fold.goal_pose")
+def _goal_pose(frame_r: torch.Tensor, fold_rot: torch.Tensor, targets_w: torch.Tensor):
+    """``(rot, goal_pos, marker_pose)`` of :meth:`FoldGeometry.goal_pose` (``fold_rot``: the fold's own rotation)."""
+    rot = torch.bmm(frame_r, fold_rot)
+    goal_pos = targets_w.mean(dim=1)
+    return rot, goal_pos, torch.cat([goal_pos, _mat_to_wxyz(rot)], dim=-1)
 
 
 class FoldGeometry:
@@ -174,7 +221,11 @@ class FoldGeometry:
 
         if self.per_env:
             s = layout.xy_scale
-            s3 = torch.stack((s, s, torch.ones_like(s)), dim=-1).unsqueeze(1)  # (N, 1, 3)
+            sx, sy = (s, s) if s.dim() == 1 else (s[:, 0], s[:, 1])  # (N, 2): a rectangular sheet
+            # z: surface hinges make every folded height proportional to the slab (layout.z_scale); 1 = nominal.
+            sz = getattr(layout, "z_scale", None)
+            sz = torch.ones_like(sx) if sz is None else sz.to(sx.device, sx.dtype)
+            s3 = torch.stack((sx, sy, sz), dim=-1).unsqueeze(1)  # (N, 1, 3)
             self.scale3 = s3
             corner_rest_offsets = corner_rest_offsets.unsqueeze(0) * s3
             mv_folded_rest = mv_folded_rest.unsqueeze(0) * s3
@@ -224,32 +275,11 @@ class FoldGeometry:
         Ridged, determinant-corrected, identity on failure: a crumpled half can drive the fit rank
         deficient, and a NaN or mirrored frame would silently corrupt every target.
         """
-        cur = points_w[:, self.stationary_idx, :]
-        centroid = cur.mean(dim=1)
-        q = cur - centroid.unsqueeze(1)
-        if self.per_env:
-            h = torch.einsum("nki,nkj->nij", self.st_rest_centred, q)
-        else:
-            h = torch.einsum("ki,nkj->nij", self.st_rest_centred, q)
-        h = h + 1e-8 * torch.eye(3, device=h.device, dtype=h.dtype).unsqueeze(0)
-        u, _, vh = torch.linalg.svd(h)
-        v = vh.transpose(-2, -1)
-        d = torch.ones((cur.shape[0], 3), device=cur.device, dtype=cur.dtype)
-        d[:, 2] = torch.linalg.det(v @ u.transpose(-2, -1))
-        r = v @ torch.diag_embed(d) @ u.transpose(-2, -1)
-        bad = ~torch.isfinite(r).all(dim=-1).all(dim=-1)
-        if bool(bad.any()):
-            r = r.clone()
-            r[bad] = torch.eye(3, device=r.device, dtype=r.dtype)
-        return r, centroid
+        return _stationary_frame(points_w, self.stationary_idx, self.st_rest_centred)
 
     def folded_w(self, frame_r: torch.Tensor, frame_c: torch.Tensor, folded_rest: torch.Tensor) -> torch.Tensor:
         """Rest-frame folded positions carried onto the sheet's live pose. ``(N, M, 3)``."""
-        if self.per_env:
-            local = folded_rest - self.st_rest_centroid.unsqueeze(1)
-            return torch.einsum("nij,nmj->nmi", frame_r, local) + frame_c.unsqueeze(1)
-        local = folded_rest - self.st_rest_centroid
-        return torch.einsum("nij,mj->nmi", frame_r, local) + frame_c.unsqueeze(1)
+        return _folded_w(frame_r, frame_c, folded_rest, self.st_rest_centroid)
 
     # ------------------------------------------------------------------ one state -> the fold
 
@@ -269,11 +299,13 @@ class FoldGeometry:
 
     def _derive_half_fold(self, points_w: torch.Tensor, points_vel_w: torch.Tensor) -> FoldView:
         """The stage-1 fold: the moving half's corners onto the stationary half."""
-        r, c = self.stationary_frame(points_w)
-        keypoints = points_w[:, self.keypoint_idx, :]
-        targets = self.folded_w(r, c, self.kp_folded_rest)
-        # The max, not the mean: a fold with one corner still flat on the table is not a fold.
-        fold_error = (keypoints - targets).norm(dim=-1).amax(dim=-1)
+        size = self.layout.env_size if self.per_env else self.layout.size
+        r, c, keypoints, targets, fold_error, footprint, obj_pos, obj_quat, obj_vel = _half_fold(
+            points_w, points_vel_w, self.stationary_idx, self.st_rest_centred, self.st_rest_centroid, self.keypoint_idx,
+            self.kp_folded_rest, self.corner_rest, self.axis, size,
+        )
+        if not hasattr(self, "_zeros3"):
+            self._zeros3 = torch.zeros((self.num_envs, 3), device=self.device)
         return FoldView(
             points_w=points_w,
             points_vel_w=points_vel_w,
@@ -282,11 +314,11 @@ class FoldGeometry:
             keypoints_w=keypoints,
             targets_w=targets,
             fold_error=fold_error,
-            footprint=self.footprint(points_w, r),
-            object_pos_w=keypoints.mean(dim=1),
-            object_quat_w=kabsch_quat_wxyz(self.corner_rest, keypoints),
-            object_lin_vel_w=points_vel_w[:, self.keypoint_idx, :].mean(dim=1),
-            object_ang_vel_w=torch.zeros((self.num_envs, 3), device=self.device),
+            footprint=footprint,
+            object_pos_w=obj_pos,
+            object_quat_w=obj_quat,
+            object_lin_vel_w=obj_vel,
+            object_ang_vel_w=self._zeros3,
         )
 
     def _derive_any_fold(self, g, points_w: torch.Tensor, points_vel_w: torch.Tensor) -> FoldView:
@@ -322,9 +354,7 @@ class FoldGeometry:
         fitted rotation applied to the rest axis), not the world's: an unfolded sheet at 45 deg
         spans 1.41 of its size in world x.
         """
-        coord = torch.einsum("npi,ni->np", points_w, frame_r[:, :, self.axis])
-        size = self.layout.env_size if self.per_env else self.layout.size
-        return (coord.amax(dim=1) - coord.amin(dim=1)) / size
+        return _footprint(points_w, frame_r, self.axis, self.layout.env_size if self.per_env else self.layout.size)
 
     # ------------------------------------------------------------------ the goal
 
@@ -332,21 +362,26 @@ class FoldGeometry:
         """``(N, 3, 3)``: the moving half's orientation after the fold -- 180 deg about the crease,
         composed with the stationary half's live rotation. With ``any_fold`` goal tasks: the task's
         own fold rotation, composed with the live rotation of the part it leaves in place."""
+        return torch.bmm(frame_r, self._fold_rotation())
+
+    def _fold_rotation(self) -> torch.Tensor:
+        """``(N, 3, 3)`` the fold's own rotation: the task's (``any_fold``), else 180 deg about the crease."""
         g = self._active_goal_tasks()
         if g is not None and g.any_fold:
-            return torch.bmm(frame_r, g.rot[g.task])
-        flip = torch.eye(3, device=self.device).repeat(self.num_envs, 1, 1)
-        flip[:, self.axis, self.axis] = -1.0
-        flip[:, 2, 2] = -1.0
-        return torch.bmm(frame_r, flip)
+            return g.rot[g.task]
+        if not hasattr(self, "_flip"):
+            flip = torch.eye(3, device=self.device).repeat(self.num_envs, 1, 1)
+            flip[:, self.axis, self.axis] = -1.0
+            flip[:, 2, 2] = -1.0
+            self._flip = flip
+        return self._flip
 
     def goal_pose(self, view: FoldView) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``(goal_pos_w, goal_quat, marker_pose)``: the targets' centre and the folded half's
         orientation. ``goal_quat`` is the policy's convention (the true quaternion's components
         relabelled; every policy was trained on it), ``marker_pose`` the true pose (w, x, y, z)."""
-        rot = self.goal_rotation(view.frame_r)
-        goal_pos = view.targets_w.mean(dim=1)
-        return goal_pos, self._observed_goal_quat(rot), torch.cat([goal_pos, _mat_to_wxyz(rot)], dim=-1)
+        rot, goal_pos, marker = _goal_pose(view.frame_r, self._fold_rotation(), view.targets_w)
+        return goal_pos, self._observed_goal_quat(rot), marker
 
     def observed_goal_quat(self, rot: torch.Tensor) -> torch.Tensor:
         return self._observed_goal_quat(rot)
@@ -354,6 +389,24 @@ class FoldGeometry:
     # ------------------------------------------------------------------ goal tasks: the goal sheet
 
     def goal_sheet(self, points_w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Cached per sheet state: the dones, the goal cloud and the critic all ask for the same one each step."""
+        key = (id(points_w), points_w.data_ptr(), points_w._version)
+        cache = getattr(self, "_goal_sheet_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        out = self._goal_sheet(points_w)
+        self._goal_sheet_cache = (key, out)
+        return out
+
+    def set_goal_height(self, env_ids: torch.Tensor, table_top_w: torch.Tensor, slab: torch.Tensor) -> None:
+        """``goal_task.on_table``: ``env_ids``' goal lies on their table this episode -- its particles at the
+        table top + half the slab, where a flat sheet's particles rest."""
+        g = self.goal_tasks
+        if g is not None and g.on_table:
+            g.set_table_z(env_ids, table_top_w + 0.5 * slab, self.num_envs)
+            self._goal_sheet_cache = None
+
+    def _goal_sheet(self, points_w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """For a goal point cloud: ``(goal sheet now (N, P, 3) world, goal sheet in its own frame
         (N, P, 3), flat at z = 0)`` of each env's designated goal, at each env's size. The first is
         the goal state carried on the live pose of the part the fold leaves in place.

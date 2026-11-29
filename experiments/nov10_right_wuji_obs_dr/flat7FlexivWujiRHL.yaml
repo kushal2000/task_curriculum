@@ -24,11 +24,11 @@ env:
     table_friction: 1.0
   rigid_cloth:
     slat_friction: 1.0
-    contact_margin: 0.0015
+    contact_radius: 0.0015
   physx_chain:
     friction_model: cloth_min
   domain_randomization:
     cloth:
-      contact_margin_offset: [-0.001, 0.001]
+      contact_radius_offset: [-0.001, 0.001]
   reset:
     table_reset_z_range: 0.015

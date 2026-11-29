@@ -18,6 +18,7 @@ is the privileged state as for every run.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -26,7 +27,7 @@ from torch import nn
 from isaacsimenvs.scripts.distillation.student import legacy_env_overrides
 
 __all__ = ["register_network", "student_from_rl", "load_student_any", "write_student_env", "patch_gradient_step",
-           "patch_actor_freeze", "patch_epoch_summary", "net_args_from_layout"]
+           "patch_actor_freeze", "patch_epoch_summary", "net_args_from_layout", "compile_network", "patch_compile_central_value"]
 
 FEAT_DIM = 64
 
@@ -135,6 +136,116 @@ def patch_epoch_summary() -> None:
     A2CBase.train_central_value = train_central_value
 
 
+#: ``PC_COMPILE_VERIFY=N``: the first N calls of every compiled network also run it eagerly on the same inputs
+#: (normaliser statistics restored) and print the largest difference of each output.
+_VERIFY_CALLS = int(os.environ.get("PC_COMPILE_VERIFY", "0") or 0)
+
+
+def _max_diffs(a, b, out=None, prefix="") -> dict:
+    out = {} if out is None else out
+    if isinstance(a, torch.Tensor):
+        if a.is_floating_point():
+            out[prefix or "out"] = float((a.float() - b.float()).abs().max()) if a.numel() else 0.0
+    elif isinstance(a, dict):
+        for k in a:
+            _max_diffs(a[k], b[k], out, f"{prefix}.{k}" if prefix else str(k))
+    elif isinstance(a, (tuple, list)):
+        for i, (x, y) in enumerate(zip(a, b)):
+            _max_diffs(x, y, out, f"{prefix}[{i}]")
+    return out
+
+
+def _verified(net: nn.Module, name: str) -> None:
+    """``PC_COMPILE_VERIFY``: give ``net`` a ``__call__`` that also runs its eager ``forward`` (a runtime subclass)."""
+    cls = net.__class__
+    state = {}
+
+    def __call__(self, *args, **kwargs):
+        out = cls.__call__(self, *args, **kwargs)
+        train = bool(args[0].get("is_train", False)) if args and isinstance(args[0], dict) else self.training
+        if state.setdefault(train, 0) < _VERIFY_CALLS:  # the first N rollout calls and the first N training calls
+            state[train] += 1
+            # The eager forward must not update the normalisers a second time.
+            saved = {k: v.clone() for k, v in self.state_dict().items() if "running" in k or k.endswith(".count")}
+            with torch.no_grad():
+                ref = self.forward(*args, **kwargs)
+            self.load_state_dict(saved, strict=False)
+            print(f"[pc_rl] compile verify {name} call {state[train]} (train={train}): max |compiled - eager| "
+                  + json.dumps({k: f"{v:.3g}" for k, v in _max_diffs(out, ref).items()}), flush=True)
+        return out
+
+    net.__class__ = type(f"Verified{cls.__name__}", (cls,), {"__call__": __call__})
+
+
+def compile_network(net: nn.Module, name: str) -> nn.Module:
+    """``torch.compile`` an rl_games network in place (``nn.Module.compile``: its state_dict keys unchanged).
+
+    The recurrent layer runs eagerly: rl_games' ``RnnWithDones`` splits a training sequence at its dones on
+    the host, which would specialise a graph to every done pattern; around it, the normaliser, PointNets,
+    SAPG embedding, LayerNorm, MLP and heads are fused. Shapes are fixed per call site (rollout, last value,
+    minibatch), so ``dynamic=False``."""
+    rnn = getattr(net, "rnn", None)
+    if isinstance(rnn, nn.Module):
+        rnn.forward = torch._dynamo.disable(rnn.forward)
+    net.compile(dynamic=False)
+    if _VERIFY_CALLS:
+        _verified(net, name)
+    print(f"[pc_rl] torch.compile: {name} ({type(net).__name__})", flush=True)
+    return net
+
+
+def patch_compile_central_value() -> None:
+    """Compile the central value network's ``a2c_network`` (``compile_network``) when rl_games builds it."""
+    from rl_games.algos_torch.central_value import CentralValueTrain
+
+    init0 = CentralValueTrain.__init__
+    if getattr(init0, "_compile_patched", False):
+        return
+
+    def __init__(self, *args, **kwargs):
+        init0(self, *args, **kwargs)
+        compile_network(self.model.a2c_network, "central value")
+
+    __init__._compile_patched = True
+    CentralValueTrain.__init__ = __init__
+
+
+def patch_profile_play(epoch: int, out_dir: str) -> None:
+    """``PC_PROFILE_PLAY=<epoch>``: torch.profiler over that epoch's rollout (``play_steps``) and its update;
+    writes ``trace.json`` and ``ops.txt`` (by self CPU time) to ``out_dir``. Diagnostics only."""
+    from rl_games.algos_torch.a2c_continuous import A2CAgent
+    from rl_games.common.a2c_common import A2CBase
+
+    play0, train0 = A2CBase.play_steps, A2CAgent.train_actor_critic
+
+    def run(self, fn, tag, *a, **k):
+        if int(getattr(self, "epoch_num", 0)) != int(epoch) or int(os.getenv("RANK", "0")) != 0:
+            return fn(self, *a, **k)
+        from torch.profiler import ProfilerActivity, profile
+
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
+        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], with_stack=True) as prof:
+            out = fn(self, *a, **k)
+            torch.cuda.synchronize()
+        if tag == "play":
+            prof.export_chrome_trace(str(Path(out_dir) / f"trace_{tag}.json"))
+        (Path(out_dir) / f"ops_{tag}.txt").write_text(prof.key_averages().table(sort_by="self_cpu_time_total", row_limit=50))
+        print(f"[pc_rl] profiled epoch {epoch} {tag} -> {out_dir}", flush=True)
+        return out
+
+    def play_steps(self):
+        return run(self, play0, "play")
+
+    def train_actor_critic(self, *a, **k):
+        if not getattr(self, "_profiled_update", False) and int(getattr(self, "epoch_num", 0)) == int(epoch):
+            self._profiled_update = True
+            return run(self, train0, "update", *a, **k)
+        return train0(self, *a, **k)
+
+    A2CBase.play_steps = play_steps
+    A2CAgent.train_actor_critic = train_actor_critic
+
+
 def register_network() -> None:
     from rl_games.algos_torch import model_builder
     from rl_games.algos_torch.network_builder import A2CBuilder
@@ -175,6 +286,8 @@ def register_network() -> None:
                     with torch.no_grad():
                         self.sigma.copy_(ckpt["model"]["a2c_network.sigma"].float())
                     print(f"[pc_rl] sigma <- {pc['init_sigma']}", flush=True)
+                if pc.get("compile_net", False):
+                    compile_network(self, "actor")
 
             def _init_from_student(self, path: str) -> None:
                 state = load_student_any(path)["model"]

@@ -24,7 +24,9 @@ import math
 
 import torch
 
+from ..compiled import compiled
 from .geometry import fold_states as ft
+from .geometry import rotfit
 
 __all__ = ["GoalTasks", "rigid_fit"]
 
@@ -39,15 +41,27 @@ def rigid_fit(src: torch.Tensor, cur: torch.Tensor, w: torch.Tensor):
     h = torch.einsum("npi,npj->nij", (src - cs.unsqueeze(1)) * w, cur - cc.unsqueeze(1))
     h = torch.nan_to_num(h, nan=0.0, posinf=0.0, neginf=0.0)
     h = h + 1e-8 * torch.eye(3, device=h.device, dtype=h.dtype).unsqueeze(0)
-    u, _, vh = torch.linalg.svd(h)
-    v = vh.transpose(-2, -1)
-    d = torch.ones((src.shape[0], 3), device=src.device, dtype=src.dtype)
-    d[:, 2] = torch.linalg.det(v @ u.transpose(-2, -1))
-    r = v @ torch.diag_embed(d) @ u.transpose(-2, -1)
+    r = rotfit.best_rotation(h)  # V diag(1, 1, det(V U^T)) U^T, SVD-free (geometry/rotfit.py)
     bad = ~torch.isfinite(r).all(dim=-1).all(dim=-1)
-    if bool(bad.any()):
-        r = r.clone()
-        r[bad] = torch.eye(3, device=r.device, dtype=r.dtype)
+    r = torch.where(bad.view(-1, 1, 1), torch.eye(3, device=r.device, dtype=r.dtype), r)  # no sync
+    return r, cs, cc
+
+
+def planar_fit(src: torch.Tensor, cur: torch.Tensor, w: torch.Tensor):
+    """Weighted least-squares yaw and xy translation taking ``src`` onto ``cur`` (both ``(N, P, 3)``,
+    weights ``(N, P)``), closed form (the 2D Kabsch angle, no SVD): ``(R (N, 3, 3) about z, src centroid,
+    cur centroid)``. Degenerate weights give yaw 0."""
+    w = w.to(src.dtype).unsqueeze(-1)
+    total = w.sum(dim=1).clamp(min=1.0)
+    cs, cc = (src * w).sum(dim=1) / total, (cur * w).sum(dim=1) / total
+    a = (src - cs.unsqueeze(1))[..., :2] * w
+    b = torch.nan_to_num(cur - cc.unsqueeze(1), nan=0.0, posinf=0.0, neginf=0.0)[..., :2]
+    s = (a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]).sum(dim=1)
+    c = (a[..., 0] * b[..., 0] + a[..., 1] * b[..., 1]).sum(dim=1)
+    yaw = torch.atan2(s, c)
+    cy, sy = torch.cos(yaw), torch.sin(yaw)
+    zero, one = torch.zeros_like(cy), torch.ones_like(cy)
+    r = torch.stack((cy, -sy, zero, sy, cy, zero, zero, zero, one), dim=-1).view(-1, 3, 3)
     return r, cs, cc
 
 
@@ -59,8 +73,19 @@ class GoalTasks:
 
     def __init__(
         self, shapes, resolution: int, mode: str, joint_names, joint_prefix: str, device, *,
-        accept_lookalike: bool = False, read_hinge_abs=None,
+        accept_lookalike: bool = False, read_hinge_abs=None, on_table: bool = False,
     ) -> None:
+        #: The goal on the table (``GoalTaskCfg.on_table``): planar pose only, at ``table_z``.
+        self.on_table = bool(on_table)
+        #: ``(N,)`` world height of the particles of a sheet lying flat on the table: the table top + half
+        #: the slab (measured: to 0.01 mm). Set at every reset (:meth:`set_table_z`); NaN (unset): the goal
+        #: follows the sheet's height.
+        self.table_z: torch.Tensor | None = None
+        #: goal_random (``placement: random``): each env's goal fixed at reset, as a rigid map of its goal grid
+        #: (``p_goal x s3``, root plate frame) to the world: ``(N, 3, 3)`` / ``(N, 3)``; ``fixed_on`` ``(N,)``.
+        self.fixed_R: torch.Tensor | None = None
+        self.fixed_t: torch.Tensor | None = None
+        self.fixed_on: torch.Tensor | None = None
         if mode not in ("half_fold", "any_fold"):
             raise ValueError(f"goal tasks: mode must be half_fold or any_fold, got {mode!r}")
         self.device, self.mode = device, mode
@@ -76,7 +101,7 @@ class GoalTasks:
         max_j = max(len(j) for j in joint_names)
         report = []
         for s, shape in enumerate(shapes):
-            st = ft.enumerate_tasks(shape)
+            st = ft.enumerate_tasks(shape, allow_surface=(mode == "half_fold"))
             rows = ft.task_arrays(st, resolution, only_half=(mode == "half_fold"))
             if not rows:
                 raise ValueError(f"[goal_task] {shape.name}: no one-fold task on a {resolution}x{resolution} grid")
@@ -179,6 +204,7 @@ class GoalTasks:
 
     # ------------------------------------------------------------------ geometry
 
+    @compiled("goal_tasks.goal_particles")  # pure tensor math of the task tables (compiled.py)
     def goal_particles(self, task: torch.Tensor, s3: torch.Tensor, parts: torch.Tensor, member=None):
         """``(N, P, 3)`` the goal sheet now, and the mask of particles that goal moves. ``member``
         ``(N,)``: which look-alike goal (default the task's own)."""
@@ -187,8 +213,28 @@ class GoalTasks:
         else:
             goal, frame = self.m_goal[task, member], self.m_frame[task, member]
         goal = goal * s3
-        r, cs, cc = rigid_fit(goal, parts, frame)
+        if member is None and self.fixed_on is not None:
+            fixed = torch.einsum("nij,npj->npi", self.fixed_R, goal) + self.fixed_t.unsqueeze(1)
+            if not self.on_table:
+                return fixed, ~frame
+            live, _ = self._live_on_table(goal, parts, frame)
+            return torch.where(self.fixed_on.view(-1, 1, 1), fixed, live), ~frame
+        if not self.on_table:
+            r, cs, cc = rigid_fit(goal, parts, frame)
+            return torch.einsum("nij,npj->npi", r, goal - cs.unsqueeze(1)) + cc.unsqueeze(1), ~frame
+        return self._live_on_table(goal, parts, frame)
+
+    def _live_on_table(self, goal, parts, frame):
+        r, cs, cc = planar_fit(goal, parts, frame)
+        z = cc[:, 2] if self.table_z is None else torch.where(torch.isnan(self.table_z), cc[:, 2], self.table_z)
+        cc = torch.cat((cc[:, :2], z.unsqueeze(1)), dim=1)
         return torch.einsum("nij,npj->npi", r, goal - cs.unsqueeze(1)) + cc.unsqueeze(1), ~frame
+
+    def set_table_z(self, env_ids: torch.Tensor, z: torch.Tensor, num_envs: int) -> None:
+        """``env_ids``' goal height this episode, world [m] (their table top + half their slab)."""
+        if self.table_z is None:
+            self.table_z = torch.full((num_envs,), float("nan"), device=z.device, dtype=z.dtype)
+        self.table_z[env_ids] = z
 
     def frame(self, task: torch.Tensor, s3: torch.Tensor, parts: torch.Tensor):
         """``(R, centroid now)`` of the particles the designated fold leaves in place, measured from

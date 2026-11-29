@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import torch
 
+from isaacsimenvs.tasks.cloth.compiled import compiled, constant
 from isaacsimenvs.tasks.cloth.mdp.delay import DelayLine
 from isaacsimenvs.tasks.cloth.mdp.geometry import quat
 from isaacsimenvs.tasks.cloth.mdp.robot import NUM_FINGERTIPS
@@ -49,6 +50,25 @@ class ProprioReading:
     palm_frame_offset: torch.Tensor
 
 
+@compiled("proprio.fields")
+def _proprio_fields(joint_pos_lab, joint_vel_lab, body_state_w, prev_targets, perm, lower, upper, palm_id: int, fingertip_ids,
+                    palm_offset, fingertip_offset, env_origins, root_pos):
+    """The clean fields of :meth:`ProprioObservation.observe`, and the true palm centre (env frame)."""
+    n = joint_pos_lab.shape[0]
+    joint_pos_raw = joint_pos_lab[:, perm]
+    joint_pos = 2.0 * (joint_pos_raw - lower) / (upper - lower) - 1.0
+    palm_state = body_state_w[:, palm_id, :]  # (N, 13)
+    palm_rot = palm_state[:, 3:7]  # wxyz
+    palm_pos = apply_local_offset(palm_state[:, 0:3], palm_rot, palm_offset, (n,)) - env_origins
+    # Observed as if the robot base stood at Play's position: zero unless cfg.robot_root_pos moves it.
+    palm_pos_obs = palm_pos - (torch.tensor(root_pos, device=palm_pos.device, dtype=palm_pos.dtype)
+                               - torch.tensor(PLAY_ROBOT_ROOT_POS, device=palm_pos.device, dtype=palm_pos.dtype))
+    ft_state = body_state_w[:, fingertip_ids, :]  # (N, 5, 13)
+    ft_pos_w = apply_local_offset(ft_state[:, :, 0:3], ft_state[:, :, 3:7], fingertip_offset, (n, NUM_FINGERTIPS))
+    return (joint_pos, joint_vel_lab[:, perm], prev_targets[:, perm], palm_pos_obs, quat.convert_quat(palm_rot, to="xyzw"),
+            palm_state[:, 7:13], (ft_pos_w - env_origins.unsqueeze(1)) - palm_pos.unsqueeze(1), palm_pos)
+
+
 class ProprioObservation:
     def __init__(self, cfg, robot, controller, dr, *, num_envs: int, device, delayed_fields, width: int) -> None:
         """``robot``: the ``RobotLayout``; ``controller``: the ``JointController`` (its last targets);
@@ -64,32 +84,21 @@ class ProprioObservation:
 
     def observe(self, state, env_origins: torch.Tensor) -> ProprioReading:
         """The clean fields of ``state`` (``SimState``)."""
-        robot, n = self.robot, self.num_envs
-        perm = robot.perm_lab_to_canon
-        joint_pos_raw = state.joint_pos[:, perm]
-        joint_pos = 2.0 * (joint_pos_raw - robot.joint_lower_canon) / (robot.joint_upper_canon - robot.joint_lower_canon) - 1.0
-
-        palm_state = state.body_state_w[:, robot.palm_body_id, :]  # (N, 13)
-        palm_rot = palm_state[:, 3:7]  # wxyz
-        palm_pos = apply_local_offset(palm_state[:, 0:3], palm_rot, robot.spec.palm_center_offset, (n,)) - env_origins
-        # Observed as if the robot base stood at Play's position: zero unless cfg.robot_root_pos moves it.
-        palm_pos_obs = palm_pos - (
-            torch.as_tensor(self.cfg.robot_root_pos, device=palm_pos.device, dtype=palm_pos.dtype)
-            - torch.as_tensor(PLAY_ROBOT_ROOT_POS, device=palm_pos.device, dtype=palm_pos.dtype)
-        )
-
-        ft_state = state.body_state_w[:, robot.fingertip_body_ids, :]  # (N, 5, 13)
-        ft_pos_w = apply_local_offset(
-            ft_state[:, :, 0:3], ft_state[:, :, 3:7], robot.spec.fingertip_offset, (n, NUM_FINGERTIPS)
+        robot = self.robot
+        (joint_pos, joint_vel, prev_targets, palm_pos_obs, palm_rot, palm_vel, ft_rel, palm_pos) = _proprio_fields(
+            state.joint_pos, state.joint_vel, state.body_state_w, self.controller.prev_targets, robot.perm_lab_to_canon,
+            robot.joint_lower_canon, robot.joint_upper_canon, robot.palm_body_id, robot.fingertip_body_ids,
+            constant(robot.spec.palm_center_offset), constant(robot.spec.fingertip_offset),
+            env_origins, constant(self.cfg.robot_root_pos),
         )
         fields = {
             "joint_pos": joint_pos,
-            "joint_vel": state.joint_vel[:, perm],
-            "prev_action_targets": self.controller.prev_targets[:, perm],
+            "joint_vel": joint_vel,
+            "prev_action_targets": prev_targets,
             "palm_pos": palm_pos_obs,
-            "palm_rot": quat.convert_quat(palm_rot, to="xyzw"),
-            "palm_vel": palm_state[:, 7:13],
-            "fingertip_pos_rel_palm": (ft_pos_w - env_origins.unsqueeze(1)) - palm_pos.unsqueeze(1),
+            "palm_rot": palm_rot,
+            "palm_vel": palm_vel,
+            "fingertip_pos_rel_palm": ft_rel,
         }
         return ProprioReading(fields, palm_pos, palm_pos - palm_pos_obs)
 

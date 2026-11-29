@@ -6,7 +6,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=40G
 #SBATCH --time=03:00:00
-#SBATCH --array=0-3
+#SBATCH --array=0-1
 #SBATCH --requeue
 #SBATCH --chdir=/share/portal/kk837/task_curriculum_nov25
 #SBATCH --output=/share/portal/kk837/task_curriculum_nov25/outputs/controlled_evals/slurm_%x_%A_%a.out

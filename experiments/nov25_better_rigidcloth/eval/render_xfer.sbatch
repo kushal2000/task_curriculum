@@ -11,6 +11,8 @@
 # Render 4 envs (random start, seed 1) of line (task id + 1) of $RENDERS: "name|checkpoint|label|args".
 # KEY=VAL tokens in args become env vars; the rest go to render_vbd.py (script flags and hydra overrides).
 set -uo pipefail
+# The job's name: the render list's (render_<list file stem>), so squeue shows what is rendered
+scontrol update jobid="${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}" name="render_$(basename "${RENDERS:-renders}" .txt | sed 's/^renders_//')" >/dev/null 2>&1 || true
 IFS='|' read -r NAME CKPT LABEL ARGS < <(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "${RENDERS:-outputs/renders/renders.txt}")
 read -r -a TOK <<<"$ARGS"; A=(); for t in "${TOK[@]}"; do if [[ "$t" =~ ^[A-Z_][A-Z0-9_]*= ]]; then export "$t"; else A+=("$t"); fi; done
 OUT=outputs/renders/$NAME; mkdir -p "$OUT"; ls "$OUT"/*.mp4 >/dev/null 2>&1 && { echo "exists $OUT"; exit 0; }

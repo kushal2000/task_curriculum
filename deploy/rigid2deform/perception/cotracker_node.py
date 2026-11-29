@@ -359,8 +359,8 @@ class Node:
         self.inset = float(c.edge_inset) if self.mode == "grid" else 0.0
         self.points_mode = "fit" if self.inset else self.mode
         spec = load_spec(repo_path(cfg.spec_path))
-        self.size_range = spec["fold"]["size_range"]
-        spec["fold"] = dict(spec["fold"], size_range=[0.0, 1e9])   # this node only draws; the policy checks the size
+        self.length_range = spec["fold"]["length_range"]
+        spec["fold"] = dict(spec["fold"], length_range=[0.0, 1e9])   # this node only draws; the policy checks the size
         self.spec = spec
         self.size_cfg = None if cfg.fold.sheet_size is None else float(cfg.fold.sheet_size)
         # until the corners are measured: the training sheet (the click layout only needs its proportions)
@@ -397,7 +397,7 @@ class Node:
         self.writer, self.log = None, None
 
     def set_size(self, size: float):
-        lo, hi = self.size_range
+        lo, hi = self.length_range
         self.size_note = ("" if lo <= size <= hi else
                           f"sheet {100 * size:.1f} cm outside training's {100 * lo:.0f}-{100 * hi:.0f} cm: the policy refuses it")
         self.geom = fold_geometry(self.spec, size)

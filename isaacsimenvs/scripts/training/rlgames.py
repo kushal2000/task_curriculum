@@ -8,7 +8,6 @@ coercion). The training algorithm/Runner/PPO/SAPG code still comes from
 
 from __future__ import annotations
 
-import copy
 from collections import deque
 
 import numpy as np
@@ -122,9 +121,12 @@ class EnvStatsAlgoObserver(AlgoObserver):
 
         ignore_env_boundary = kwargs.get("ignore_env_boundary", 0)
         if ignore_env_boundary > 0:
-            infos = _remove_env_boundary_from_info(copy.deepcopy(infos), ignore_env_boundary)
+            # No deepcopy: _remove_env_boundary_from_info builds new dicts and only slices (reads) the values; a
+            # deepcopy copied every per-env GPU tensor of the step's infos, every step.
+            infos = _remove_env_boundary_from_info(infos, ignore_env_boundary)
             done_indices = done_indices[done_indices >= ignore_env_boundary] - ignore_env_boundary
 
+        self._done_t = done_indices.reshape(-1) if isinstance(done_indices, torch.Tensor) else None
         done_indices = done_indices.reshape(-1).detach().cpu().tolist()
         self._process_episode_cumulative(infos.get("episode_cumulative"), done_indices)
         self._process_episode_final(infos.get("episode_final"), done_indices)
@@ -147,24 +149,44 @@ class EnvStatsAlgoObserver(AlgoObserver):
                 self.episode_cumulative_avg[key] = deque([], maxlen=self.algo.games_to_track)
             self.episode_cumulative[key] += value
 
-        for done_idx in done_indices:
-            self.new_finished_episodes = True
-            for key in terms:
-                self.episode_cumulative_avg[key].append(
-                    _value_at(self.episode_cumulative[key], done_idx)
-                )
-                self.episode_cumulative[key][done_idx] = 0
+        if not done_indices:
+            return
+        self.new_finished_episodes = True
+        # One device -> host copy for every key and finished env (was one .item() each: ~150 syncs per step).
+        for key, column in zip(terms, self._at_done([self.episode_cumulative[key] for key in terms], done_indices)):
+            self.episode_cumulative_avg[key].extend(column)
+        for key in terms:
+            if isinstance(self.episode_cumulative[key], torch.Tensor) and self._done_t is not None:
+                self.episode_cumulative[key][self._done_t.to(self.episode_cumulative[key].device)] = 0
+            else:
+                for done_idx in done_indices:
+                    self.episode_cumulative[key][done_idx] = 0
+
+    def _at_done(self, values: list, done_indices: list[int]) -> list[list[float]]:
+        """``[[float(v[i]) for i in done_indices] for v in values]``, the tensors in one host copy."""
+        out: list = [None] * len(values)
+        tens = [(j, v) for j, v in enumerate(values) if isinstance(v, torch.Tensor) and v.ndim > 0]
+        if tens and len({(v.device, v.shape[0]) for _, v in tens}) > 1:
+            tens = []  # mixed devices or env counts: per element below, as before
+        if tens and self._done_t is not None:
+            idx = self._done_t.to(tens[0][1].device)
+            host = torch.stack([v[idx].detach().double() for _, v in tens]).cpu().tolist()
+            for (j, _), column in zip(tens, host):
+                out[j] = column
+        for j, v in enumerate(values):
+            if out[j] is None:
+                out[j] = [_value_at(v, i) for i in done_indices]
+        return out
 
     def _process_episode_final(self, values, done_indices: list[int]) -> None:
         if not values or not done_indices:
             return
 
         self.new_finished_episodes = True
-        for key, value in values.items():
+        for key, column in zip(values, self._at_done(list(values.values()), done_indices)):
             if key not in self.episode_final_avg:
                 self.episode_final_avg[key] = deque([], maxlen=self.algo.games_to_track)
-            for done_idx in done_indices:
-                self.episode_final_avg[key].append(_value_at(value, done_idx))
+            self.episode_final_avg[key].extend(column)
 
     def _process_vector_summaries(self, infos, *, tag: str) -> None:
         if tag not in infos:

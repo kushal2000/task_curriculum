@@ -1,0 +1,11 @@
+# Targets for a thin cotton handkerchief / napkin (cotton lawn or poplin), for isaacsimenvs/scripts/cloth_sysid.
+# Literature / typical values, not measured. Chosen because the 10 cm task sheet holds a fold under its own weight
+# only when its bending length is about a quarter of the flap (fold-and-release test: a 3.25 cm towel holds a fold
+# at 30 cm and springs open at 10 and 20 cm), i.e. <= ~1.2 cm at 10 cm: a thin cotton, not a towel.
+fabric: cotton handkerchief (lawn / light poplin)
+areal_density_kg_m2: {value: [0.06, 0.12], source: "typical handkerchief / lawn / light shirting 60-120 g/m^2"}
+targets:
+  cantilever:
+    bending_length_cm: {value: [1.0, 1.4], source: "Peirce cantilever (ASTM D1388), light cotton shirting / lawn; to measure"}
+  flap:
+    fall_s: {value: [0.3, 0.4], source: "estimate: a released 5 cm flap (80 -> 10 deg), as the towel (no air drag in the sim); not measured"}

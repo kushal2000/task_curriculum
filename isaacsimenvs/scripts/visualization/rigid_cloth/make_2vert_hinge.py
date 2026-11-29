@@ -42,7 +42,7 @@ def design_yaml(pa: int, pb: int) -> tuple[str, str]:
 # columns = right crease 0.2 .. 0.8, steps of 0.15). box4-mid's layout with the two outer creases
 # moved: rooted next to the centre crease, so the half fold is one hinge and the outer strips ride
 # along flat. Only the half fold is listed: training starts flat and folds the half. The sheet size
-# is set per env by the recipe (fold_pool.size_range); `size` here is nominal.
+# is set per env by the recipe (fold_pool.length_range); `size` here is nominal.
 # Coordinates are in units of L = size / 2 (the sheet frame is [-1, 1]^2, +z up); fold angles in
 # degrees, +180 = a full fold up and over onto the parent. Schema: fold_shapes.load_design.
 name: {name}

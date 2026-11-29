@@ -1,0 +1,118 @@
+# material_finetune (2026-11-27): finetune a point-cloud policy on hinged rigid plates that cover every cloth
+# material, for a clean measure of zero-shot transfer to the VBD cloth. Physical randomization only (design,
+# size, thickness, material, friction: ../dr/materials.yaml); no observation / action DR.
+#
+#   Base model: pretrained_policy/finetune_base/play_pc_real_clean_ft5_last_<stamp>.pth -- the clean point-cloud
+#   Play policy (2026-11-26_play_pc_real_clean_rl_scratch_ft5, a snapshot of its last/model.pth).
+#   Launcher: experiments/nov27_material_finetune/train.sbatch
+#
+# An episode:
+#   startup  one of 1000 geometries per env: design (single hinge, 4 / 6 / 8 strips, 250 each), length and width
+#            10-25 cm, slab 1-5 mm, all continuous; frictions (per env). Run with RC_PLATE_BOX=1 (every plate
+#            a box primitive: no convex cooking, no aspect-ratio limit for a 30 cm x 1 mm slab)
+#   reset    the sheet flat ~5 cm above the table at a random yaw, lands by step ~12; material (B, viscosity),
+#            mass per episode
+#   step     60 Hz policy, 120 Hz PhysX; live 64-point cloud of the cloth + 64-point goal cloud (split PointNets)
+#   success  every grid point within 5 mm (3D) of its own point of the live goal, held 10 policy steps
+#   failure  a finger > 5 mm inside a plate for 10 consecutive steps; any cloth point off the table top;
+#            the sheet below 0.1 m; the hand > 1.5 m away; non-finite state
+#   timeout  200 policy steps (3.33 s)
+#
+# The fold-progress reward pays each new best ordered distance to the live goal (the same quantity as success).
+# Not built yet:
+#   - the fold hinge on the slab's top face, so a fold stacks one slab thickness
+base: rigid_cloth_right_wuji
+dr: [materials]
+
+env:
+  episode_length_s: 6.6667             # [s] 400 policy steps at 60 Hz: room for a move; was 200
+  decimation: 8                        # 8 physics substeps per 60 Hz policy step (was 2): fingers stop going through
+  sim:                                 #   the 1-5 mm plates (press evaluation 2026-11-28: deep penetration 297 -> 2,
+    dt: 0.002083333333                 #   pass-through -79%, at ~3.5x physics); 1/480 s
+  obs:
+    object: pointcloud
+    state_list: [joint_pos, joint_vel, prev_action_targets, palm_pos, palm_rot, palm_vel,
+                 fingertip_pos_rel_palm, lifted_object, progress, successes, reward]
+    pointcloud:                        # the base model's layout (64 live + 64 goal, split PointNets)
+      n_points: 64
+      n_cloth_cand: 768
+      manipuland_only: true
+      use_warp: true
+      goal: goal_live                  # the folded goal re-placed every step on the stationary half
+      visibility: false                # no camera model: 64 uniform samples on the whole sheet
+      teacher: false                   # no DAgger teacher vector (nor the keypoint observation it needs)
+      ref_step: 12
+      n_ref: 64
+      labels: false
+      split_goal: true
+      pointnet_widths: [32, 64, 128]
+      compile_pointnet: true
+      critic_grid_side: 7
+
+  # ---------------------------------------------------------------------------- the plates
+  fold_pool:
+    shapes: [box2-top-both, strips4-top-both, strips6-top-both, strips8-top-both]
+                                       # hinge axes on the TOP face: a full fold lands flat one slab up (the goal
+                                       #   lifts it by each env's slab); bend both ways (-180..180 deg)
+    one_shape_per_env: true
+    num_geometries: 1000               # 1000 sheet geometries drawn once, continuous; ~25 envs each
+    length_range: [0.10, 0.25]           # [m] length along x (the fold direction)
+    width_range: [0.10, 0.25]          # [m] width along y (the hinge lines): rectangular sheets. Up to 25 cm a sheet
+                                       #   fits the 0.6 x 0.4 m table at any yaw (diagonal 0.354 m)
+    thickness_range: [0.001, 0.005]    # [m] slab = contact thickness (contact radius 0)
+    fit_on_table: true                 # each start placed from its size and yaw to lie on the table, within reach
+    spawn_on_table: true               # spawn just above each env's own table (no ~15 cm drop: thin plates tunnel)
+    park_spacing: 0.5                  # [m] parked sheets apart: > the largest diagonal (30 x 30 cm: 0.42 m)
+    init_fold_prob: 0.0
+    goal_task:
+      mode: half_fold
+      on_table: true                   # the goal stays on the table: lifting the sheet does not carry it
+      placement: random                # goal_random: fold in place (flat start) or move the folded sheet; 216 buckets
+      hold_limit_table: isaacsimenvs/tasks/cloth/config/hold_limits/material_finetune_1000geoms.csv
+                                       # MEASURED per-geometry fold-hold limit (tests/fold_hold_check.py, 2026-11-28):
+                                       #   bars fold AND move buckets whose bending length the sheet's fold cannot hold
+      fold_w_edges: [0.06, 0.17, 0.5, 1.5, 4.0]  # [kg/m^2] areal density bins. Up to 4: heavier plates penetrate far
+                                       #   less (press test 2026-11-28: strips6 pass-through 2392 at 0.06, ~130 at 0.4-1.6)
+                                       #   and the largest flap (25x25 cm sheet) is 125 g at 4, ~1/4 of a Wuji pinch
+                                       #   (96 fold: c x w x tau x heading, 12 move: c x w x tau) by SGS
+  physx_chain:
+    friction_model: cloth_min          # friction DR (../dr/materials.yaml)
+    hinge_armature: 0.0                # [kg m^2] 0: rigid_cloth.joint_armature is used
+    contact_offset_margin: 0.0005      # [m] plates' contact offset (detection distance). 0.5 mm: press evaluation
+    robot_contact_offset: 0.0005       #   2026-11-28 -- with 8 substeps fewer fingers through plates (637 vs 993
+                                       #   pair-steps) at 28% less physics than 2 mm; stacks and table rest unchanged
+  rigid_cloth:
+    filter_hinged: false               # NO FilteredPairs: on these articulations they also switch off contact between
+                                       #   plates that are NOT hinged (2026-11-28: a folded strips4's outer strip sank
+                                       #   through the strip under it). PhysX never collides a link with its parent anyway.
+    contact_radius: 0.0                # [m] PhysX rest offset: the slab is the contact geometry. Plates then
+                                       #   collide with each other, hinged neighbours filtered
+    density: 0.2                       # [kg/m^2] x [0.3, 2.5] per episode (../dr/materials.yaml)
+    joint_stiffness: 0.0               # [N m/rad] set per episode from the fabric draw (../dr/materials.yaml)
+    joint_damping: 0.0                 # [N m s/rad] set per episode: bending time x stiffness
+    joint_armature: 1.0e-7             # [kg m^2] 1e-5 before; 1e-7: no non-finite in 80 rigid-towel eval episodes, single hinge 19/20
+    joint_yield_deg: 0.0
+    slat_friction: 0.6                 # [-] cloth on cloth; x [0.8, 1.2] per env (../dr/materials.yaml)
+  assets:
+    table_friction: 0.55               # [-] centre; x [0.6, 1.4]
+    finger_tip_friction: 0.9           # [-] the whole robot under cloth_min; x [0.7, 1.3]
+
+  # ---------------------------------------------------------------------------- success / failure
+  termination:
+    success: ordered_sym              # ordered distance (particle i vs goal point i) to the nearer of the two folds
+                                       #   that reach the goal (the designated one, the other way): no scrunching
+    ordered_tolerance: 0.005           # [m] 3D
+    success_steps: 10
+    max_finger_penetration: 0.005      # [m] a finger 5 mm inside a plate ...
+    finger_penetration_steps: 10       #   ... for 10 consecutive policy steps
+    off_table: true                    # any cloth grid point off the 0.6 x 0.4 m table top
+    max_in_place_dist: .inf
+  domain_randomization:
+    cloth:
+      contact_radius_offset: [0.0, 0.0]   # task.yaml jitters the shell +-3 mm; thickness is geometry here
+
+agent:
+  params:
+    config:
+      learning_rate: 8.8e-6            # a finetune from a converged policy (rigidcloth_pc_dagger_rl's reason)
+      max_epochs: 1000000              # effectively unbounded: stop the run by hand

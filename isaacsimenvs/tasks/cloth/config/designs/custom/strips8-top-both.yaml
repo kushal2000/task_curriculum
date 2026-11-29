@@ -1,0 +1,29 @@
+# strips8-top-both: strips8-top (hinge axes on the top face) that also bend the other way (-180..180 deg): a full fold
+# lands flat one slab up; plates hinged together never collide in PhysX, so bending back is free. Made 2026-11-27.
+name: strips8-top-both
+label: 7 fold lines (8 strips)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  s4: [[-0.25, -1], [0.0, -1], [0.0, 1], [-0.25, 1]]
+  s1: [[-1.0, -1], [-0.75, -1], [-0.75, 1], [-1.0, 1]]
+  s2: [[-0.75, -1], [-0.5, -1], [-0.5, 1], [-0.75, 1]]
+  s3: [[-0.5, -1], [-0.25, -1], [-0.25, 1], [-0.5, 1]]
+  s5: [[0.0, -1], [0.25, -1], [0.25, 1], [0.0, 1]]
+  s6: [[0.25, -1], [0.5, -1], [0.5, 1], [0.25, 1]]
+  s7: [[0.5, -1], [0.75, -1], [0.75, 1], [0.5, 1]]
+  s8: [[0.75, -1], [1.0, -1], [1.0, 1], [0.75, 1]]
+hinges:  # child: [parent, line start, line end]
+  s3: [s4, [-0.25, -1], [-0.25, 1]]
+  s2: [s3, [-0.5, -1], [-0.5, 1]]
+  s1: [s2, [-0.75, -1], [-0.75, 1]]
+  s5: [s4, [0.0, -1], [0.0, 1]]
+  s6: [s5, [0.25, -1], [0.25, 1]]
+  s7: [s6, [0.5, -1], [0.5, 1]]
+  s8: [s7, [0.75, -1], [0.75, 1]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{s5: 180}]
+grasp: {plate: s8, xy: [1, 0], inset: [-1, 0]}  # viewer pinch point

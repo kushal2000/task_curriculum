@@ -19,7 +19,9 @@ import os
 
 import numpy as np
 import torch
-from isaaclab.utils.math import quat_from_matrix
+from isaaclab.utils.math import quat_from_matrix  # noqa: F401  (the reference of _observed_goal_quat)
+
+from isaacsimenvs.tasks.cloth.compiled import compiled
 
 from isaacsimenvs.tasks.cloth.backends.base import ClothBackend, reset_yaw
 from isaacsimenvs.tasks.cloth.backends.rigid import checks, contacts
@@ -33,6 +35,25 @@ from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
 from isaacsimenvs.tasks.cloth.mdp.state import SheetLayout
 
 __all__ = ["RigidBackend"]
+
+
+@compiled("rigid.observed_goal_quat")
+def _observed_goal_quat(rot: torch.Tensor) -> torch.Tensor:
+    """``isaaclab.utils.math.quat_from_matrix(rot)[..., [1, 2, 3, 0]]`` without its boolean-mask selects (each a
+    GPU -> CPU sync): the same candidates and the same argmax pick, as a gather."""
+    m00, m01, m02, m10, m11, m12, m20, m21, m22 = torch.unbind(rot.reshape(rot.shape[:-2] + (9,)), dim=-1)
+    x = torch.stack([1.0 + m00 + m11 + m22, 1.0 + m00 - m11 - m22, 1.0 - m00 + m11 - m22, 1.0 - m00 - m11 + m22], dim=-1)
+    q_abs = torch.where(x > 0, torch.sqrt(x.clamp(min=0.0)), torch.zeros_like(x))
+    quat_by_rijk = torch.stack([
+        torch.stack([q_abs[..., 0] ** 2, m21 - m12, m02 - m20, m10 - m01], dim=-1),
+        torch.stack([m21 - m12, q_abs[..., 1] ** 2, m10 + m01, m02 + m20], dim=-1),
+        torch.stack([m02 - m20, m10 + m01, q_abs[..., 2] ** 2, m12 + m21], dim=-1),
+        torch.stack([m10 - m01, m20 + m02, m21 + m12, q_abs[..., 3] ** 2], dim=-1),
+    ], dim=-2)
+    cand = quat_by_rijk / (2.0 * q_abs[..., None].clamp(min=0.1))
+    best = q_abs.argmax(dim=-1)
+    q = torch.gather(cand, -2, best[..., None, None].expand(*best.shape, 1, 4)).squeeze(-2)
+    return q[..., [1, 2, 3, 0]]
 
 
 class RigidBackend(ClothBackend):
@@ -50,10 +71,10 @@ class RigidBackend(ClothBackend):
         thickness = {sh.thickness for sh in self.shapes}
         if len(thickness) != 1:
             raise ValueError(f"pool shapes disagree on thickness {sorted(thickness)}")
-        # Per-env size and slab thickness, drawn ONCE (see FoldPoolCfg.size_range): each env's USD is
+        # Per-env size and slab thickness, drawn ONCE (see FoldPoolCfg.length_range): each env's USD is
         # built at its size, so it cannot change afterwards.
         n = int(cfg.scene.num_envs)
-        self.env_size_np, self.env_slab_np = pool_scene.draw_env_sizes(cfg, n)
+        self.env_size_np, self.env_width_np, self.env_slab_np = pool_scene.draw_env_sizes(cfg, n)
         #: Each env's one shape (``one_shape_per_env``), or ``None``: every env carries every shape.
         self.env_shape_np = None
         if p.one_shape_per_env:
@@ -63,6 +84,12 @@ class RigidBackend(ClothBackend):
             else:
                 w = np.asarray([float(x) for x in p.weights])
                 self.env_shape_np = np.random.default_rng(int(p.size_seed) + 1).choice(S, n, p=w / w.sum())
+            if int(getattr(p, "num_geometries", 0)) > 0:
+                # A fixed set of continuous geometries, each env one of them (fold_pool.num_geometries).
+                self.env_shape_np, self.env_size_np, self.env_width_np, self.env_slab_np = \
+                    pool_scene.draw_geometries(cfg, n, S)
+        elif int(getattr(p, "num_geometries", 0)) > 0:
+            raise ValueError("fold_pool.num_geometries needs one_shape_per_env")
 
         # --- PhysX contact setup that must be in the cfg before the scene is built.
         a = cfg.assets
@@ -107,11 +134,18 @@ class RigidBackend(ClothBackend):
     # ------------------------------------------------------------------ construction
 
     def build_scene(self, scene, sim) -> None:
-        super().build_scene(scene, sim)  # ends with install_sheet
-        contacts.bind_contact_materials(self)
+        from isaacsimenvs.tasks.cloth.startup_timing import phase
+
+        with phase("build_scene: robot, table, sheet pool (+ bindings, contact reports)"):
+            super().build_scene(scene, sim)  # ends with install_sheet, whose layer gets author_into_pool_layer
+
+    def author_into_pool_layer(self, layer) -> None:
+        """Called inside the pool's (uninserted) layer: the plates' material bindings and the fingers'
+        contact reports go into it, so the scene recomposes once."""
+        contacts.bind_contact_materials(self, layer=layer)
         if float(self.cfg.termination.max_finger_penetration) > 0.0:
             self._finger_link_names = finger_link_names(self)
-            author_contact_report(self, self._finger_link_names)
+            author_contact_report(self, self._finger_link_names, layer=layer)
 
     def install_sheet(self) -> None:
         pool_scene.install_pool(self)
@@ -120,21 +154,39 @@ class RigidBackend(ClothBackend):
         """Startup proofs, the physics DR's first draw, the folded-start tables. Draws per episode
         start at the trainer's first reset; until then every env holds the shape the proofs left on
         the table -- placed, so the cloud and the scene agree."""
-        contacts.check_contacts(self)
+        from isaacsimenvs.tasks.cloth.startup_timing import phase
+
+        with phase("check contacts (read-back)"):
+            contacts.check_contacts(self)
         # RC_SKIP_VERIFY=1 is for DIAGNOSING a failed verification only. Never for training or eval.
         if os.environ.get("RC_SKIP_VERIFY", "0") != "1":
-            checks.verify_placement(self, reset_table)
+            with phase("verify placement"):
+                checks.verify_placement(self, reset_table)
         else:
             print("[rigid_cloth] WARNING placement verification SKIPPED (RC_SKIP_VERIFY=1)", flush=True)
-        self.physics_dr = PlateRandomization(self)
-        self.plasticity = HingePlasticity(self)
+        with phase("plate randomization + plasticity setup"):
+            self.physics_dr = PlateRandomization(self)
+            self.plasticity = HingePlasticity(self)
         if self._finger_link_names is not None:
-            self.penetration = FingerPenetration(self, self._finger_link_names)
+            with phase("finger penetration views"):
+                self.penetration = FingerPenetration(self, self._finger_link_names)
         self.shape_weights = self.shape_weights.to(self.device)
-        pool_scene.init_start_folds(self)
+        with phase("start folds"):
+            pool_scene.init_start_folds(self)
         if self.goal_tasks is not None:
-            pool_scene.start_goal_tasks(self)
+            with phase("goal tasks"):
+                pool_scene.start_goal_tasks(self)
+        self._init_design_emulation()
+        from isaacsimenvs.tasks.cloth.backends import lazy_writes
+
+        if lazy_writes.enabled():  # joint commands to PhysX only when they change (backends/lazy_writes.py)
+            done = [name for name, art in [("robot", self.robot)] + [(f"pool {s}", a) for s, a in enumerate(self.arts)]
+                    if lazy_writes.install(art)]
+            for obj in (self.table, self.goal_viz):
+                lazy_writes.install_rigid(obj)
+            print(f"[rigid_cloth] lazy joint-command writes: {', '.join(done) or 'none'}", flush=True)
         self.started = True
+
 
     # ------------------------------------------------------------------ the sheet, for the task
 
@@ -169,23 +221,205 @@ class RigidBackend(ClothBackend):
             xy_scale=self.xy_scale,
             env_size=self.env_size,
             goal_tasks=self.goal_tasks,
+            z_scale=self._z_scale(),
         )
 
-    def read_points(self) -> tuple[torch.Tensor, torch.Tensor]:
-        return self.pool.positions(), self.pool.velocities()
+    def _z_scale(self) -> torch.Tensor | None:
+        """``(N,)`` each env's slab / the shapes' nominal thickness, for surface hinges (their folded heights are
+        that multiple of the goal tables', built at the nominal); ``None`` for mid-plane hinges (heights 0)."""
+        if all(sh.hinge == "mid" for sh in self.shapes) or getattr(self, "env_slab_np", None) is None:
+            return None
+        nominal = float(self.shapes[0].thickness)
+        return torch.as_tensor(self.env_slab_np, dtype=torch.float32, device=self.device) / nominal
 
-    def write_sheet(self, env_ids: torch.Tensor, pose_w: torch.Tensor) -> None:
-        yaw = pool_scene.goal_task_yaw(self, env_ids, reset_yaw(pose_w[:, 3:7]))
-        self.pool.place(env_ids, pose_w[:, :2], yaw)
+    def _init_design_emulation(self) -> None:
+        """Designs emulated by locking hinges (``fold_pool.emulate_design``: one, fixed; ``goal_task.design_buckets``:
+        chosen per env per episode by goal_random). Each pool shape (articulation) emulates a design by locking (joint
+        limits [0, 0]) its hinges that are NOT on one of the design's crease lines -- matched by the whole line, both
+        ends, in the sheet frame at the nominal size -- and scaling the free ones' stiffness to the design's own crease
+        factor x correction. The design name ``own`` is the shape itself (nothing locked, scale 1). strips8 emulating
+        box2 / strips4 and a 2flaps_any shape emulating box2 (its two flap creases locked) are both this. Sets
+        ``self.emu``; a fixed design is written now, after the startup proofs (they move every hinge)."""
+        from isaacsimenvs.tasks.cloth.backends.rigid import assets as fsa
+        from isaacsimenvs.tasks.cloth.backends.rigid.pool import to_torch
+        from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
+
+        self.emu = None
+        fp = self.cfg.fold_pool
+        gt = getattr(fp, "goal_task", None)
+        per_reset = list(getattr(gt, "design_buckets", None) or []) if getattr(gt, "placement", "") == "random" else []
+        fixed = getattr(fp, "emulate_design", None)
+        if per_reset and fixed:
+            raise ValueError("fold_pool.emulate_design and goal_task.design_buckets are exclusive")
+        designs = per_reset or ([fixed] if fixed else [])
+        if not designs:
+            return
+        corr = fs.bending_corrections(self.cfg.domain_randomization.cloth.design_bending_correction)
+
+        def same_line(h, g) -> bool:
+            ends = lambda x: (np.asarray(x.a, float)[:2], np.asarray(x.b, float)[:2])  # noqa: E731
+            (a1, b1), (a2, b2) = ends(h), ends(g)
+            return bool((np.allclose(a1, a2, atol=1e-6) and np.allclose(b1, b2, atol=1e-6))
+                        or (np.allclose(a1, b2, atol=1e-6) and np.allclose(b1, a2, atol=1e-6)))
+
+        per_art = []
+        for a, (sh, art) in enumerate(zip(self.shapes, self.arts)):
+            base = fs.shape(sh.name)
+            hinges = [base.hinge_of(n[len(fsa.JOINT_PREFIX):]) for n in art.joint_names]
+            locks, scales = [], []
+            for d in designs:
+                if str(d) == "own":
+                    locks.append([False] * len(hinges))
+                    scales.append([1.0] * len(hinges))
+                    continue
+                emu = fs.shape(str(d))
+                if abs(float(base.size) - float(emu.size)) > 1e-9:
+                    raise ValueError(f"design {d} on {sh.name}: the nominal sizes differ")
+                match = [next((g for g in emu.hinges if same_line(h, g)), None) for h in hinges]
+                if sum(m is not None for m in match) != len(emu.hinges):
+                    raise ValueError(f"design {d}: {len(emu.hinges)} creases, {sum(m is not None for m in match)} of "
+                                     f"{sh.name}'s hinges on their lines")
+                locks.append([m is None for m in match])
+                scales.append([(emu.hinge_material_factor(m.child) * corr.get(emu.name, 1.0))
+                               / (base.hinge_material_factor(h.child) * corr.get(base.name, 1.0)) if m is not None else 1.0
+                               for h, m in zip(hinges, match)])
+                if a < 4:
+                    print(f"[fold_pool] design {d} on {sh.name}: locked "
+                          f"{[n for n, m in zip(art.joint_names, match) if m is None]}, free hinges at x "
+                          f"{[round(x, 3) for x, m in zip(scales[-1], match) if m is not None]} the shape's stiffness",
+                          flush=True)
+            rows = self.pool.members(a).to(self.device)            # instance row -> env
+            row_of_env = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
+            row_of_env[rows] = torch.arange(rows.numel(), device=self.device)
+            per_art.append({"lock": torch.tensor(locks, dtype=torch.bool, device=self.device),        # (D, J)
+                            "scale": torch.tensor(scales, dtype=torch.float32, device=self.device),   # (D, J)
+                            "row_of_env": row_of_env, "rows": rows,
+                            "lim_free": to_torch(art.data.joint_pos_limits)[0].clone()})              # (J, 2)
+        if len(self.shapes) > 4:
+            print(f"[fold_pool] designs {designs} emulated on {len(self.shapes)} shapes", flush=True)
+        self.emu = {"names": [str(d) for d in designs], "per_art": per_art,
+                    "design": torch.zeros(self.num_envs, dtype=torch.long, device=self.device),
+                    "max_excursion": torch.zeros((), device=self.device)}
+        if len(per_art) == 1:   # the single-articulation names older callers read
+            self.emu.update(lock=per_art[0]["lock"], scale=per_art[0]["scale"], row_of_env=per_art[0]["row_of_env"],
+                            lim_free=per_art[0]["lim_free"])
+        self.set_design(torch.arange(self.num_envs, device=self.device), torch.zeros(self.num_envs, dtype=torch.long,
+                                                                                         device=self.device))
+
+    def set_design(self, env_ids: torch.Tensor, design: torch.Tensor) -> None:
+        """Emulated design ``design`` (index into ``emu['names']``) for ``env_ids``: their locked hinges' joint limits
+        [0, 0], the others the design range; the physics DR scales the free hinges' stiffness at this reset."""
+        emu = self.emu
+        if emu is None:
+            return
+        env_ids = env_ids.to(self.device).long()
+        design = design.to(self.device).long()
+        emu["design"][env_ids] = design
+        for a, pa in enumerate(emu["per_art"]):
+            row = pa["row_of_env"][env_ids]
+            on = row >= 0
+            if not bool(on.any()):
+                continue
+            lock = pa["lock"][design[on]]                                # (n, J)
+            lim = pa["lim_free"].unsqueeze(0).expand(int(on.sum()), -1, -1).clone()
+            lim[lock] = 0.0
+            self.arts[a].write_joint_position_limit_to_sim(lim, env_ids=row[on])
+
+    def read_points(self) -> tuple[torch.Tensor, torch.Tensor]:
+        emu = getattr(self, "emu", None)
+        if emu is not None:   # the locked hinges' worst excursion so far (rigidity check), no sync
+            from isaacsimenvs.tasks.cloth.backends.rigid.pool import to_torch
+
+            for a, pa in enumerate(emu["per_art"]):
+                if not pa["rows"].numel():
+                    continue
+                lock = pa["lock"][emu["design"][pa["rows"]]]             # (rows, J)
+                q = (to_torch(self.arts[a].data.joint_pos).abs() * lock).max()
+                emu["max_excursion"] = torch.maximum(emu["max_excursion"], q)
+        return self.pool.points()  # one read of the body states, one compiled grid pass
+
+    def write_sheet(self, env_ids: torch.Tensor, pose_w: torch.Tensor, table_top_w: torch.Tensor | None = None,
+                    yaw: torch.Tensor | None = None) -> None:
+        """``table_top_w`` ``(n,)``: the world height of each env's table top; with ``fold_pool.spawn_on_table`` the
+        sheet's root plate spawns half its slab + ``spawn_clearance`` above it."""
+        keep_yaw = yaw is not None  # goal_random: the bucket's heading; only the centre is fitted
+        if yaw is None:
+            yaw = pool_scene.goal_task_yaw(self, env_ids, reset_yaw(pose_w[:, 3:7]))
+        centre = pose_w[:, :2]
+        if bool(getattr(self.cfg.fold_pool, "fit_on_table", False)):
+            centre, yaw = self._fit_on_table(env_ids, centre, yaw, keep_yaw=keep_yaw)
+        z = None
+        p = self.cfg.fold_pool
+        if table_top_w is not None and bool(getattr(p, "spawn_on_table", False)):
+            if not hasattr(self, "_slab_t"):
+                self._slab_t = torch.as_tensor(self.env_slab_np, dtype=torch.float32, device=self.device)
+            z = table_top_w.to(self.device) + 0.5 * self._slab_t[env_ids.to(self.device)] + float(p.spawn_clearance)
+        self.pool.place(env_ids, centre, yaw, z=z)
+
+    def _fit_on_table(self, env_ids: torch.Tensor, centre_w: torch.Tensor, yaw: torch.Tensor, keep_yaw: bool = False):
+        """``fold_pool.fit_on_table``: a start centre (world xy) and yaw at which this env's sheet -- its length x
+        width rectangle at that yaw -- lies wholly on the table, within ``fit_margin`` of its edge, and its far
+        edge within ``reach_far`` of the table centre."""
+        import math
+
+        p, tc, rs = self.cfg.fold_pool, self.cfg.termination, self.cfg.reset
+        dev = yaw.device
+        ids = env_ids.to(dev)
+        hx, hy = (float(v) for v in tc.table_half_extents)
+        m = float(p.fit_margin)
+        half_l = 0.5 * self.env_size.to(dev)[ids]
+        half_w = 0.5 * self.env_width.to(dev)[ids]
+        yaw = yaw.clone()
+
+        def extents(y):
+            c, s = y.cos().abs(), y.sin().abs()
+            return half_l * c + half_w * s, half_l * s + half_w * c
+
+        r = torch.tensor([float(v) for v in p.reach_shift], device=dev)
+        r = r / r.norm().clamp(min=1e-9)
+        reach_lo = lambda ex, ey: r[0].abs() * ex + r[1].abs() * ey - float(p.reach_far)  # noqa: E731
+
+        def fits(y):
+            ex, ey = extents(y)
+            ok = (ex <= hx - m) & (ey <= hy - m)
+            # the far edge within reach: some centre along r satisfies both the table and the reach
+            span = r[0].abs() * (hx - m - ex) + r[1].abs() * (hy - m - ey)
+            return ok & (reach_lo(ex, ey) <= span)
+
+        for _ in range(0 if keep_yaw else 16):  # keep_yaw: a sheet up to 25 cm fits the table at any heading
+            bad = ~fits(yaw)
+            if not bool(bad.any()):
+                break
+            yaw[bad] = torch.empty(int(bad.sum()), device=dev).uniform_(-math.pi, math.pi)
+        bad = ~fits(yaw)
+        if bool(bad.any()) and not keep_yaw:
+            yaw[bad] = torch.round(yaw[bad] / (0.5 * math.pi)) * (0.5 * math.pi)
+        ex, ey = extents(yaw)
+        bx, by = (hx - m - ex).clamp(min=0.0), (hy - m - ey).clamp(min=0.0)
+        origin = self.scene.env_origins[ids, :2].to(dev)
+        noise = float(rs.reset_position_noise_x) + float(rs.reset_position_noise_y)
+        if noise > 0.0 and getattr(rs, "fixed_start_pose", None) is None:
+            su = getattr(self, "start_u", None)   # goal_random start_xy_bins: the bucket's cell, in [-1, 1]^2
+            u = su[ids].to(dev) if su is not None else torch.rand(ids.numel(), 2, device=dev) * 2.0 - 1.0
+            c = torch.stack((u[:, 0] * bx, u[:, 1] * by), dim=-1)
+        else:  # a pinned start: the given centre, moved onto the table if it must
+            c = centre_w.to(dev) - origin
+        # the far edge within reach: c . r >= the reach bound
+        lo = reach_lo(ex, ey)
+        along = c @ r
+        c = c + ((lo - along).clamp(min=0.0)).unsqueeze(1) * r.unsqueeze(0)
+        c = torch.stack((c[:, 0].clamp(-bx, bx), c[:, 1].clamp(-by, by)), dim=-1)
+        return origin + c, yaw
 
     def observed_goal_quat(self, rot: torch.Tensor) -> torch.Tensor:
         # Isaac Lab 2.3's helper is wxyz; hand the task the (x, y, z, w) relabelling Newton does.
-        return quat_from_matrix(rot)[..., [1, 2, 3, 0]]
+        return _observed_goal_quat(rot)
 
     def scale3(self) -> torch.Tensor:
         """``(N, 1, 3)``: each env's in-plane size factor on x and y, 1 on z."""
         s = self.xy_scale
-        return torch.stack((s, s, torch.ones_like(s)), dim=-1).unsqueeze(1)
+        sx, sy = (s, s) if s.dim() == 1 else (s[:, 0], s[:, 1])
+        return torch.stack((sx, sy, torch.ones_like(sx)), dim=-1).unsqueeze(1)
 
     # ------------------------------------------------------------------ per reset / per step
 
@@ -215,6 +449,8 @@ class RigidBackend(ClothBackend):
             self.plasticity.step()
 
     measures_finger_penetration = True
+    #: Robot, table and goal marker as per-env USD references in one layer, not Isaac Lab's spawner (setup_scene).
+    fast_spawn = True
 
     def finger_penetration(self) -> torch.Tensor:
         return self.penetration.read()

@@ -65,12 +65,16 @@ class PhysxChainCfg:
     """Seed of the per-env friction draw under ``friction_model: cloth_min``."""
 
     contact_offset_margin: float = MISSING
-    """A slat's PhysX contact offset is its rest offset (the 7 mm ``rigid_cloth.contact_margin``) plus
+    """A slat's PhysX contact offset is its rest offset (the 7 mm ``rigid_cloth.contact_radius``) plus
     this [m]. PhysX starts generating contacts at the contact offset and holds them at the rest
     offset, so this is how early a contact is seen, not where the surface is."""
+    robot_contact_offset: float | None = None
+    """[m] The robot colliders' PhysX contact offset; ``None``: the converter default (2 mm). The press
+    evaluation (2026-11-28) found smaller offsets both cheaper and better against fingers passing through
+    the 1-5 mm plates (fewer speculative contacts)."""
 
     contact_offset_follows_rest: bool = MISSING
-    """With the rest offset drawn per episode (``domain_randomization.cloth.contact_margin_offset``):
+    """With the rest offset drawn per episode (``domain_randomization.cloth.contact_radius_offset``):
     true writes each env's contact offset as ITS rest offset + ``contact_offset_margin``; false keeps
     one contact offset for the run, above the largest rest offset DR can draw
     (``contacts.contact_offset``)."""
@@ -194,7 +198,7 @@ class RigidClothCfg:
     """Friction a plate feels against a fingertip (``physx_chain.friction_model: priority`` only).
     task.yaml's 0.612 is the cloth's value against the 1.5 fingertip, ``sqrt(0.25 * 1.5)``."""
 
-    contact_margin: float = MISSING
+    contact_radius: float = MISSING
     """Outward collision offset [m] on every plate (PhysX rest offset). task.yaml's 7 mm matches the
     cloth: ``cloth.thickness / 2 - plate thickness / 2`` = 8 - 1 mm.
 
@@ -203,7 +207,48 @@ class RigidClothCfg:
     with a 7 mm margin puts both where the cloth's are. Plate-plate contact would sum two margins,
     so those pairs are off whenever this is nonzero (articulation self-collision disabled)."""
 
+    self_collision: bool = False
+    """Plate-plate contact without the margin restricting the hinges. Each plate gets a second collider,
+    ``self_collision``: the plate's own slab (no margin), inset by ``self_collision_inset`` from its edges,
+    PhysX rest offset ``self_collision_rest_offset``. Plates touch each other only through these thin
+    shapes (two layers rest ``2 x self_collision_rest_offset`` + a plate thickness apart); the margin-inflated
+    ``collision`` shapes keep meeting the robot and the table exactly as before and are filtered from every
+    other plate's colliders (shape-level FilteredPairsAPI in the asset). Articulation self-collision is on;
+    hinged and seamed neighbours are filtered pairs (PhysX does collide jointed links otherwise), so a hinge
+    folds freely through its neighbour -- the inset keeps plates that only share a corner apart at rest. Hinge limits are unchanged (+-180 deg). PhysX backend only."""
+
+    self_collision_adjacent: bool = False
+    """With ``self_collision``: hinged (and seamed) plates collide too, through their self colliders -- every plate
+    pair; ``self_collision_inset`` is then the half-width of the collider-free band along each crease."""
+    self_collision_hinge_buffer: float = 0.0
+    """[m] With ``self_collision``: each self collider is pulled back this much further from its hinge and seam
+    lines only, so every crease has a collider-free band of 2 x (``self_collision_inset`` + this) and a fold can
+    turn (back bends included) before the neighbouring plates meet."""
+    self_collision_hinge_buffer_slabs: float = 0.0
+    """Added to ``self_collision_hinge_buffer``: this many of the geometry's own slab thicknesses. A crease band of
+    g = 2 x (inset + buffer) lets a top-face hinge bend back to 2 atan(g / 2t) below 90 deg and, once g >= 2t, to
+    180 - atan(2t / g): 1.0 (g ~ 2t) reaches ~135 deg on every slab."""
+    self_collision_rest_offset: float = 0.001
+    hinge_backward_limit_deg: float | None = None
+    """[deg] Every hinge's lower limit: no hinge bends back past -this (None: the design's own range). Hinged plates
+    never collide (PhysX does not collide a link with its parent), so this is what stops a strip swinging back
+    through its neighbour."""
+    filter_hinged: bool = True
+    """With contact radius 0 (plates collide with each other): switch contact off between plates joined by a hinge
+    or seam. False: hinged plates collide too (``hinge_collider_gap`` then decides how far a hinge can turn)."""
+    hinge_collider_gap: float = 0.0
+    """[m] Without ``self_collision``: no collider within this distance of a plate's hinge and seam lines (the
+    plate's collider is inset there), so hinged plates can turn past each other near the crease."""
+    """[m] PhysX rest offset of the ``self_collision`` shapes: two stacked layers rest 2 x this + the plate
+    thickness apart (VBD's cloth-cloth contact: 2 x ``self_contact_radius`` = 4 mm)."""
+
+    self_collision_inset: float = 0.002
+    """[m] How far each ``self_collision`` shape is pulled in from its plate's edges, so plates that share
+    only a corner (cross4, corners8) are not in contact at rest. Must exceed ``self_collision_rest_offset``."""
+
     def check(self) -> None:
+        if self.self_collision and self.self_collision_inset <= self.self_collision_rest_offset:
+            raise ValueError("self_collision_inset must exceed self_collision_rest_offset (corner neighbours touch at rest)")
         if self.density <= 0.0:
             raise ValueError(f"density must be positive, got {self.density}")
         if self.joint_damping < 0.0:
@@ -212,7 +257,7 @@ class RigidClothCfg:
             raise ValueError(f"joint_armature must be >= 0, got {self.joint_armature}")
         if self.joint_stiffness < 0.0:
             raise ValueError(f"joint_stiffness must be >= 0, got {self.joint_stiffness}")
-        for name in ("joint_yield_deg", "slat_friction", "fingertip_slat_friction", "contact_margin"):
+        for name in ("joint_yield_deg", "slat_friction", "fingertip_slat_friction", "contact_radius"):
             if getattr(self, name) < 0.0:
                 raise ValueError(f"rigid_cloth.{name} must be >= 0, got {getattr(self, name)}")
 
@@ -244,6 +289,79 @@ class GoalTaskCfg:
 
     sector_margin_deg: float = MISSING
     """Left free at each end of the sector."""
+
+    placement: str = "live"
+    """``live``: the goal rides on the part the fold leaves in place, every step (with ``on_table``: its planar
+    pose only). ``random`` (goal_random, ``mdp/goal_random.py``): every geometry gets fixed configurations at
+    startup -- a start pose, a material and, for a move, an offset -- each a complete problem: fold the flat sheet
+    in place, or move the folded sheet by the offset. Each episode runs one, picked by Success Guided Sampling
+    (``mdp/goal_curriculum.py``). Needs ``on_table`` and ``fold_pool.spawn_on_table``."""
+    fold_c_edges: list = [0.008, 0.014, 0.024, 0.04]
+    """[m] goal_random fold buckets: bending-length bins (log-uniform inside a bin)."""
+    fold_w_edges: list = [0.06, 0.17, 0.5]
+    """[kg/m^2] goal_random fold buckets: areal-density bins (uniform inside; mass scale = w / rigid_cloth.density)."""
+    fold_tau_edges: list = [0.1, 0.25, 0.6]
+    """[s] goal_random fold buckets: bending-time bins (log-uniform inside)."""
+    fold_yaw_edges_deg: list = [-180.0, -135.0, -90.0, -45.0, 0.0, 45.0, 90.0, 135.0, 180.0]
+    """[deg] goal_random fold buckets: start-heading bins (uniform inside). Buckets are the Cartesian product of the
+    four; the move case is one more bucket (any material that holds the fold, any heading, any offset)."""
+    random_max_dist: float = 0.15
+    """[m] A move configuration's offset distance is uniform in [0, this], any direction; its turn uniform in
+    -180..180 deg (about the in-place part's centroid)."""
+    sgs_history: int = 100
+    """Success Guided Sampling (arXiv 2610.12465): a configuration's success estimate is the mean of its last
+    this-many outcomes: the most recent ones across all envs of all GPUs (pooled every 16 steps)."""
+    sgs_target: float = 0.5
+    """SGS: the success rate sampling favours (the Beta kernel's mode)."""
+    sgs_kappa: float = 1.0
+    """SGS: the kernel's sharpness."""
+    sgs_eps: float = 1.0e-4
+    """SGS: floor that keeps every configuration's probability nonzero."""
+    sgs_temperature: float = 2.0
+    """SGS: softmax temperature over the log weights."""
+    hold_limit_table: str | None = None
+    """goal_random: a CSV (design, length, width, slab, c_max) of MEASURED fold-hold limits per geometry
+    (tests/fold_hold_check.py, experiments/nov28_fold_hold/build_hold_table.py), relative to the repo root. Set: it
+    replaces the analytic limit and bars / clips the FOLD buckets as well as the moves (a fold that springs open on
+    release is not a reachable goal). Every env's geometry must be in it."""
+    design_buckets: list | None = None
+    """goal_random: the designs a bucket chooses from at every reset, each emulated on the env's own pool shape by
+    locking the hinges not on the design's crease lines (``fold_pool.emulate_design``'s mechanism, per env per
+    episode): e.g. [box2-top-both, strips4-top-both, strips8-top-both] on ``shapes: [strips8-top-both]``, or
+    [box2-top-both, own] on the 2flaps_any shapes (``own``: the shape itself, nothing locked). Every shape must hold
+    every named design's creases. None: the env's design, fixed (no design dim)."""
+    start_xy_bins: int = 1
+    """goal_random: the fold start centre's position as a bucket dimension, this many bins per table axis (3: a 3 x 3
+    grid) over the sheet's own feasible placement range at its heading (near / mid / far thirds); 1: uniform."""
+    move_xy_buckets: bool = False
+    """With ``start_xy_bins`` > 1: the move buckets get the start-position bins too (as many move as fold buckets)."""
+    sgs_group_by_geometry: bool = True
+    """SGS success estimates per geometry bin (each env draws from its own bin's buckets); False: ONE set of buckets
+    shared by every geometry (the estimates average over sheets; each fills ~G x faster)."""
+    geometry_width_bins: int = 3
+    """goal_random: the SGS geometry bins are design x length x WIDTH x slab, 3 bins each (equal-width over the
+    configured ranges); 1: width not binned (design x length x slab, as before 2026-11-28)."""
+    move_yaw_buckets: bool = False
+    """goal_random: give the move buckets the fold buckets' start-heading bins too (material x heading), so there
+    are as many move as fold buckets and uniform sampling starts at 50/50 fold / move. Off: one move bucket per
+    material, its heading uniform over the full circle."""
+    random_move_only: bool = False
+    """goal_random, debugging: draw only move buckets (a sheet that cannot hold any move material folds)."""
+    random_fold_only: bool = False
+    """Evaluation: draw fold buckets only (flat start, fold in place); moves only where no fold holds."""
+    random_min_move: float = 0.012
+    """[m] A move configuration's goal is at least this far (farthest particle) from its folded start: never already
+    solved."""
+    random_hold_margin: float = 0.5
+    """A move configuration's material holds the fold shut under its own weight with this margin
+    (``goal_curriculum.fold_holds``); a stiffer draw is redrawn."""
+    random_start_deg: float = 179.9
+    """[deg] Fold angle of a folded start (just short of the joint limit)."""
+
+    on_table: bool = False
+    """Place the goal on the table: only the planar pose (x, y, yaw) of the part the fold leaves in place
+    carries it, at that part's height at the episode's start (flat on the table). False: its full 6-DoF
+    pose, so a sheet lifted off the table carries its goal with it -- a fold in the air scores."""
 
     def check(self, init_fold_prob: float) -> None:
         if self.mode not in ("off", "half_fold", "any_fold"):
@@ -280,7 +398,7 @@ class FoldPoolCfg:
     park_height: float = 2.0
     """Height of the parked shapes above the env origin [m]."""
 
-    size_range: list[float] = MISSING
+    length_range: list[float] = MISSING
     """Sheet side length [m], drawn ONCE PER ENV at startup and fixed for the whole run. Up to 20 cm:
     the arm cannot reach the far side of a 30 cm sheet.
 
@@ -289,9 +407,40 @@ class FoldPoolCfg:
     keypoints, footprint, ``object_scales`` -- follows each env's size."""
 
     thickness_range: list[float] = MISSING
-    """Plate (slab) thickness [m], drawn once per env like ``size_range``. NOT the thickness the
-    hand feels: that is slab + 2 x ``rigid_cloth.contact_margin`` (2 + 2 x 7 = 16 mm by default),
-    and the margin is already randomised PER EPISODE (``domain_randomization.cloth.contact_margin_offset``)."""
+    """Plate (slab) thickness [m], drawn once per env like ``length_range``. NOT the thickness the
+    hand feels: that is slab + 2 x ``rigid_cloth.contact_radius`` (2 + 2 x 7 = 16 mm by default),
+    and the margin is already randomised PER EPISODE (``domain_randomization.cloth.contact_radius_offset``)."""
+
+    width_range: list[float] | None = None
+    """Sheet width [m] along y (the hinge lines), drawn independently of ``length_range`` (the length along x,
+    the fold direction): rectangular sheets. ``None``: square (width = size)."""
+
+    fit_on_table: bool = False
+    """Place every start so the sheet lies wholly on the table and within reach, from ITS geometry and yaw: the
+    rotated rectangle's half-extents set where its centre may go (``termination.table_half_extents`` less
+    ``fit_margin``; its far edge, away from ``reach_shift``, at most ``reach_far`` past the table centre). The
+    centre is drawn uniformly in that region (with no reset position noise: the given centre, moved in); a yaw at
+    which the sheet cannot fit is redrawn (up to 16 times, then the nearest multiple of 90 deg). Replaces the
+    ``reach_shift`` growth offset."""
+
+    spawn_on_table: bool = False
+    """Spawn each sheet just above ITS OWN table top (top + half its slab + ``spawn_clearance``) instead of at the
+    one fixed spawn height (~15 cm above the nominal table). The drop from there lands at ~1.7 m/s, about a
+    centimetre per physics step -- more than a 1-5 mm slab, so stacked plates (a folded start, a strip design's
+    free outer strip) tunnel through each other on impact."""
+    spawn_clearance: float = 0.0005
+    """[m] Gap under the sheet's bottom face at spawn (``spawn_on_table``)."""
+    fit_margin: float = 0.01
+    """[m] Gap kept between the sheet and the table edge (``fit_on_table``)."""
+
+    reach_far: float = 0.18
+    """[m] How far past the table centre, away from the robot, the arm reaches (``fit_on_table``)."""
+
+    num_geometries: int = 0
+    """> 0: draw this many sheet geometries once -- each a design (the pool's shapes in turn), a length, a
+    width and a slab thickness, continuous -- and give every env one of them (round-robin over a seeded
+    shuffle). Exactly this many plate assets are built. 0: every env draws its own size, quantised
+    (``physx_chain.size_quantum``)."""
 
     size_seed: int = MISSING
     """Seed for the per-env size / thickness draws, so a run's sizes are reproducible."""
@@ -302,6 +451,11 @@ class FoldPoolCfg:
     (at any yaw) stays where a ``cloth.size`` sheet's would be: the arm reaches only ~18 cm past the
     table centre on the far side. ``[0, 0]`` disables the shift."""
 
+    emulate_design: str | None = None
+    """With ``shapes: [strips8-top-both]`` only: make every sheet behave as this design (``box2-top-both``,
+    ``strips4-top-both``): the strips8 hinges the design does not have are locked by joint limits [0, 0], the others
+    get the design's own bending stiffness / damping (crease factor x design correction). One articulation for every
+    design: the step towards drawing the design per episode."""
     one_shape_per_env: bool = MISSING
     """Each env carries ONE pool shape, fixed for the run, instead of all of them.
 
@@ -362,15 +516,17 @@ class FoldPoolCfg:
                 )
             if any(w < 0.0 for w in self.weights) or sum(self.weights) <= 0.0:
                 raise ValueError("fold_pool.weights must be non-negative with a positive sum")
-        for name in ("size_range", "thickness_range"):
+        for name in ("length_range", "thickness_range"):
             lo, hi = (float(v) for v in getattr(self, name))
             if not 0.0 < lo <= hi:
                 raise ValueError(f"fold_pool.{name} must be 0 < lo <= hi, got {[lo, hi]}")
         # Two square sheets whose centres are further apart than the diagonal never overlap, at any yaw.
-        if self.park_spacing <= math.sqrt(2.0) * float(self.size_range[1]):
+        w_max = float(self.length_range[1]) if self.width_range is None else float(self.width_range[1])
+        diag = math.hypot(float(self.length_range[1]), w_max)  # the largest sheet's diagonal
+        if self.park_spacing <= diag:
             raise ValueError(
                 f"park_spacing {self.park_spacing} m would let parked sheets of up to "
-                f"{self.size_range[1]} m overlap"
+                f"{self.length_range[1]} x {w_max} m (diagonal {diag:.3f} m) overlap"
             )
         self.goal_task.check(self.init_fold_prob)
 

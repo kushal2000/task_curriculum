@@ -701,6 +701,24 @@ class A2CBase(BaseAlgorithm):
     def train_central_value(self):
         return self.central_value_net.train_net()
 
+    def _epoch_saves_all_state(self, epoch_num) -> bool:
+        """Rank 0, before the multi-GPU gather: does any save of this epoch use the gathered state? The same
+        conditions as the saves in train() (save_freq / every-200 last, best reward, periodic, max epochs / frames)."""
+        if self.save_freq > 0:
+            k = epoch_num // self.save_freq
+            if (int(math.sqrt(k)) ** 2 == k and epoch_num % self.save_freq == 0) or epoch_num % 200 == 0:
+                return True
+        if self.game_rewards.current_size > 0:
+            mean0 = self.game_rewards.get_mean()[0]
+            if (mean0 > self.last_mean_rewards and epoch_num >= self.save_best_after
+                    and time.time() - getattr(self, "_last_best_save_time", 0.0) >= getattr(self, "best_save_min_interval_s", 0.0) - 5.0):
+                return True
+        if getattr(self, "periodic_save_every", 0) > 0 and epoch_num % self.periodic_save_every == 0:
+            return True
+        if (epoch_num >= self.max_epochs and self.max_epochs != -1) or (self.frame >= self.max_frames and self.max_frames != -1):
+            return True
+        return False
+
     def _periodic_save(self, epoch_num, all_state_dict):
         name = self.config['name']
         if self.periodic_save_every > 0 and epoch_num % self.periodic_save_every == 0:
@@ -1612,6 +1630,7 @@ class ContinuousA2CBase(A2CBase):
                 return (ret_val, self.vec_env)
             step_time, play_time, update_time, sum_time, a_losses, c_losses, b_losses, entropies, kls, last_lr, lr_mul, extra_infos = ret_val
             total_time += sum_time
+            _t_outer0 = time.time()
             frame = self.frame // self.num_agents
 
             # cleaning memory to optimize space
@@ -1640,11 +1659,19 @@ class ContinuousA2CBase(A2CBase):
                     self.writer.add_scalar('losses/aug_loss', np.mean(aug_losses), frame)
 
                 if self.multi_gpu:
-                    # gather state from all gpus
-                    state = self.get_full_state_weights()
-                    state_list = [None] * self.world_size
-                    dist.gather_object(state, state_list)
-                    all_state_dict = {i: state_list[i] for i in range(self.world_size)}
+                    # Gather every GPU's full state ONLY on epochs that save it (2026-11-29: gathering ~420 MB of
+                    # pickled state each epoch cost ~5 s of a ~11.6 s epoch). Rank 0 decides; the flag is broadcast.
+                    need = torch.tensor(float(self._epoch_saves_all_state(epoch_num)), device=self.device)
+                    dist.broadcast(need, 0)
+                    _t_g0 = time.time()
+                    if bool(need.item()):
+                        state = self.get_full_state_weights()
+                        state_list = [None] * self.world_size
+                        dist.gather_object(state, state_list)
+                        all_state_dict = {i: state_list[i] for i in range(self.world_size)}
+                    else:
+                        all_state_dict = None
+                    _t_gather = time.time() - _t_g0
                 else:
                     all_state_dict = None
 
@@ -1740,9 +1767,16 @@ class ContinuousA2CBase(A2CBase):
                 update_time = 0
             else:
                 if self.multi_gpu:
-                    state = self.get_full_state_weights()
-                    dist.gather_object(state)
+                    need = torch.zeros((), device=self.device)
+                    dist.broadcast(need, 0)                      # rank 0: does this epoch save the full state?
+                    if bool(need.item()):
+                        state = self.get_full_state_weights()
+                        dist.gather_object(state)
 
+            if self.global_rank == 0 and os.environ.get("RL_OUTER_TIMING", "1") == "1":
+                _tg = locals().get("_t_gather", float("nan"))
+                print(f"[outer_timing] epoch {epoch_num}: outside train_epoch {time.time() - _t_outer0:.2f} s "
+                      f"(gather {_tg:.2f} s, saved-state epoch {locals().get('all_state_dict') is not None})", flush=True)
             if self.multi_gpu:
                 should_exit_t = torch.tensor(should_exit, device=self.device).float()
                 dist.broadcast(should_exit_t, 0)

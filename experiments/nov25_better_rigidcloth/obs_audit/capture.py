@@ -24,7 +24,7 @@ PROTOCOL = "isaacsimenvs/tasks/cloth/config/eval/vbd.yaml"
 PLATE_OVR = [
     "env.cloth.keypoint_tolerance=0.015", "env.cloth.nan_policy=reset", "env.termination.success_steps=10",
     "env.fold_pool.shapes=[box2-mid]", "env.fold_pool.one_shape_per_env=false", "env.fold_pool.init_fold_prob=0.0",
-    "env.fold_pool.goal_task.mode=half_fold", "env.fold_pool.size_range=[0.10,0.10]", "env.robot_self_collision=false",
+    "env.fold_pool.goal_task.mode=half_fold", "env.fold_pool.length_range=[0.10,0.10]", "env.robot_self_collision=false",
 ]
 
 

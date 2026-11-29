@@ -1,0 +1,10 @@
+# Measured targets for a kitchen (terry) towel, for isaacsimenvs/scripts/cloth_sysid. Each target: the value,
+# its unit, the test that measures it and how it was obtained. Literature / typical values until measured on
+# the lab's own towel (phone video + ruler); replace and record the source when measured.
+fabric: kitchen towel (cotton terry)
+areal_density_kg_m2: {value: [0.3, 0.5], source: "typical kitchen / terry towels 300-500 g/m^2"}
+targets:
+  cantilever:
+    bending_length_cm: {value: [2.5, 4.0], source: "Peirce cantilever (ASTM D1388), typical terry towel; to measure"}
+  flap:
+    fall_s: {value: [0.3, 0.4], source: "estimate: a released 5 cm flap of towel (80 -> 10 deg); default target, not measured"}

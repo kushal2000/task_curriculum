@@ -147,7 +147,7 @@ rigid:
     joint_yield_deg: 0.0                 # hinge plasticity; 0 = elastic
     slat_friction: 0.3535533905932738             # sqrt(0.25 x 0.5): the VBD cloth against the table
     fingertip_slat_friction: 0.6123724356957945   # sqrt(0.25 x 1.5): the VBD cloth against a fingertip
-    contact_margin: 0.007                # 16 mm cloth / 2 - 2 mm plate / 2: a fingertip meets the plate where it meets the cloth
+    contact_radius: 0.007                # 16 mm cloth / 2 - 2 mm plate / 2: a fingertip meets the plate where it meets the cloth
 
   # --- how the contacts are expressed in PhysX
   physx_chain:
@@ -173,7 +173,7 @@ rigid:
     weights: null                        # null: uniform
     one_shape_per_env: false
     fold_lift_from_ply_gap: true
-    size_range: [0.10, 0.20]             # per env, once
+    length_range: [0.10, 0.20]             # per env, once
     thickness_range: [0.002, 0.002]      # plate slab, per env, once
     size_seed: 0
     reach_shift: [0.0, 1.0]
@@ -187,15 +187,15 @@ rigid:
       sector_centre_deg: 180.0
       sector_margin_deg: 0.0
 
-  # The contact shell: +-3 mm per episode around rigid_cloth.contact_margin.
+  # The contact shell: +-3 mm per episode around rigid_cloth.contact_radius.
   domain_randomization:
     cloth:
-      contact_margin_offset: [-0.003, 0.003]
+      contact_radius_offset: [-0.003, 0.003]
 
 
 vbd:
   assets:
-    table_urdf: assets/urdf/table_narrow.urdf
+    table_urdf: assets/urdf/table_fold_pool.urdf   # the same table as the rigid training (0.6 x 0.4 m)
   use_gravcomp: true
 
   # --- the sheet's material, contact and coupling (SIM1 Table 2 unless the field says otherwise)

@@ -91,7 +91,8 @@ class ClothBackend:
         """Rotation matrices -> the goal quaternion the policy observes (see ``mdp/fold.py``)."""
         raise NotImplementedError
 
-    def write_sheet(self, env_ids: torch.Tensor, pose_w: torch.Tensor) -> None:
+    def write_sheet(self, env_ids: torch.Tensor, pose_w: torch.Tensor, table_top_w: torch.Tensor | None = None,
+                    yaw: torch.Tensor | None = None) -> None:
         """Lay the sheet flat, at rest, at ``pose_w`` (n, 7, world, wxyz): at its xy (plus the
         backend's own offset), the spawn height, and the heading :func:`reset_yaw` decodes."""
         raise NotImplementedError

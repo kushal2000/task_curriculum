@@ -29,6 +29,7 @@ def point_cloud_setup(obs_pc, dr_pc) -> PointCloudSetup:
         fk_points=int(obs_pc.fk_points), chunk=int(obs_pc.chunk), cameras=str(obs_pc.cameras),
         manipuland_only=bool(obs_pc.manipuland_only), n_cloth_cand=int(obs_pc.n_cloth_cand),
         use_warp=bool(obs_pc.use_warp), n_ref=int(obs_pc.n_ref), use_labels=bool(obs_pc.labels),
+        visibility=bool(getattr(obs_pc, "visibility", True)),
         # the camera errors
         cam_pos_noise=tuple(dr_pc.cam_pos_noise), calib_xyz=tuple(dr_pc.calib_xyz),
         calib_rot_deg=float(dr_pc.calib_rot_deg), depth_noise_std_range=tuple(dr_pc.depth_noise_std_range),
@@ -96,17 +97,20 @@ class PointCloudObservation:
         return int(self.cloud.point_dim)
 
     def observe(self, state, view, episode_length_buf: torch.Tensor, start: torch.Tensor, proprio_lag: torch.Tensor,
-                env_origins: torch.Tensor, goal_sheet=None) -> tuple[torch.Tensor, torch.Tensor]:
+                env_origins: torch.Tensor, goal_sheet=None, start_ids: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """``(points (N, M, point_dim), mask (N, M))``. ``start``: the envs on their episode's first step
         (their camera errors are drawn now); ``proprio_lag`` the proprioception's lag (fk points);
         ``goal_sheet``: ``FoldGeometry.goal_sheet`` (``goal`` goal_fixed / goal_any)."""
-        self.cloud.reset(start.nonzero(as_tuple=True)[0])
+        # ``start_ids``: the envs ``start`` marks, already known on the host (the envs reset since the last
+        # observation, ascending) -- no device -> host read of ``start``. None: read them from ``start``.
+        ids = start.nonzero(as_tuple=True)[0] if start_ids is None else start_ids
+        self.cloud.reset(ids)
         origins = env_origins.unsqueeze(1)
         parts = view.points_w - origins
         body = torch.cat((state.body_pos_w - origins, state.body_quat_w), dim=-1)
         old = self.body_delay.push_and_read(body, start, proprio_lag)
         goal_now = goal_rest = None
-        if self.setup.goal_mode in ("goal_fixed", "goal_any"):
+        if self.setup.goal_mode in ("goal_fixed", "goal_any", "goal_live"):
             goal_now, goal_rest = goal_sheet(view.points_w)
             goal_now = goal_now - origins
         return self.cloud.observe(

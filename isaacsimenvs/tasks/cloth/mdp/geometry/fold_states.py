@@ -206,8 +206,11 @@ def state_grid(shape: fs.FoldShape, state_angles, resolution: int) -> np.ndarray
     return out
 
 
-def enumerate_tasks(shape: fs.FoldShape) -> ShapeTasks:
-    if shape.hinge != "mid":
+def enumerate_tasks(shape: fs.FoldShape, allow_surface: bool = False) -> ShapeTasks:
+    """``allow_surface``: also surface (top-face) hinges -- sound for the single fold from flat (``half_fold``
+    goal tasks, kinematics exact at the nominal thickness); multi-fold states stack plies at several heights,
+    which the layer bookkeeping does not model, so ``any_fold`` keeps mid-plane hinges."""
+    if shape.hinge != "mid" and not allow_surface:
         raise ValueError(f"{shape.name}: one-fold tasks need mid-plane hinges")
     names = [h.child for h in shape.hinges]
     cand = {tuple(sorted(names.index(c) for c in st)) for stages in shape.folds.values() for st in stages}

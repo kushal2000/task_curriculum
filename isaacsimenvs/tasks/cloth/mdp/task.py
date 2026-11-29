@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import torch
 
+from ..compiled import compiled, constant
 from . import surface_layered, surface_match
 from .fold import FoldGeometry
 from .geometry import quat
@@ -64,6 +65,8 @@ __all__ = ["HELD_FOLD_STEPS", "REWARD_SANITY_LIMIT", "ClothTask", "apply_local_o
 #: Any |reward| above this is a diverging env, not a task outcome: the most the task can pay in one
 #: step is ``reach_goal_bonus`` (1000) plus shaping of order 100.
 REWARD_SANITY_LIMIT = 1.0e4
+#: Logged metrics and guard reports refresh every this many steps (a host read stalls the GPU stream).
+METRIC_EVERY = 16
 
 #: Steps the fold criterion must hold to count as a held fold. Independent of
 #: ``termination.success_steps``, which a finetune recipe may set to 1 so the bonus pays on first entry.
@@ -89,6 +92,172 @@ def ratchet_unset(best: torch.Tensor, current: torch.Tensor) -> torch.Tensor:
     return torch.where(best < 0.0, current, best)
 
 
+# ---------------------------------------------------------------------- pure per-step math (compiled.py)
+# The ClothTask methods below hand these their state and assign what they return; the eager and the
+# compiled path share these definitions.
+
+
+@compiled("task.hand_goal_metrics")
+def _hand_goal_metrics(body_state_w, fingertip_ids, fingertip_offset, object_pos_w, object_quat_w, goal_pos_w, goal_quat,
+                       keypoint_offsets, origins, closest_kp, closest_ft):
+    """``(fingertip distances, keypoint max distance, their ratchets)`` of ``_update_hand_and_goal_metrics``."""
+    fingertips = body_state_w[:, fingertip_ids, :]
+    pos = fingertips[:, :, 0:3]
+    if fingertip_offset is not None:
+        pos = apply_local_offset(pos, fingertips[:, :, 3:7], fingertip_offset, (pos.shape[0], pos.shape[1]))
+    sheet_pos = object_pos_w - origins
+    goal_pos = goal_pos_w - origins
+    curr_ft = torch.norm(pos - origins.unsqueeze(1) - sheet_pos.unsqueeze(1), dim=-1)
+    sheet_kp = keypoints_world(sheet_pos, object_quat_w, keypoint_offsets)
+    goal_kp = keypoints_world(goal_pos, goal_quat, keypoint_offsets)
+    kp_max = torch.norm(sheet_kp - goal_kp, dim=-1).max(dim=-1).values
+    return curr_ft, kp_max, ratchet_unset(closest_kp, kp_max), ratchet_unset(closest_ft, curr_ft)
+
+
+@compiled("task.drift")
+def _drift_step(points_w, stationary_idx, anchored, episode_length_buf, settle_steps: int, anchor_xy, prev_xy,
+                drift_max, yaw_max):
+    """``(anchor_xy, anchored, slide_step, drift, drift_max, yaw, yaw_max, prev_xy)`` of ``_update_drift``."""
+    stationary_xy = points_w[:, stationary_idx, :2]
+    latch = ~anchored & (episode_length_buf >= settle_steps)
+    anchor_xy = torch.where(latch.view(-1, 1, 1), stationary_xy, anchor_xy)
+    prev_xy = torch.where(latch.view(-1, 1, 1), stationary_xy, prev_xy)
+    anchored = anchored | latch
+    on = anchored.float()
+    travel = (stationary_xy - prev_xy).norm(dim=-1).mean(dim=-1) * on
+    drift = (stationary_xy - anchor_xy).norm(dim=-1).mean(dim=-1) * on
+    # In-plane rotation: the angle that best maps the centred anchor onto the centred points.
+    anchor_c = anchor_xy - anchor_xy.mean(dim=1, keepdim=True)
+    now_c = stationary_xy - stationary_xy.mean(dim=1, keepdim=True)
+    cross = (anchor_c[..., 0] * now_c[..., 1] - anchor_c[..., 1] * now_c[..., 0]).sum(dim=-1)
+    dot = (anchor_c * now_c).sum(dim=(-1, -2))
+    yaw = torch.atan2(cross, dot).abs() * on
+    # A diverged sheet (reset this step anyway) neither pays nor poisons the maximum.
+    slide = torch.nan_to_num(travel, nan=0.0, posinf=0.0, neginf=0.0)
+    drift = torch.nan_to_num(drift, nan=0.0, posinf=0.0, neginf=0.0)
+    yaw = torch.nan_to_num(yaw, nan=0.0, posinf=0.0, neginf=0.0)
+    return (anchor_xy, anchored, slide, drift, torch.maximum(drift_max, drift), yaw, torch.maximum(yaw_max, yaw),
+            stationary_xy.clone())
+
+
+@compiled("task.ordered_dist")
+def goal_symmetry_variants(goal_now: torch.Tensor) -> torch.Tensor:
+    """``(N, 4, P, 3)``: the four placements of the folded goal stack that fill the same 3D space -- the designated one
+    (the goal grid) and the stack turned 180 deg about each of its three axes through its centre: the crease-parallel
+    axis (the fold made the other way: layers swap, crease to the opposite edge), the vertical (same layers, crease to
+    the opposite edge: a move whose turn is off by 180 deg) and the in-plane axis across the crease (layers swap,
+    crease on the same edge). A point-cloud policy cannot tell them apart; any of them is the goal.
+    ``goal_now`` ``(N, P, 3)`` is a row-major ``res x res`` grid, rows along the fold axis."""
+    n, p, _ = goal_now.shape
+    res = int(round(p ** 0.5))
+    g = goal_now.view(n, res, res, 3)
+    up = torch.tensor([0.0, 0.0, 1.0], device=goal_now.device, dtype=goal_now.dtype).expand(n, 3)
+    y = (g[:, :, -1] - g[:, :, 0]).sum(dim=1)                                  # along the crease (grid columns j)
+    y = y - (y * up).sum(-1, keepdim=True) * up
+    y = y / y.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+    x = torch.cross(y, up, dim=-1)
+    axes = torch.stack((x, y, up), dim=1)                                      # (N, 3, 3) rows: x, y, z
+    loc = torch.einsum("nij,npj->npi", axes, goal_now)                         # goal in (x, y, z) of the stack
+    centre_loc = 0.5 * (loc.amax(dim=1) + loc.amin(dim=1))                     # the stack's bounding-box centre
+    centre = torch.einsum("nji,nj->ni", axes, centre_loc)
+    rel = goal_now - centre.unsqueeze(1)
+    c = centre.unsqueeze(1)
+
+    def half_turn(axis):                                                       # 180 deg about axis: 2 a a^T - I
+        a = axis.unsqueeze(1)
+        return c + 2.0 * (rel * a).sum(-1, keepdim=True) * a - rel
+    return torch.stack((goal_now, half_turn(y), half_turn(up), half_turn(x)), dim=1)
+
+
+def _ordered_dist(points_w, goal_now, hausdorff: bool, symmetric: bool = False):
+    """The ordered (particle i vs goal point i) or the symmetric Hausdorff distance to the goal, inf if non-finite."""
+    if hausdorff:  # every sheet point near some goal point AND every goal point near some sheet point
+        # Exact differences, not torch.cdist: cdist's default (|x|^2 + |y|^2 - 2 x.y, fp32) loses the distance at
+        # world coordinates -- 1 mm error at 5 m from the origin, 3.5 cm at the 47 m of a 6144-env grid, against a
+        # 5 mm tolerance (measured 2026-11-27). Fused by the compile; (N, P, P, 3) eagerly.
+        d = (points_w.unsqueeze(2) - goal_now.unsqueeze(1)).norm(dim=-1)  # (N, P, P)
+        dist = torch.maximum(d.amin(dim=2).amax(dim=1), d.amin(dim=1).amax(dim=1))
+    elif symmetric:  # ordered against both folds (the designated one, the other way); the nearer one counts
+        v = goal_symmetry_variants(goal_now)
+        dist = (points_w.unsqueeze(1) - v).norm(dim=-1).amax(dim=2).amin(dim=1)
+    else:
+        dist = (points_w - goal_now).norm(dim=-1).amax(dim=1)
+    return torch.nan_to_num(dist, nan=float("inf"), posinf=float("inf"))
+
+
+@compiled("task.dones")
+def _dones_core(object_pos_w, origins, curr_ft, finger_deep, penetration_streak, penetration_steps: int, points_w,
+                table_half_extents, folded, fold_hold, success_steps: int, successes, nonfinite_envs,
+                episode_length_buf, max_episode_length: int):
+    """The dones' tensors (``compute_dones``); ``finger_deep`` / ``table_half_extents`` ``None``: that failure is off."""
+    fall = (object_pos_w[:, 2] - origins[:, 2]) < 0.1
+    hand_far = curr_ft.max(dim=-1).values > 1.5
+    finger_penetrated = None
+    if finger_deep is not None:
+        # A finger too deep for `finger_penetration_steps` consecutive steps (the streak restarts when out).
+        penetration_streak = torch.where(finger_deep, penetration_streak + 1, torch.zeros_like(penetration_streak))
+        finger_penetrated = penetration_streak >= penetration_steps
+    off_table = None
+    if table_half_extents is not None:
+        hx, hy = table_half_extents
+        rel = points_w[..., :2] - origins[:, None, :2]
+        off_table = ((rel[..., 0].abs() > hx) | (rel[..., 1].abs() > hy)).any(dim=-1)
+    fold_hold = torch.where(folded, fold_hold + 1, torch.zeros_like(fold_hold))
+    fold = fold_hold >= success_steps
+    fold_held = fold_hold >= HELD_FOLD_STEPS
+    for bad in (finger_penetrated, off_table):
+        if bad is not None:
+            fold = fold & ~bad
+            fold_held = fold_held & ~bad
+    truncated = episode_length_buf >= max_episode_length
+    failed = fall | hand_far | nonfinite_envs
+    if finger_penetrated is not None:
+        failed = failed | finger_penetrated
+    if off_table is not None:
+        failed = failed | off_table
+    return (fall, hand_far, penetration_streak, finger_penetrated, off_table, fold_hold, fold, fold_held,
+            successes + fold.long(), truncated, failed)
+
+
+@compiled("task.reward")
+def _reward_core(object_pos_w, origins, object_init_z, lifted, closest_ft, curr_ft, closest_kp, kp_max, joint_vel,
+                 arm_ids, hand_ids, fold_error, flat_fold_err: float, closest_fold_err, fold_bonus_mask, slide_step,
+                 guard_acc, c: tuple):
+    """``compute_reward`` + ``_guard_reward``'s tensors. ``c``: (lifting threshold, approach scale, arm and hand
+    penalty scales, keypoint scale, goal bonus, slide deadband x dt, slide step cap, slide scale)."""
+    lift_thr, approach_scale, arm_scale, hand_scale, kp_scale, bonus, deadband_dt, cap, slide_scale = c
+    sheet_z = (object_pos_w - origins)[:, 2]
+    lifted = (0.05 + sheet_z - object_init_z > lift_thr) | lifted
+    not_lifted = (~lifted).float()
+    approach = torch.clamp(closest_ft - curr_ft, 0.0, 10.0)
+    fingertip_approach = approach.sum(dim=-1) * not_lifted * approach_scale
+    closest_ft = torch.minimum(closest_ft, curr_ft)
+    closest_kp = torch.minimum(closest_kp, kp_max)
+    joint_speed = joint_vel.abs()
+    arm_penalty = -arm_scale * joint_speed[:, arm_ids].sum(dim=-1)
+    hand_penalty = -hand_scale * joint_speed[:, hand_ids].sum(dim=-1)
+    fold_error = torch.where(torch.isfinite(fold_error), fold_error, torch.full_like(fold_error, flat_fold_err))
+    closest_fold_err = ratchet_unset(closest_fold_err, fold_error)
+    fold_progress = torch.clamp(closest_fold_err - fold_error, 0.0, 100.0) * kp_scale
+    closest_fold_err = torch.minimum(closest_fold_err, fold_error)
+    fold_bonus = fold_bonus_mask.float() * bonus
+    slide = torch.clamp(slide_step - deadband_dt, 0.0, cap)
+    slide_penalty = -slide_scale * slide
+    reward = fingertip_approach + fold_progress + fold_bonus + arm_penalty + hand_penalty
+    if slide_scale != 0.0:
+        reward = reward + slide_penalty
+    # _guard_reward: zero a non-finite or implausibly large reward and flag the env.
+    nonfinite = ~torch.isfinite(reward)
+    reward = torch.nan_to_num(reward, nan=0.0, posinf=0.0, neginf=0.0)
+    insane = reward.abs() > REWARD_SANITY_LIMIT
+    worst_now = torch.where(insane, reward.abs(), torch.zeros_like(reward)).max()
+    reward = torch.where(insane, torch.zeros_like(reward), reward)
+    guard_acc = torch.stack((guard_acc[0] + nonfinite.sum(), guard_acc[1] + insane.sum(),
+                             torch.maximum(guard_acc[2], worst_now)))
+    terms = (fingertip_approach, fold_progress, fold_bonus, arm_penalty, hand_penalty, slide_penalty)
+    return reward, terms, nonfinite | insane, guard_acc, lifted, closest_ft, closest_kp, closest_fold_err, fold_error
+
+
 class ClothTask:
     def __init__(
         self, cfg, layout: SheetLayout, robot: RobotLayout, *, num_envs: int, device, env_origins, extras: dict,
@@ -110,6 +279,7 @@ class ClothTask:
         self.prev_episode_successes = torch.zeros(n, dtype=torch.long, device=dev)
         # The fold: steps the criterion has held, the bonus mask, best fold error (-1 = unset).
         self.fold_hold = torch.zeros(n, dtype=torch.long, device=dev)
+        self.penetration_streak = torch.zeros(n, dtype=torch.long, device=dev)
         self.fold_bonus_mask = torch.zeros(n, dtype=torch.bool, device=dev)
         self.closest_fold_err = torch.full((n,), -1.0, device=dev)
         # The hand and goal measurements, with their best-so-far values (-1 = unset).
@@ -146,6 +316,18 @@ class ClothTask:
         # this step's distances to it [m] -- after the best in-plane placement (the unlabelled one and,
         # with ``surface.layered``, the layered one), and as it is.
         self.surface = self.cfg.termination.success == "surface"
+        #: success: ordered -- particle i against live-goal point i, 3D max distance (``ordered_dist``).
+        # hausdorff: the same, but as point SETS -- symmetric Hausdorff distance between the sheet's particles and the
+        # goal's (which particle is which does not matter: a fold either way that lands the same shape succeeds).
+        # Both share ``ordered_dist``, ``ordered_tolerance``, the progress reward and the logs.
+        # ordered_sym: ordered (particle i vs goal point i), against the four placements of the folded stack that fill
+        # the same 3D space -- the designated one and it turned 180 deg about each of its three axes (goal_symmetry_
+        # variants) -- the nearest counting. A scrunched sheet cannot pass: every particle must be at its own point of
+        # one rigid copy of the goal.
+        self.ordered = self.cfg.termination.success in ("ordered", "hausdorff", "ordered_sym")
+        self.hausdorff = self.cfg.termination.success == "hausdorff"
+        self.ordered_sym = self.cfg.termination.success == "ordered_sym"
+        self.ordered_dist = torch.full((n,), float("inf"), device=dev)
         self.surface_layered = self.surface and bool(self.cfg.termination.surface.layered)
         n_particles = int(self.geometry.layout.resolution) ** 2
         self.frozen_goal_w = torch.zeros(n, n_particles, 3, device=dev)
@@ -216,9 +398,36 @@ class ClothTask:
         """``(N,)`` the surface criterion's tolerance [m]: ``surface.tolerance_frac`` x each sheet's side."""
         return float(self.cfg.termination.surface.tolerance_frac) * self.sheet_size()
 
+    def success_tolerance(self) -> float:
+        """[m] The success tolerance now: ``termination.ordered_tolerance``, or the curriculum's current one."""
+        tc = self.cfg.termination
+        if not bool(getattr(tc, "tolerance_curriculum", False)):
+            return float(tc.ordered_tolerance)
+        if not hasattr(self, "_tol_now"):
+            self._tol_now = max(float(tc.tolerance_start), float(tc.ordered_tolerance))
+        return self._tol_now
+
+    def _tolerance_curriculum_step(self) -> None:
+        """Every METRIC_EVERY steps (host reads allowed): tighten the tolerance once the window's success rate is met."""
+        tc = self.cfg.termination
+        if not bool(getattr(tc, "tolerance_curriculum", False)) or not hasattr(self, "_tol_counts"):
+            return
+        eps, hits = (float(x) for x in self._tol_counts.tolist())
+        if eps >= float(tc.tolerance_window):
+            rate = hits / eps
+            if rate >= float(tc.tolerance_target_success):
+                self._tol_now = max(float(tc.ordered_tolerance), self.success_tolerance() * float(tc.tolerance_step))
+                print(f"[cloth] success rate {rate:.2f} over {int(eps)} episodes: tolerance -> {1000 * self._tol_now:.1f} mm",
+                      flush=True)
+            self._tol_counts.zero_()
+        self.extras["success_tolerance"] = self.success_tolerance()
+        self.extras["success_tolerance_window_rate"] = hits / eps if eps > 0 else float("nan")
+
     def is_folded(self, view: FoldView) -> torch.Tensor:
         """The fold criterion (``termination.success``, module doc); the surface one reads the
         distances ``_update_surface`` measured this step."""
+        if self.ordered:
+            return self.ordered_dist < self.success_tolerance()
         if self.surface:
             folded = self.goal_is_frozen & (self.surface_dist < self.surface_tolerance())
             max_in_place, _ = self.gate()
@@ -303,6 +512,13 @@ class ClothTask:
         self.closest_fingertip_dist[env_ids] = -1.0
         self.lifted_object[env_ids] = False
         self.fold_hold[env_ids] = 0
+        self.penetration_streak[env_ids] = 0
+        if bool(getattr(self.cfg.termination, "tolerance_curriculum", False)):  # the finished episodes, sync-free
+            if not hasattr(self, "_tol_counts"):
+                self._tol_counts = torch.zeros(2, device=self.successes.device)
+            self._tol_counts[0] += env_ids.numel()
+            self._tol_counts[1] += (self.prev_episode_successes[env_ids] > 0).sum()  # reset moved them here
+        self.ordered_dist[env_ids] = float("inf")
         self.closest_fold_err[env_ids] = -1.0
         self.fold_bonus_mask[env_ids] = False
         self.drift_anchored[env_ids] = False
@@ -332,42 +548,22 @@ class ClothTask:
 
     def _update_hand_and_goal_metrics(self, state: SimState, view: FoldView) -> None:
         """Fingertip-to-sheet distances and the goal keypoint distance, with their best-so-far values."""
-        origins = self.env_origins
-        sheet_pos = view.object_pos_w - origins
-        sheet_rot = view.object_quat_w
-        goal_pos = self.goal_pos_w - origins
-        fingertip_pos = self.fingertip_pads_w(state) - origins.unsqueeze(1)
-        self.curr_fingertip_distances = torch.norm(fingertip_pos - sheet_pos.unsqueeze(1), dim=-1)
-
-        sheet_kp = keypoints_world(sheet_pos, sheet_rot, self.keypoint_offsets)
-        goal_kp = keypoints_world(goal_pos, self.goal_quat, self.keypoint_offsets)
-        self.keypoints_max_dist = torch.norm(sheet_kp - goal_kp, dim=-1).max(dim=-1).values
-        self.closest_keypoint_max_dist = ratchet_unset(self.closest_keypoint_max_dist, self.keypoints_max_dist)
-        self.closest_fingertip_dist = ratchet_unset(self.closest_fingertip_dist, self.curr_fingertip_distances)
+        offset = self.robot.spec.fingertip_offset if self.cfg.reward.fingertip_distance_from_pad else None
+        (self.curr_fingertip_distances, self.keypoints_max_dist, self.closest_keypoint_max_dist,
+         self.closest_fingertip_dist) = _hand_goal_metrics(
+            state.body_state_w, self.robot.fingertip_body_ids, None if offset is None else constant(offset),
+            view.object_pos_w, view.object_quat_w, self.goal_pos_w, self.goal_quat, self.keypoint_offsets,
+            self.env_origins, self.closest_keypoint_max_dist, self.closest_fingertip_dist,
+        )
 
     def _update_drift(self, view: FoldView, episode_length_buf: torch.Tensor) -> None:
         """Latch the anchor once landed; this step's travel, the drift, the yaw and their maxima (module doc)."""
-        stationary_xy = view.points_w[:, self.geometry.stationary_idx, :2]
-        latch = ~self.drift_anchored & (episode_length_buf >= int(self.cfg.termination.drift_settle_steps))
-        self.drift_anchor_xy = torch.where(latch.view(-1, 1, 1), stationary_xy, self.drift_anchor_xy)
-        self.drift_prev_xy = torch.where(latch.view(-1, 1, 1), stationary_xy, self.drift_prev_xy)
-        self.drift_anchored |= latch
-        anchored = self.drift_anchored.float()
-        travel = (stationary_xy - self.drift_prev_xy).norm(dim=-1).mean(dim=-1) * anchored
-        drift = (stationary_xy - self.drift_anchor_xy).norm(dim=-1).mean(dim=-1) * anchored
-        # In-plane rotation: the angle that best maps the centred anchor onto the centred points.
-        anchor_c = self.drift_anchor_xy - self.drift_anchor_xy.mean(dim=1, keepdim=True)
-        now_c = stationary_xy - stationary_xy.mean(dim=1, keepdim=True)
-        cross = (anchor_c[..., 0] * now_c[..., 1] - anchor_c[..., 1] * now_c[..., 0]).sum(dim=-1)
-        dot = (anchor_c * now_c).sum(dim=(-1, -2))
-        yaw = torch.atan2(cross, dot).abs() * anchored
-        # A diverged sheet (reset this step anyway) neither pays nor poisons the maximum.
-        self.slide_step = torch.nan_to_num(travel, nan=0.0, posinf=0.0, neginf=0.0)
-        self.drift = torch.nan_to_num(drift, nan=0.0, posinf=0.0, neginf=0.0)
-        self.drift_max = torch.maximum(self.drift_max, self.drift)
-        self.yaw = torch.nan_to_num(yaw, nan=0.0, posinf=0.0, neginf=0.0)
-        self.yaw_max = torch.maximum(self.yaw_max, self.yaw)
-        self.drift_prev_xy = stationary_xy.clone()
+        (self.drift_anchor_xy, anchored, self.slide_step, self.drift, self.drift_max, self.yaw, self.yaw_max,
+         self.drift_prev_xy) = _drift_step(
+            view.points_w, self.geometry.stationary_idx, self.drift_anchored, episode_length_buf,
+            int(self.cfg.termination.drift_settle_steps), self.drift_anchor_xy, self.drift_prev_xy, self.drift_max, self.yaw_max,
+        )
+        self.drift_anchored.copy_(anchored)  # in place, as before
 
     def goal_now_w(self, view: FoldView) -> torch.Tensor:
         """``(N, P, 3)`` world: the designated goal sheet carried on the stationary half's live pose
@@ -380,12 +576,36 @@ class ClothTask:
         the live one."""
         return torch.where(self.goal_is_frozen.view(-1, 1, 1), self.frozen_goal_w, self.goal_now_w(view))
 
+    def _analytic_goal_w(self, view: FoldView) -> torch.Tensor:
+        """``(N, P, 3)`` world: ``surface.goal: analytic`` -- the folded goal shape in its own frame (flat, bottom
+        ply at z = 0) on this episode's table top + half the cloth thickness, at the env origin, yaw 0."""
+        _goal_now, own = self.geometry.goal_sheet(view.points_w)
+        top = self.table_z + self.env_origins[:, 2] + float(self.cfg.reset.table_half_height)
+        base = torch.stack((self.env_origins[:, 0], self.env_origins[:, 1],
+                            top + 0.5 * float(self.cfg.cloth.thickness)), dim=-1)
+        own = own - own[..., 2:].amin(dim=1, keepdim=True) * torch.tensor([0.0, 0.0, 1.0], device=own.device)
+        return own + base.unsqueeze(1)
+
     def _update_surface(self, view: FoldView, episode_length_buf: torch.Tensor) -> None:
         """Freeze the goal sheet at ``surface.ref_step``; this step's aligned (and layered) and in-place
         distances."""
         surface_cfg = self.cfg.termination.surface
         freeze_now = ~self.goal_is_frozen & (episode_length_buf >= int(surface_cfg.ref_step))
-        self.frozen_goal_w = torch.where(freeze_now.view(-1, 1, 1), self.goal_now_w(view), self.frozen_goal_w)
+        if str(getattr(surface_cfg, "goal", "frozen")) == "analytic":
+            # Diagnostic: the old goal (the live goal copied at ref_step) kept alongside, scored the same way.
+            if not hasattr(self, "_live_frozen_goal_w"):
+                self._live_frozen_goal_w = torch.zeros_like(self.frozen_goal_w)
+            self._live_frozen_goal_w = torch.where(freeze_now.view(-1, 1, 1), self.goal_now_w(view), self._live_frozen_goal_w)
+            self.frozen_goal_w = self._analytic_goal_w(view)
+            if bool(freeze_now.any()) and not getattr(self, "_analytic_goal_logged", False):
+                # The landed sheet's lowest particles vs the analytic goal's bottom ply: the rest height check.
+                ids = freeze_now.nonzero().flatten()
+                gap = view.points_w[ids, :, 2].amin(dim=1) - self.frozen_goal_w[ids, :, 2].amin(dim=1)
+                print(f"[surface] analytic goal: landed sheet bottom - goal bottom ply at step {int(surface_cfg.ref_step)}: "
+                      f"median {1000 * float(gap.median()):+.1f} mm over {ids.numel()} envs", flush=True)
+                self._analytic_goal_logged = True
+        else:
+            self.frozen_goal_w = torch.where(freeze_now.view(-1, 1, 1), self.goal_now_w(view), self.frozen_goal_w)
         self.goal_is_frozen |= freeze_now
 
         resolution = int(self.geometry.layout.resolution)
@@ -403,6 +623,11 @@ class ClothTask:
                 sheet, self.frozen_goal_w, resolution, goal_top=goal_top, **match_args,
             )
             aligned = {"max": layered["aligned_max"], "yaw": layered["yaw"]}
+            if hasattr(self, "_live_frozen_goal_w"):
+                old = surface_layered.layered_aligned_distance(
+                    sheet, self._live_frozen_goal_w, resolution, goal_top=goal_top, **match_args,
+                )
+                self.layered_dist_frozen_goal = old["max"]
         else:
             aligned = surface_match.aligned_distance(sheet, self.frozen_goal_w, resolution, **match_args)
         in_place = surface_match.in_place_distance(sheet, self.frozen_goal_w, resolution, fine_side=int(surface_cfg.fine_side))
@@ -412,6 +637,8 @@ class ClothTask:
         self.aligned_dist = torch.where(no_distance, inf, aligned["max"])
         if self.surface_layered:
             self.layered_dist = torch.where(no_distance, inf, layered["max"])
+            if hasattr(self, "layered_dist_frozen_goal"):
+                self.layered_dist_frozen_goal = torch.where(no_distance, inf, self.layered_dist_frozen_goal)
         self.in_place_dist = torch.where(no_distance, inf, in_place)
         self.aligned_yaw = aligned["yaw"]
 
@@ -426,29 +653,28 @@ class ClothTask:
         self._update_drift(view, episode_length_buf)
         if self.surface:
             self._update_surface(view, episode_length_buf)
+        if self.ordered:
+            # Ordered 3D distance to the live goal: particle i against goal point i, the worst one.
+            self.ordered_dist = _ordered_dist(view.points_w, self.goal_now_w(view), self.hausdorff, self.ordered_sym)
 
-        sheet_z = view.object_pos_w[:, 2] - self.env_origins[:, 2]
-        fall = sheet_z < 0.1
-        hand_far = self.curr_fingertip_distances.max(dim=-1).values > 1.5
-
+        tc = self.cfg.termination
         folded = self.is_folded(view)
-        self.fold_hold = torch.where(folded, self.fold_hold + 1, torch.zeros_like(self.fold_hold))
-        fold = self.fold_hold >= int(self.cfg.termination.success_steps)
-        fold_held = self.fold_hold >= HELD_FOLD_STEPS
+        (fall, hand_far, streak, finger_penetrated, off_table, self.fold_hold, fold, fold_held, successes, truncated,
+         failed) = _dones_core(
+            view.object_pos_w, self.env_origins, self.curr_fingertip_distances, finger_penetrated, self.penetration_streak,
+            int(tc.finger_penetration_steps), view.points_w,
+            constant(tc.table_half_extents) if bool(tc.off_table) else None,
+            folded, self.fold_hold, int(self.cfg.termination.success_steps), self.successes, self.nonfinite_envs,
+            episode_length_buf, int(max_episode_length),
+        )
         if finger_penetrated is not None:
-            fold = fold & ~finger_penetrated
-            fold_held = fold_held & ~finger_penetrated
+            self.penetration_streak = streak
         self.fold_bonus_mask.copy_(fold)
-        self.successes += fold.long()
-
+        self.successes.copy_(successes)  # in place, as before
         # Consumed here: the reset restores a valid state.
         nonfinite = self.nonfinite_envs.clone()
         self.nonfinite_envs.zero_()
 
-        truncated = episode_length_buf >= max_episode_length
-        failed = fall | hand_far | nonfinite
-        if finger_penetrated is not None:
-            failed = failed | finger_penetrated
         self._advance_gate(failed | fold | truncated, fold)
         self.termination_reasons = {
             "fall": fall,
@@ -460,6 +686,8 @@ class ClothTask:
         }
         if finger_penetrated is not None:
             self.termination_reasons["finger_penetration"] = finger_penetrated
+        if off_table is not None:
+            self.termination_reasons["off_table"] = off_table
         if self.surface:
             # The old criterion, reported for comparison (not acted on).
             self.designated_folded = self.is_folded_designated(view)
@@ -474,41 +702,30 @@ class ClothTask:
 
         # The lift latch (Play's): set once the sheet's centre rises past `lifting_bonus_threshold`. It
         # gates the fingertip approach term and is observed by the critic (`lifted_object`).
-        sheet_z = (view.object_pos_w - self.env_origins)[:, 2]
-        lift = 0.05 + sheet_z - self.object_init_z
-        self.lifted_object = (lift > reward_cfg.lifting_bonus_threshold) | self.lifted_object
-        not_lifted = (~self.lifted_object).float()
-
-        approach = torch.clamp(self.closest_fingertip_dist - self.curr_fingertip_distances, 0.0, 10.0)
-        fingertip_approach = approach.sum(dim=-1) * not_lifted * reward_cfg.distance_delta_rew_scale
-        self.closest_fingertip_dist = torch.minimum(self.closest_fingertip_dist, self.curr_fingertip_distances)
-        self.closest_keypoint_max_dist = torch.minimum(self.closest_keypoint_max_dist, self.keypoints_max_dist)
-
-        joint_speed = state.joint_vel.abs()
-        arm_penalty = -reward_cfg.kuka_actions_penalty_scale * joint_speed[:, self.robot.arm_joint_ids].sum(dim=-1)
-        hand_penalty = -reward_cfg.hand_actions_penalty_scale * joint_speed[:, self.robot.hand_joint_ids].sum(dim=-1)
-
+        policy_dt = float(self.cfg.sim.dt) * int(self.cfg.decimation)
+        _, slide_scale = self.gate()
+        consts = (float(reward_cfg.lifting_bonus_threshold), float(reward_cfg.distance_delta_rew_scale),
+                  float(reward_cfg.kuka_actions_penalty_scale), float(reward_cfg.hand_actions_penalty_scale),
+                  float(reward_cfg.keypoint_rew_scale), float(reward_cfg.reach_goal_bonus),
+                  float(reward_cfg.slide_deadband) * policy_dt, float(reward_cfg.slide_step_cap), float(slide_scale))
+        if not hasattr(self, "_guard_acc"):
+            self._guard_acc = torch.zeros(3, device=self.device)  # nonfinite count, insane count, worst |r|
         # Fold progress, ratcheted on the best fold error this episode: regression is free, and
         # oscillating cannot farm it. A non-finite error (a diverged sheet, reset this step anyway)
         # counts as a flat sheet, so it can neither pay nor poison the ratchet.
-        fold_error = view.fold_error
-        fold_error = torch.where(torch.isfinite(fold_error), fold_error, torch.full_like(fold_error, self.flat_fold_err))
-        self.closest_fold_err = ratchet_unset(self.closest_fold_err, fold_error)
-        fold_progress = torch.clamp(self.closest_fold_err - fold_error, 0.0, 100.0) * float(reward_cfg.keypoint_rew_scale)
-        self.closest_fold_err = torch.minimum(self.closest_fold_err, fold_error)
-
-        fold_bonus = self.fold_bonus_mask.float() * float(reward_cfg.reach_goal_bonus)
-
-        policy_dt = float(self.cfg.sim.dt) * int(self.cfg.decimation)
-        # Capped per step: a sheet thrown off the table must not outweigh the task.
-        slide = torch.clamp(self.slide_step - float(reward_cfg.slide_deadband) * policy_dt, 0.0, float(reward_cfg.slide_step_cap))
-        _, slide_scale = self.gate()
-        slide_penalty = -slide_scale * slide
-
-        reward = fingertip_approach + fold_progress + fold_bonus + arm_penalty + hand_penalty
-        if slide_scale != 0.0:
-            reward = reward + slide_penalty
-        reward = self._guard_reward(reward)
+        # The progress term pays for each new best distance to the goal: with success ordered, the same ordered 3D
+        # distance to the live goal that success measures; else the designated fold error.
+        (reward, terms, flagged, guard_acc, self.lifted_object, self.closest_fingertip_dist, self.closest_keypoint_max_dist,
+         self.closest_fold_err, fold_error) = _reward_core(
+            view.object_pos_w, self.env_origins, self.object_init_z, self.lifted_object, self.closest_fingertip_dist,
+            self.curr_fingertip_distances, self.closest_keypoint_max_dist, self.keypoints_max_dist, state.joint_vel,
+            self.robot.arm_joint_ids, self.robot.hand_joint_ids, self.ordered_dist if self.ordered else view.fold_error,
+            float(self.flat_fold_err), self.closest_fold_err, self.fold_bonus_mask, self.slide_step, self._guard_acc, consts,
+        )
+        fingertip_approach, fold_progress, fold_bonus, arm_penalty, hand_penalty, slide_penalty = terms
+        self.nonfinite_envs |= flagged
+        self._guard_acc.copy_(guard_acc)
+        reward = self._guard_report(reward)
         self.reward_terms = {
             "fingertip_delta_rew": fingertip_approach,
             "keypoint_rew": fold_progress,
@@ -518,8 +735,16 @@ class ClothTask:
             "slide_penalty": slide_penalty,
             "total_reward": reward,
         }
+        # Logged metrics: host reads stall the GPU stream, so they are refreshed every METRIC_EVERY steps only.
+        self._metric_step = getattr(self, "_metric_step", -1) + 1
+        if self._metric_step % METRIC_EVERY:
+            return reward
+        self._tolerance_curriculum_step()
         self.extras["fold_err_mean"] = float(fold_error.mean())
         self.extras["fold_rate"] = float(self.fold_bonus_mask.float().mean())
+        if self.ordered:
+            self.extras["ordered_dist_mean"] = float(self.ordered_dist.mean())
+            self.extras["ordered_dist_min"] = float(self.ordered_dist.min())
         if self.surface:
             # Means over the envs whose goal is frozen (the others have no distance yet).
             frozen = self.goal_is_frozen
@@ -531,7 +756,7 @@ class ClothTask:
             self.extras["fold_designated_rate"] = float(self.designated_folded.float().mean())
         return reward
 
-    def _guard_reward(self, reward: torch.Tensor) -> torch.Tensor:
+    def _guard_report(self, reward: torch.Tensor) -> torch.Tensor:
         """Zero a non-finite or implausibly large reward and flag the env for reset.
 
         Finiteness alone is not enough: a diverging articulation drives the joint-speed penalties to
@@ -539,24 +764,19 @@ class ClothTask:
         the number would reach the advantage and the gradient, so it contributes nothing and the env
         resets through the normal path (the dones consume ``nonfinite_envs``).
         """
-        nonfinite = ~torch.isfinite(reward)
-        if bool(nonfinite.any()):
-            reward = torch.nan_to_num(reward, nan=0.0, posinf=0.0, neginf=0.0)
-            self.nonfinite_envs |= nonfinite
-            print(f"[cloth] non-finite REWARD in {int(nonfinite.sum())}/{self.num_envs} envs -- zeroed and flagged for reset", flush=True)
-        self.extras["nonfinite_reward"] = float(nonfinite.float().mean())
-
-        insane = reward.abs() > REWARD_SANITY_LIMIT
-        if bool(insane.any()):
-            worst = float(reward[insane].abs().max())
-            reward = torch.where(insane, torch.zeros_like(reward), reward)
-            self.nonfinite_envs |= insane
-            print(
-                f"[cloth] INSANE REWARD in {int(insane.sum())}/{self.num_envs} envs (worst |r|={worst:.3e}, "
-                f"limit {REWARD_SANITY_LIMIT:.0e}) -- zeroed and flagged for reset",
-                flush=True,
-            )
-        self.extras["insane_reward"] = float(insane.float().mean())
-        self.insane_count += int(insane.sum())
-        self.extras["insane_total"] = float(self.insane_count)
+        # Every step, with no GPU -> CPU sync: zeroed and flagged (in _reward_core). Counted and reported every
+        # METRIC_EVERY steps.
+        if getattr(self, "_metric_step", 0) % METRIC_EVERY == METRIC_EVERY - 1:
+            n_nf, n_in, worst = (float(x) for x in self._guard_acc.tolist())
+            self._guard_acc.zero_()
+            if n_nf:
+                print(f"[cloth] non-finite REWARD in {int(n_nf)} env-steps (last {METRIC_EVERY} steps) -- zeroed and "
+                      "flagged for reset", flush=True)
+            if n_in:
+                print(f"[cloth] INSANE REWARD in {int(n_in)} env-steps (last {METRIC_EVERY} steps, worst |r|={worst:.3e}, "
+                      f"limit {REWARD_SANITY_LIMIT:.0e}) -- zeroed and flagged for reset", flush=True)
+            self.insane_count += int(n_in)
+            self.extras["nonfinite_reward"] = n_nf / (self.num_envs * METRIC_EVERY)
+            self.extras["insane_reward"] = n_in / (self.num_envs * METRIC_EVERY)
+            self.extras["insane_total"] = float(self.insane_count)
         return reward

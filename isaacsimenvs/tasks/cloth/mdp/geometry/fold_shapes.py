@@ -142,7 +142,11 @@ class FoldShape:
     folds: Mapping[str, Fold] = field(default_factory=dict)
     size: float = 0.10
     thickness: float = 0.002
+    width: float | None = None
+    """A rectangular sheet: ``size`` long in x (the fold direction), ``width`` wide in y. ``None``: square."""
     hinge: str = "mid"
+    bidirectional: bool = False
+    """Surface hinges: also bend the other way (-pi..pi; default 0..pi). Mid-plane hinges always are."""
     #: Default pinch point for a viewer: (plate, sheet-frame xy).
     grasp: tuple[str, Point] | None = None
 
@@ -171,8 +175,9 @@ class FoldShape:
         if HALF_FOLD not in self.folds:
             raise ValueError(f"{self.name}: every pool shape must offer {HALF_FOLD!r}")
         total = sum(p.area for p in self.plates)
-        if abs(total - self.size**2) > 1e-9:
-            raise ValueError(f"{self.name}: plates cover {total:.6f} m^2, sheet is {self.size**2}")
+        sheet = self.size * (self.size if self.width is None else self.width)
+        if abs(total - sheet) > 1e-9:
+            raise ValueError(f"{self.name}: plates cover {total:.6f} m^2, sheet is {sheet}")
 
     # --- structure
 
@@ -225,7 +230,7 @@ class FoldShape:
         return a, np.array([n[1], -n[0], 0.0])
 
     def joint_range(self) -> tuple[float, float]:
-        return (-math.pi, math.pi) if self.hinge == "mid" else (0.0, math.pi)
+        return (-math.pi, math.pi) if self.hinge == "mid" or self.bidirectional else (0.0, math.pi)
 
     def hinge_material_factor(self, child: str) -> float:
         """Sheet material -> this hinge: hinge stiffness = bending rigidity [N m] x factor, hinge
@@ -393,12 +398,15 @@ def grid_plate_map(
     if resolution < 2:
         raise ValueError(f"resolution must be >= 2, got {resolution}")
     L = shape.size / 2.0
+    width = shape.size if shape.width is None else shape.width
+    Ly = width / 2.0
     step = shape.size / (resolution - 1)
+    step_y = width / (resolution - 1)
     tol = 1e-9 * shape.size
     out = []
     for i in range(resolution):
         for j in range(resolution):
-            xy = (i * step - L, j * step - L)
+            xy = (i * step - L, j * step_y - Ly)
             owner = next(
                 (p.name for p in shape.plates if _point_in_polygon(xy, p.polygon, tol)), None
             )
@@ -467,7 +475,8 @@ DESIGN_DIR = CLOTH_CONFIG_DIR / "designs"
 GRASP_INSET = 0.006
 
 
-def load_design(path: str | Path, size: float | None = None, thickness: float | None = None) -> FoldShape:
+def load_design(path: str | Path, size: float | None = None, thickness: float | None = None,
+                width: float | None = None) -> FoldShape:
     """A ``FoldShape`` from its YAML design, optionally at another ``size`` / ``thickness``.
 
     Coordinates are in units of ``L = size / 2``; fold angles in degrees. ``plates`` and ``hinges`` are
@@ -482,9 +491,10 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
     if thickness is not None:
         d["thickness"] = thickness
     L = float(d["size"]) / 2.0
+    W = L if width is None else float(width) / 2.0  # a rectangular sheet: length `size` in x, `width` in y
 
     def pt(v) -> Point:
-        return (v[0] * L, v[1] * L)
+        return (v[0] * L, v[1] * W)
 
     g = d.get("grasp")
     return FoldShape(
@@ -497,7 +507,9 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
                for name, stages in d["folds"].items()},
         size=float(d["size"]),
         thickness=float(d["thickness"]),
+        width=None if width is None else float(width),
         hinge=d["hinge"],
+        bidirectional=bool(d.get("bidirectional", False)),
         grasp=None if g is None else (
             g["plate"],
             tuple(x * L + k * GRASP_INSET for x, k in zip(g["xy"], g.get("inset", (0, 0))))),
@@ -525,10 +537,11 @@ _DESIGN_PATHS: dict[str, Path] = design_paths()
 #: Every pool shape, loaded from ``DESIGN_DIR`` and its group subfolders.
 POOL: dict[str, FoldShape] = {name: load_design(path) for name, path in _DESIGN_PATHS.items()}
 
-def sized(name: str, size: float, thickness: float) -> FoldShape:
-    """Pool shape ``name`` at another sheet size and plate thickness (same design, scaled)."""
+def sized(name: str, size: float, thickness: float, width: float | None = None) -> FoldShape:
+    """Pool shape ``name`` at another sheet size and plate thickness (same design, scaled); ``width``: a
+    rectangular sheet, ``size`` long in x (the fold direction) and ``width`` wide in y."""
     shape(name)  # unknown names fail with the known list
-    return load_design(design_path(name), size=size, thickness=thickness)
+    return load_design(design_path(name), size=size, thickness=thickness, width=width)
 
 
 def design_path(name: str) -> Path:
@@ -541,3 +554,23 @@ def shape(name: str) -> FoldShape:
     if name not in POOL:
         raise ValueError(f"unknown fold shape {name!r}; known: {sorted(POOL)}")
     return POOL[name]
+
+
+def bending_corrections(pairs) -> "dict[str, float]":
+    """``domain_randomization.cloth.design_bending_correction`` (``[[name or fnmatch pattern, factor], ...]``) as a
+    mapping whose ``.get(shape name, default)`` takes the first entry matching the name (exact names first)."""
+    import fnmatch
+
+    items = [(str(k), float(v)) for k, v in (pairs or [])]
+
+    class _Corr(dict):
+        def get(self, name, default=None):
+            if name in self:
+                return dict.__getitem__(self, name)
+            for k, v in items:
+                if fnmatch.fnmatchcase(str(name), k):
+                    return v
+            return default
+
+    return _Corr(items)
+

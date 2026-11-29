@@ -45,10 +45,15 @@ def _path(shape, stages, n=41):
         ang.update(st)
 
 
+#: designs/custom/: the fold-line study's strips and the hand-made 2vert variants (no start folds).
+CUSTOM = {"strips4-mid", "strips6-mid", "strips8-mid",
+          "2vert_custom-L10-R10", "2vert_custom-L10-R50", "2vert_custom-L75-R25", "2vert_custom-L90-R90"}
+
+
 def test_pool_names(pool):
     assert set(pool) == {
-        "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2"
-    } | VERT | FLAPS
+        "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2",
+    } | VERT | FLAPS | CUSTOM
 
 
 def _footprint(sh, ang):
@@ -230,7 +235,7 @@ def test_start_pose_counts(pool):
     assert counts == {
         "box2-mid": 0, "box2diag4-mid": 3, "box2x8-mid": 8, "cross4-mid": 1,
         "corners8-mid": 19, "box4-mid": 3, "star8-mid": 3, "plate2": 0,
-    } | {n: 0 for n in VERT} | {n: 3 for n in FLAPS}  # left flap, right flap, both
+    } | {n: 0 for n in VERT} | {n: 3 for n in FLAPS} | {n: 0 for n in CUSTOM}  # left flap, right flap, both
     assert "half: bottom up + corner sw" not in pool["corners8-mid"].start_poses()
 
 
@@ -240,7 +245,7 @@ def test_designs_are_the_pool(fold_shapes):
     assert {p.stem for p in paths} == set(fold_shapes.POOL)
     assert set(fold_shapes.POOL) == {
         "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2",
-    } | VERT | FLAPS
+    } | VERT | FLAPS | CUSTOM
     for p in paths:
         if p.parent != fold_shapes.DESIGN_DIR:  # a group folder: one diagram named after the folder
             p = p.parent / f"{p.parent.name}.yaml"

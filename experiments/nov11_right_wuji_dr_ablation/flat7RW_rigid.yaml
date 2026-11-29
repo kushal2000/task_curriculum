@@ -3,7 +3,7 @@ base: rigid_cloth_right_wuji
 
 env:
   rigid_cloth:
-    contact_margin: 0.0015
+    contact_radius: 0.0015
   domain_randomization:
     cloth:
-      contact_margin_offset: [-0.001, 0.001]
+      contact_radius_offset: [-0.001, 0.001]

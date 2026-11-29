@@ -31,7 +31,7 @@ From the frozen frames (take):
      the moving half); the fold line = the rectangle's mid line across u
   5. label: moving = on u's side of the fold line; N_REF of the cloth points at random (fewer: all; the
      policy masks the empty slots). goal: N_REF points uniform on the stationary half's rectangle
-Warnings (shown, not refused): a side outside training's sheet sizes (spec fold.size_range), not square
+Warnings (shown, not refused): a side outside training's sheet sizes (spec fold.length_range), not square
 (short / long < SQUARE_WARN), the centre more than CENTRE_WARN_M from training's sheet centre, label: fewer
 than N_REF cloth points. Refused: fewer than MIN_POINTS cloth points, a click not on the cloth or near a
 corner (the fold direction unclear), label: a half with no points.
@@ -164,7 +164,7 @@ def sheet_frame(cloth_xyz: np.ndarray, click_xy: np.ndarray):
     return centre, u, np.cross(UP, u), (lengths[i], lengths[1 - i]), None
 
 
-def take(mode: str, cam, cloud: np.ndarray, click_uv, cfg_pc, size_range, rng: np.random.Generator) -> Taken:
+def take(mode: str, cam, cloud: np.ndarray, click_uv, cfg_pc, length_range, rng: np.random.Generator) -> Taken:
     """Steps 2-5 from cloud (N, 3) (both cameras' frozen frames, the live cloud's steps, all points) and the
     click (pixel in cam's, the first camera's, colour image) on the half that folds over."""
     click = on_table(cam, click_uv)
@@ -195,7 +195,7 @@ def take(mode: str, cam, cloud: np.ndarray, click_uv, cfg_pc, size_range, rng: n
         xyz, moving = centre + a[:, None] * u + b[:, None] * v, None
     out = Taken(mode, xyz.astype(np.float32), moving, sheet, click, len(pts), (along_u, along_v))
 
-    lo, hi = size_range
+    lo, hi = length_range
     if not (lo <= along_u <= hi and lo <= along_v <= hi):
         out.warnings.append(f"a side outside training's {100 * lo:.0f}-{100 * hi:.0f} cm")
     if min(along_u, along_v) < SQUARE_WARN * max(along_u, along_v):
@@ -241,7 +241,7 @@ def pick(cam, cams: list, cloud_of, cfg, mode: str, rng: np.random.Generator) ->
 
     if mode not in MODES:
         raise SystemExit(f"[pc_ref_goal] mode {mode}: this node takes {' | '.join(MODES)}")
-    size_range = load_spec(repo_path(cfg.spec_path))["fold"]["size_range"]
+    length_range = load_spec(repo_path(cfg.spec_path))["fold"]["length_range"]
     cfg_pc = cfg.perception.pointcloud
     st = {"frozen": None, "cloud": None, "low_uv": None, "taken": None}
 
@@ -251,7 +251,7 @@ def pick(cam, cams: list, cloud_of, cfg, mode: str, rng: np.random.Generator) ->
         if event == cv2.EVENT_RBUTTONDOWN:
             st["taken"] = None
         elif event == cv2.EVENT_LBUTTONDOWN:
-            t = take(mode, cam, st["cloud"], (float(x), float(y)), cfg_pc, size_range, rng)
+            t = take(mode, cam, st["cloud"], (float(x), float(y)), cfg_pc, length_range, rng)
             st["taken"] = t
             print(f"[pc_ref_goal] {t.error or t.summary()}"
                   + "".join(f"\n[pc_ref_goal]   WARNING: {w}" for w in t.warnings), flush=True)

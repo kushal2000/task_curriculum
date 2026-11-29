@@ -80,7 +80,7 @@ class VbdBackend(ClothBackend):
             if not cfg.newton.use_mujoco_contacts:
                 raise ValueError("VBD_FLEX=1 needs env.newton.use_mujoco_contacts=true (flex contacts are MuJoCo's)")
             if cfg.cloth.use_cuda_graph or cfg.cloth.plastic_yield_curvature > 0:
-                raise ValueError("VBD_FLEX=1: keep cloth.use_cuda_graph false and plasticity off")
+                raise ValueError("VBD_FLEX=1: set env.cloth.use_cuda_graph=false (on by default) and keep plasticity off")
             self._flex = flex.FlexSheet(self)
             self._flex.install_step()
 
@@ -239,7 +239,8 @@ class VbdBackend(ClothBackend):
         data = self.cloth.data
         return _to_torch(data.nodal_pos_w).view(self.num_envs, -1, 3), _to_torch(data.nodal_vel_w).view(self.num_envs, -1, 3)
 
-    def write_sheet(self, env_ids: torch.Tensor, pose_w: torch.Tensor) -> None:
+    def write_sheet(self, env_ids: torch.Tensor, pose_w: torch.Tensor, table_top_w: torch.Tensor | None = None,
+                    yaw: torch.Tensor | None = None) -> None:
         """The sheet flat at the pose's xy (plus ``cloth.reset_offset_xy``) and :func:`reset_yaw`
         heading, at the spawn height, every particle at rest. Roll and pitch are dropped: a cloth has
         no rigid pose to take, and the task is defined on a sheet lying flat."""

@@ -135,7 +135,7 @@ def fold_fields(ref: str, cfg: dict, shift: list[float]) -> dict:
         "shape": DEPLOY_SHAPE,
         "training_shapes": list(p("shapes")),
         "sheet_size_nominal": size,                     # the grid below is at this size; scale x, y by size / this
-        "size_range": [float(v) for v in p("size_range")],
+        "length_range": [float(v) for v in p("length_range")],
         "resolution": res,
         "fold_axis": axis,
         # grid_plate_map: the cloth grid carried onto the plates, in the SHEET frame (x across the hinge,
@@ -158,9 +158,9 @@ def fold_fields(ref: str, cfg: dict, shift: list[float]) -> dict:
         "keypoint_tolerance": float(c("keypoint_tolerance")),
         "max_folded_footprint": float(c("max_folded_footprint")),
         "slab_m": lo,
-        "contact_margin_m": float(cfg["rigid_cloth"]["contact_margin"]),
+        "contact_radius_m": float(cfg["rigid_cloth"]["contact_radius"]),
         "start_height": float(c("start_height")),
-        # where a sheet of size_range[0] starts: centred here (+- reset_position_noise_x / _y), random yaw
+        # where a sheet of length_range[0] starts: centred here (+- reset_position_noise_x / _y), random yaw
         "sheet_centre_env": [float(reset_offset[0]) + shift[0], float(reset_offset[1]) + shift[1],
                              table_z + 0.5 * table_box(ref, cfg)[2] + shift[2]],
         "sheet_centre_noise_xy": [float(cfg["reset"]["reset_position_noise_x"]),
@@ -205,7 +205,7 @@ def build(ref: str, experiment: str) -> tuple[dict, str]:
 # Fields that differ between the five runs without touching the deploy code (what each was trained on).
 INFORMATIONAL = {"task", "experiment", "robot", "robot_overlay", "effort_limit", "hand_armature",
                  "hand_friction", "dr", "table_reset_z_range",
-                 "fold.training_shapes", "fold.contact_margin_m"}
+                 "fold.training_shapes", "fold.contact_radius_m"}
 
 
 def flat(spec: dict) -> dict:

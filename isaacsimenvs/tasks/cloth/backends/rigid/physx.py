@@ -9,8 +9,9 @@ robot and table average-mode. It has to be USD: a tensor-API material write
 rewritten to its own value went from 0.354 to the averaged 0.427), so the Play task's tensor material
 pass is switched off. Materials are defined ONCE in the scene and bound per env: PhysX caps a scene
 at 64K materials, and a material inside a referenced asset is copied into every env. Contact height
-is a PhysX rest offset of ``rigid_cloth.contact_margin`` on every plate; plate-plate contact is off
-(articulation self-collision disabled) whenever that margin is nonzero.
+is a PhysX rest offset of ``rigid_cloth.contact_radius`` on every plate; plate-plate contact is off
+(articulation self-collision disabled) whenever that margin is nonzero, unless ``rigid_cloth.self_collision``
+gives each plate a thin second collider for it (``contacts.bind_self_collision_groups``).
 
 **Conventions.** Two Newton quirks reach the observation and every policy was trained under them, so
 they are reproduced (``tests/test_physx_cloth_conventions.py``): a reset's sheet heading is decoded
@@ -31,6 +32,7 @@ __all__ = [
     "collider_paths",
     "define_scene_material",
     "prepare_collider_asset",
+    "set_collider_offsets",
     "size_gpu_buffers",
 ]
 
@@ -88,6 +90,26 @@ def prepare_collider_asset(
                 ),
             })
         if not prim.HasAPI(UsdPhysics.CollisionAPI):
+            continue
+        _apply_physx_api(prim, "PhysxCollisionAPI", {
+            "physxCollision:contactOffset": (Sdf.ValueTypeNames.Float, float(contact_offset)),
+            "physxCollision:restOffset": (Sdf.ValueTypeNames.Float, float(rest_offset)),
+        })
+        count += 1
+    stage.GetRootLayer().Save()
+    return count
+
+
+def set_collider_offsets(usd_path: str, name: str, *, rest_offset: float, contact_offset: float) -> int:
+    """Set the PhysX rest / contact offsets of every collider prim called ``name`` in a USD file, in place
+    (after :func:`prepare_collider_asset`, which sets them on every collider). Returns colliders touched."""
+    from pxr import Sdf, Usd, UsdPhysics
+
+    stage = Usd.Stage.Open(str(usd_path))
+    stage.SetEditTarget(stage.GetRootLayer())
+    count = 0
+    for prim in stage.Traverse():
+        if prim.GetName() != name or not prim.HasAPI(UsdPhysics.CollisionAPI):
             continue
         _apply_physx_api(prim, "PhysxCollisionAPI", {
             "physxCollision:contactOffset": (Sdf.ValueTypeNames.Float, float(contact_offset)),
@@ -161,7 +183,18 @@ def bind_material_in_every_env(
     )
 
 
-def bind_materials(stage, bindings, tag: str = "bind") -> int:
+def collider_paths_in_asset(usd_path: str) -> list[str]:
+    """Collider prims of a USD asset file, relative to its default prim: where they sit under any prim that
+    references the file. Read from the file itself, so the asset need not be on the stage yet."""
+    from pxr import Usd, UsdPhysics
+
+    stage = Usd.Stage.Open(str(usd_path))
+    root = stage.GetDefaultPrim()
+    base = str(root.GetPath())
+    return [str(p.GetPath())[len(base) + 1:] for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.CollisionAPI)]
+
+
+def bind_materials(stage, bindings, tag: str = "bind", layer=None) -> int:
     """Bind each ``(prim_path, material_path)`` in ``bindings`` (physics purpose), all in ONE
     ``usd.bulk_edit_layer``. Returns the number of bindings.
 
@@ -174,7 +207,11 @@ def bind_materials(stage, bindings, tag: str = "bind") -> int:
     schemas = Sdf.TokenListOp.Create(prependedItems=["MaterialBindingAPI"])
     targets: dict[str, Sdf.Path] = {}
     count = 0
-    with bulk_edit_layer(stage, tag) as layer:
+    import contextlib
+
+    # ``layer``: author into that (still uninserted) layer -- one recomposition for the whole scene.
+    ctx = contextlib.nullcontext(layer) if layer is not None else bulk_edit_layer(stage, tag)
+    with ctx as layer:
         for prim_path, material_path in bindings:
             target = targets.setdefault(material_path, Sdf.Path(material_path))
             spec = Sdf.CreatePrimInLayer(layer, prim_path)

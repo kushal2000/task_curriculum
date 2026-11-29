@@ -3,12 +3,17 @@
 # cloth-fingertip 0.612). The zero-shot transfer results of 2026-11-27
 # (experiments/nov25_better_rigidcloth, outputs/vbd_transfer/cr4_default_*) were run with exactly these.
 # The robot collides PhysX's convex hulls (newton_support NEWTON_PUSH_APPROXIMATION, on by default).
+#
+# History
+#   2026-11-27  first version: 16 mm particles (stable.yaml's); results in outputs/controlled_evals/*_thick16
+#   2026-11-27  8 mm particles, vbd.yaml's: one change at a time from vbd.yaml (coupler, hand) -- thickness
+#               also sets the observed object scale
 base: vbd
 
 env:
   hand_sysid: false                    # the training hand (plain drive)
   cloth:
-    thickness: 0.016                   # 8 mm particle radius: the plates' contact height in training
+    thickness: 0.008                   # particle diameter, as vbd.yaml (16 mm: stable.yaml, the plates' contact height)
     coupler_iterations: 3              # robot <-> cloth force exchanges per physics step
     proxy_relaxation_mode: aitken      # adaptive relaxation across those exchanges
     proxy_relaxation: 0.5              # its starting value each step (clamped to [proxy_relaxation_min, 1])

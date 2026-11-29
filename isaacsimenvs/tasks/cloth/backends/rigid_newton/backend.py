@@ -14,7 +14,7 @@ as close to the PhysX world as the solver allows. What is reused / replaced:
              PhysX-style writes -> Isaac Lab 3's ``*_index`` writes with xyzw quaternions; the hinge
              drive damping is authored into the USD (Newton builds MuJoCo actuators from it at import)
   not yet    physics DR (contact-shell +-3 mm, hinge/mass), finger penetration, hinge plasticity, a
-             different sheet size per env (Newton replicates one prototype: size_range must be a point)
+             different sheet size per env (Newton replicates one prototype: length_range must be a point)
 """
 
 from __future__ import annotations
@@ -123,12 +123,14 @@ class NewtonRigidBackend(RigidBackend):
         self.shapes = [fs.shape(n) for n in p.shapes]
         w = [1.0] * len(self.shapes) if p.weights is None else [float(x) for x in p.weights]
         self.shape_weights = torch.tensor(w, dtype=torch.float32)
-        lo, hi = (float(x) for x in p.size_range)
+        lo, hi = (float(x) for x in p.length_range)
         if abs(hi - lo) > 1e-9:
-            raise ValueError(f"fold_pool.size_range {p.size_range}: Newton replicates one prototype per "
+            raise ValueError(f"fold_pool.length_range {p.length_range}: Newton replicates one prototype per "
                              "asset, so every env must be one size -- set both ends equal")
         n = int(cfg.scene.num_envs)
-        self.env_size_np, self.env_slab_np = pool_scene.draw_env_sizes(cfg, n)
+        self.env_size_np, self.env_width_np, self.env_slab_np = pool_scene.draw_env_sizes(cfg, n)
+        if not np.allclose(self.env_width_np, self.env_size_np):
+            raise ValueError("rigid_newton: rectangular sheets (fold_pool.width_range) are PhysX-only")
         self.env_shape_np = None
         if p.one_shape_per_env and len(self.shapes) > 1:
             raise ValueError("fold_pool.one_shape_per_env with several shapes: Newton needs every env to carry "
@@ -259,7 +261,7 @@ class NewtonRigidBackend(RigidBackend):
         margin = model.shape_margin.numpy()
         gap = model.shape_gap.numpy()
         margin[:] = 0.0
-        margin[plate] = float(r.contact_margin)
+        margin[plate] = float(r.contact_radius)
         gap[plate] = float(pc.contact_offset_margin)
         model.shape_margin.assign(margin)
         model.shape_gap.assign(gap)
@@ -279,7 +281,7 @@ class NewtonRigidBackend(RigidBackend):
             sr[..., 0] = float(tc)
             mj.geom_solref.assign(sr)
             print(f"[rigid_newton] geom_solref time constant {before} -> {float(tc)} s on every geom", flush=True)
-        print(f"[rigid_newton] {int(plate.sum())} plate shapes: margin {r.contact_margin * 1e3:.1f} mm, gap "
+        print(f"[rigid_newton] {int(plate.sum())} plate shapes: margin {r.contact_radius * 1e3:.1f} mm, gap "
               f"{pc.contact_offset_margin * 1e3:.1f} mm; friction {r.slat_friction:.3f} everywhere, "
               f"{r.fingertip_slat_friction:.3f} on {int(tip.sum())} fingertip shapes (max combine)", flush=True)
 

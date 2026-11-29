@@ -40,7 +40,7 @@ __all__ = [
     "self_collision_keep",
 ]
 
-_CONTACT_OFFSET = 0.002
+_CONTACT_OFFSET = float(__import__("os").environ.get("RC_ROBOT_CONTACT_OFFSET", "0.002"))  # env: test-only override
 _REST_OFFSET = 0.0
 
 # group: "rb" (RigidBodyAPI) or "art" (ArticulationRootAPI).
@@ -55,6 +55,7 @@ _PHYSICS_SPECS: dict[str, tuple[str, str, str]] = {
     "enabled_self_collisions": ("art", "physxArticulation:enabledSelfCollisions", "Bool"),
     "solver_position_iterations": ("art", "physxArticulation:solverPositionIterationCount", "Int"),
     "solver_velocity_iterations": ("art", "physxArticulation:solverVelocityIterationCount", "Int"),
+    "speculative_ccd": ("rb", "physxRigidBody:enableSpeculativeCCD", "Bool"),
 }
 
 
@@ -466,8 +467,10 @@ def bake_usd(
     props: dict | None = None,
     apply_physx_articulation: bool = False,
     collision_enabled: bool | None = None,
+    contact_offset: float | None = None,
 ) -> str:
-    """Copy raw USD into bake_root/baked_subdir and pre-author physics props.
+    """Copy raw USD into bake_root/baked_subdir and pre-author physics props. ``contact_offset``: every
+    collider's PhysX contact offset [m] (default ``_CONTACT_OFFSET``).
 
     ``props`` keys come from ``_PHYSICS_SPECS``; ``None`` values are skipped,
     and keys whose group doesn't match a prim's APIs are skipped per-prim.
@@ -527,7 +530,7 @@ def bake_usd(
             _set_usd_attr(prim, attr_name, val, vtypes[vtype_str])
         if prim.HasAPI(UsdPhysics.CollisionAPI):
             px = PhysxSchema.PhysxCollisionAPI(prim) or PhysxSchema.PhysxCollisionAPI.Apply(prim)
-            px.CreateContactOffsetAttr().Set(_CONTACT_OFFSET)
+            px.CreateContactOffsetAttr().Set(_CONTACT_OFFSET if contact_offset is None else float(contact_offset))
             px.CreateRestOffsetAttr().Set(_REST_OFFSET)
             if collision_enabled is not None:
                 ce = UsdPhysics.CollisionAPI(prim)

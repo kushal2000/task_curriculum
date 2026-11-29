@@ -24,7 +24,7 @@ env:
   use_gravcomp: true                     # gravity compensation on the arm
   assets:
     robot_urdf: assets/flexiv_wuji/rizon4s_right_wuji_real_limits.urdf   # Flexiv + right Wuji
-    table_urdf: assets/urdf/table_narrow.urdf                            # table model
+    table_urdf: assets/urdf/table_fold_pool.urdf                         # table model: the rigid training table (0.6 x 0.4 m)
 
   # ---------------------------------------------------------------------------- time
   sim:
@@ -126,7 +126,9 @@ env:
     success_steps: 10                    # fold held 10 policy steps
     success: fold_error                  # 1.5 cm keypoints; eval.py: surface for a goal point-cloud student
     surface:                             # the surface criterion (mdp/surface_match.py)
-      ref_step: 12                       # goal sheet frozen here; eval.py sets the student's cloud ref_step
+      ref_step: 12                       # scored from this step (the sheet has landed); eval.py sets the student's cloud ref_step
+      goal: analytic                     # 2026-11-29: the nominal folded shape flat on the table, not the live
+                                         #   goal copied at ref_step; only the fold's shape counts (aligned)
       tolerance_frac: 0.1                # aligned two-sided max < 0.1 x side (1.0 cm on this sheet)
       fine_side: 13                      # particle grid interpolated to 13 x 13
       uniform_start_yaws: 4              # alignment start yaws besides the two major-axis ones
