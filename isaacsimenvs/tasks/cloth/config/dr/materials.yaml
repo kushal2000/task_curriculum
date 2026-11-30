@@ -29,6 +29,12 @@ domain_randomization:
       - ["2flaps_any_*", 2.3]  # 2026-11-29: two plates across each half like strips4 (not fitted: rigid_fit.py
                                #   handles creases parallel to the fold only; the flap creases are slanted)
       - ["2strips_any_*", 2.3] # two plates across each half, as strips4 and 2flaps_any (matched on purpose)
+      - ["4strips_any_*", 1.8]  # N creases (N/2 per half): N + 2 plates, as strips(N+2): strips6 1.8, strips8 1.55;
+      - ["4flaps_any_*", 1.8]   #   10 plates extrapolated (as nflaps8). Vertical and random matched. Placeholders.
+      - ["6strips_any_*", 1.55]
+      - ["6flaps_any_*", 1.55]
+      - ["8strips_any_*", 1.45]
+      - ["8flaps_any_*", 1.45]
       - ["nflaps4_*", 1.8]     # n-flaps: as strips with as many plates across (strips6 1.8); 8 / 16 extrapolated
       - ["nflaps8_*", 1.45]    #   from strips4 2.3 / strips6 1.8 / strips8 1.55 -- placeholders, not fitted
       - ["nflaps16_*", 1.25]

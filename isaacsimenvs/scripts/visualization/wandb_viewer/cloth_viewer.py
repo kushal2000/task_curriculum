@@ -47,6 +47,16 @@ PLATE_COLORS = (
 )
 
 
+def _env_shape(b, env_id: int):
+    """The env's OWN design: with design variants (``fold_pool.variant_groups``) each env has its own crease
+    layout on its group's articulation; ``b.shapes[k]`` is only the group's first design (2026-11-30: the viewer drew
+    that template's plates at every env's plate poses -- flaps looked attached by a corner)."""
+    k = int(b.pool.active[env_id])
+    if getattr(b, "variant_names", None) is not None and getattr(b, "env_design_np", None) is not None:
+        return b.designs[int(b.env_design_np[env_id])]
+    return b.shapes[k]
+
+
 def _plate_slabs(env, env_id: int):
     """Rigid plates only: ``(names, slab vertices (P, V, 3) env frame, triangles per plate)`` -- each plate's
     polygon (at this env's length and width) extruded by this env's slab thickness, at its body's pose. ``None``
@@ -59,7 +69,7 @@ def _plate_slabs(env, env_id: int):
     if pool is None or not hasattr(b, "arts"):
         return None
     k = int(pool.active[env_id])
-    shape, art = b.shapes[k], b.arts[k]
+    shape, art = _env_shape(b, env_id), b.arts[k]
     row = int((pool.members(k) == env_id).nonzero()[0, 0])
     names = list(art.body_names)
     pos, quat = pool._pose(art)  # (instances, bodies, 3), wxyz
@@ -120,10 +130,10 @@ def _goal_plate_slabs(env, env_id: int, cur_verts):
         return None
     k = int(b.pool.active[env_id])
     L, W, t = float(b.env_size_np[env_id]), float(b.env_width_np[env_id]), float(b.env_slab_np[env_id])
-    key = (int(g.task[env_id]), k, L, W, t)
+    key = (int(g.task[env_id]), k, _env_shape(b, env_id).name, L, W, t)
     cache = getattr(b, "_viewer_goal_pose", None)
     if cache is None or cache[0] != key:
-        shape = fs.sized(b.shapes[k].name, L, t, width=W)
+        shape = fs.sized(_env_shape(b, env_id).name, L, t, width=W)
         q = g.m_q_signed[key[0], 0].detach().cpu().numpy()
         names = list(b.arts[k].joint_names)
         ang = {h.child: float(q[names.index(f"{JOINT_PREFIX}{h.child}")]) for h in shape.hinges}
@@ -140,7 +150,7 @@ def _goal_plate_slabs(env, env_id: int, cur_verts):
     goal = task.goal_now_w(env.fold_view())[env_id].detach().cpu().numpy() - origin
     rk, tk = _kabsch(np.asarray(grid, float), goal)
     out = []
-    for pl in b.shapes[k].plates:
+    for pl in _env_shape(b, env_id).plates:
         if pl.name not in tf or pl.name not in local:
             return None
         r, tt = tf[pl.name]
@@ -160,7 +170,7 @@ def _problem_label(env, env_id: int) -> str:
         k = int(gr.bucket[env_id])
         parts.append(names[k % gr.K] if k >= 0 else "fold in place (a move with no feasible goal, not scored)")
     try:
-        nm = b.shapes[int(b.pool.active[env_id])].name
+        nm = _env_shape(b, env_id).name
         parts.append(f"{nm} {100 * float(b.env_size_np[env_id]):.1f}x{100 * float(b.env_width_np[env_id]):.1f} cm, "
                      f"slab {1000 * float(b.env_slab_np[env_id]):.1f} mm")
     except Exception:  # noqa: BLE001 - a backend without plates (VBD)

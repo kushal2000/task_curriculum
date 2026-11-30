@@ -1,0 +1,51 @@
+# 6flaps_any_1000_locked_0641-top-both: half fold + 3 random creases in each half (6 creases) by recursive cuts, top-face hinges both ways
+#
+# build_locked_families.py random_cuts: each crease splits one plate between two of its sheet-boundary edges, so
+# creases never cross; a tree of 7 hinges, 8 plates. Coordinates in units of L = size / 2.
+name: 6flaps_any_1000_locked_0641-top-both
+label: 6 random creases, sheet 641 (8 plates)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-0.1861, -1], [0, -1], [0, 1], [-1, 1], [-1, 0.5836]]
+  l1: [[-0.2758, -1], [-0.1861, -1], [-1, 0.5836], [-1, -0.6672]]
+  l2: [[-1, -0.6672], [-1, -0.8408], [-0.7886, -1], [-0.2758, -1]]
+  l3: [[-1, -0.8408], [-1, -1], [-0.7886, -1]]
+  r0: [[0.6969, 1], [0, 1], [0, -1], [0.0522, -1]]
+  r1: [[0.0522, -1], [0.1382, -1], [1, 0.4764], [1, 1], [0.6969, 1]]
+  r2: [[0.1382, -1], [0.4157, -1], [1, 0.2913], [1, 0.4764]]
+  r3: [[0.4157, -1], [1, -1], [1, 0.2913]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [-0.1861, -1], [-1, 0.5836]]
+  l2: [l1, [-0.2758, -1], [-1, -0.6672]]
+  l3: [l2, [-1, -0.8408], [-0.7886, -1]]
+  r0: [l0, [0, -1], [0, 1]]
+  r1: [r0, [0.6969, 1], [0.0522, -1]]
+  r2: [r1, [1, 0.4764], [0.1382, -1]]
+  r3: [r2, [0.4157, -1], [1, 0.2913]]
+seams: []
+folds:  # name: [stage, ...]
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r3, xy: [1, -1], inset: [-1, 1]}
+# --- locked instance (experiments/nov29_cloth_model_unification/lock_designs.py). Metres, sheet frame
+# centred on the sheet (x: fold direction, +z up). Hinge stiffness = bending rigidity B = w g c^3 [N m] x
+# factor x correction (damping: B tau x the same); hold limits measured in the training simulator.
+locked:
+  geometry: {length: 0.137101, width: 0.117911, thickness: 0.0020135}   # [m] x, y, plate slab
+  plates_area_m2: {l0: 0.00547838, l1: 0.00211746, l2: 0.000419013, l3: 6.80069e-05, r0: 0.00302743, r1: 0.00248434, r2: 0.00104644, r3: 0.00152464}
+  hinges:   # at this size; welded_in_simple: locked at 0 when this sheet emulates the simple hinge
+    l1: {parent: l0, a: [-0.0127572, -0.0589555], b: [-0.0685505, 0.0344064], length: 0.108763, angle_from_y_deg: 149.137, factor: 2.89127, correction: 1.55, range_deg: [-180, 180], welded_in_simple: true}
+    l2: {parent: l1, a: [-0.0189062, -0.0589555], b: [-0.0685505, -0.0393351], length: 0.0533808, angle_from_y_deg: 111.565, factor: 1.91808, correction: 1.55, range_deg: [-180, 180], welded_in_simple: true}
+    l3: {parent: l2, a: [-0.0685505, -0.0495698], b: [-0.0540589, -0.0589555], length: 0.0172655, angle_from_y_deg: 122.93, factor: 1.60881, correction: 1.55, range_deg: [-180, 180], welded_in_simple: true}
+    r0: {parent: l0, a: [0, -0.0589555], b: [0, 0.0589555], length: 0.117911, angle_from_y_deg: 0, factor: 2.75304, correction: 1.55, range_deg: [-180, 180], welded_in_simple: false}
+    r1: {parent: r0, a: [0.0477728, 0.0589555], b: [0.00357834, -0.0589555], length: 0.125921, angle_from_y_deg: 20.5466, factor: 4.82217, correction: 1.55, range_deg: [-180, 180], welded_in_simple: true}
+    r2: {parent: r1, a: [0.0685505, 0.0280864], b: [0.00947368, -0.0589555], length: 0.105197, angle_from_y_deg: 34.1654, factor: 5.79412, correction: 1.55, range_deg: [-180, 180], welded_in_simple: true}
+    r3: {parent: r2, a: [0.0284964, -0.0589555], b: [0.0685505, 0.0171737], length: 0.0860232, angle_from_y_deg: 27.7503, factor: 4.79262, correction: 1.55, range_deg: [-180, 180], welded_in_simple: true}
+  simple_hinge: {free: r0, factor: 1.72006, correction: 3.9}   # box2-top-both's centre crease on this sheet
+  allowed:   # what training may draw on THIS sheet (a mode with no held length: never drawn)
+    own: null   # hold check not run yet
+    simple: null   # hold check not run yet
+  # Density and bending time do not change whether a fold holds (gravity torque and stiffness both scale
+  # with w; tau only damps): their whole training ranges are allowed wherever a bending length is.

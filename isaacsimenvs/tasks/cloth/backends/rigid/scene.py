@@ -70,10 +70,19 @@ def draw_geometries(cfg, n: int, num_shapes: int, variants=None):
     k = int(p.num_geometries)
     rng = np.random.default_rng(int(p.size_seed))
     g_shape = np.arange(k) % num_shapes
-    g_len = rng.uniform(float(p.length_range[0]), float(p.length_range[1]), k)
+    # With variant groups the groups SHARE the sheets: K / groups sheets are drawn (the same draws as one group
+    # with that K), and geometry g is sheet g // groups -- so design i of every group sits on sheet i, the locked
+    # files' "file i = sheet i" (2026-11-30: 2strips + 4strips on the same 1000 sheets, num_geometries 2000).
+    share = num_shapes if (variants and num_shapes > 1) else 1
+    if k % share:
+        raise ValueError(f"fold_pool.num_geometries {k} must be a multiple of the {share} variant groups")
+    ks = k // share
+    g_len = rng.uniform(float(p.length_range[0]), float(p.length_range[1]), ks)
     wr = p.width_range if getattr(p, "width_range", None) is not None else None
-    g_wid = rng.uniform(float(wr[0]), float(wr[1]), k) if wr is not None else g_len.copy()
-    g_slab = rng.uniform(float(p.thickness_range[0]), float(p.thickness_range[1]), k)
+    g_wid = rng.uniform(float(wr[0]), float(wr[1]), ks) if wr is not None else g_len.copy()
+    g_slab = rng.uniform(float(p.thickness_range[0]), float(p.thickness_range[1]), ks)
+    sheet = np.arange(k) // share
+    g_len, g_wid, g_slab = g_len[sheet], g_wid[sheet], g_slab[sheet]
     # Each geometry's design: its shape's own (no variant groups), or design (g // groups) % V of its group.
     if variants:
         offs = np.cumsum([0] + [len(v) for v in variants])
@@ -117,6 +126,7 @@ def _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab, g_name=None) -> np.
     # nothing in ANY of them.
     emulated = list(getattr(gt, "design_buckets", None) or []) or (
         [cfg.fold_pool.emulate_design] if getattr(cfg.fold_pool, "emulate_design", None) else [])
+    c_floor = float(list(getattr(gt, "fold_c_edges", [0.0]))[0])
     keep = []
     for g in range(k):
         holds_any, measured = False, False
@@ -131,7 +141,10 @@ def _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab, g_name=None) -> np.
             if dist[j] > 1e-5:
                 continue
             measured = True
-            holds_any |= bool(t[j, 3] > 0.0)
+            # holds at or above the softest bending-length bin goal_random draws (fold_c_edges[0]); below it the
+            # curriculum bars every bucket, so a sheet holding only softer than that in every design has NO bucket
+            # (2026-11-30: 4strips sheet 664, own c_max 8-11 mm, simple 0 -> empty multinomial row at reset).
+            holds_any |= bool(t[j, 3] >= c_floor - 1e-9 and t[j, 3] > 0.0)
         if holds_any or not measured:   # not measured: goal_random raises on it at startup
             keep.append(g)
     dropped = k - len(keep)

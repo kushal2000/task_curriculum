@@ -26,6 +26,7 @@ import torch
 
 from ..compiled import compiled
 from .geometry import fold_states as ft
+from .geometry import fold_states_cache as ftc
 from .geometry import rotfit
 
 __all__ = ["GoalTasks", "rigid_fit"]
@@ -100,9 +101,10 @@ class GoalTasks:
         self.sample_tbl, self.sample_cnt = [], []
         max_j = max(len(j) for j in joint_names)
         report = []
+        # per design: its states and task rows -- cached on disk, missing ones filled in parallel (fold_states_cache)
+        cached = ftc.tasks(shapes, resolution, only_half=(mode == "half_fold"), allow_surface=(mode == "half_fold"))
         for s, shape in enumerate(shapes):
-            st = ft.enumerate_tasks(shape, allow_surface=(mode == "half_fold"))
-            rows = ft.task_arrays(st, resolution, only_half=(mode == "half_fold"))
+            states, rows = cached[s]
             if not rows:
                 raise ValueError(f"[goal_task] {shape.name}: no one-fold task on a {resolution}x{resolution} grid")
             order = [joint_names[s].index(f"{joint_prefix}{h.child}") for h in shape.hinges]
@@ -114,7 +116,7 @@ class GoalTasks:
                 row["member_q"] = []
                 for j, _grid, _frame in row["members"]:
                     g = torch.zeros(max_j)
-                    g[order] = torch.as_tensor(st.states[j].angles, dtype=torch.float32)
+                    g[order] = torch.as_tensor(states[j].angles, dtype=torch.float32)
                     row["member_q"].append(g)
                 tasks.append(row)
             self.shape_rows.append((first, len(tasks)))
@@ -127,7 +129,7 @@ class GoalTasks:
             self.sample_tbl.append(tbl.to(device))
             self.sample_cnt.append(torch.tensor([len(p) for p in per], device=device))
             sizes = [len(r["members"]) for r in rows]
-            report.append(f"{shape.name}: {len(st.states)} states, {len(rows)} tasks from {len(starts)} starts, "
+            report.append(f"{shape.name}: {len(states)} states, {len(rows)} tasks from {len(starts)} starts, "
                           f"look-alike goals <= {max(sizes)}")
         self.num_tasks = t = len(tasks)
         p = resolution * resolution

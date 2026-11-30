@@ -1,0 +1,57 @@
+# 8flaps_any_1000_locked_0493-top-both: half fold + 4 random creases in each half (8 creases) by recursive cuts, top-face hinges both ways
+#
+# build_locked_families.py random_cuts: each crease splits one plate between two of its sheet-boundary edges, so
+# creases never cross; a tree of 9 hinges, 10 plates. Coordinates in units of L = size / 2.
+name: 8flaps_any_1000_locked_0493-top-both
+label: 8 random creases, sheet 493 (10 plates)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-0.1381, -1], [0, -1], [0, 1], [-0.2162, 1]]
+  l1: [[-0.2162, 1], [-1, 1], [-1, 0.6465], [-0.3143, -1], [-0.1381, -1]]
+  l2: [[-0.4925, -1], [-0.3143, -1], [-1, 0.6465], [-1, 0.552]]
+  l3: [[-1, 0.552], [-1, 0.0731], [-0.5693, -1], [-0.4925, -1]]
+  l4: [[-1, 0.0731], [-1, -1], [-0.5693, -1]]
+  r0: [[0.2733, 1], [0, 1], [0, -1], [0.1344, -1]]
+  r1: [[0.1344, -1], [0.2278, -1], [0.504, 1], [0.2733, 1]]
+  r2: [[0.2278, -1], [0.4105, -1], [0.7741, 1], [0.504, 1]]
+  r3: [[0.879, 1], [0.7741, 1], [0.4105, -1], [1, -1], [1, 0.0527]]
+  r4: [[1, 0.0527], [1, 1], [0.879, 1]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [-0.1381, -1], [-0.2162, 1]]
+  l2: [l1, [-0.3143, -1], [-1, 0.6465]]
+  l3: [l2, [-0.4925, -1], [-1, 0.552]]
+  l4: [l3, [-1, 0.0731], [-0.5693, -1]]
+  r0: [l0, [0, -1], [0, 1]]
+  r1: [r0, [0.2733, 1], [0.1344, -1]]
+  r2: [r1, [0.504, 1], [0.2278, -1]]
+  r3: [r2, [0.4105, -1], [0.7741, 1]]
+  r4: [r3, [1, 0.0527], [0.879, 1]]
+seams: []
+folds:  # name: [stage, ...]
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r3, xy: [1, -1], inset: [-1, 1]}
+# --- locked instance (experiments/nov29_cloth_model_unification/lock_designs.py). Metres, sheet frame
+# centred on the sheet (x: fold direction, +z up). Hinge stiffness = bending rigidity B = w g c^3 [N m] x
+# factor x correction (damping: B tau x the same); hold limits measured in the training simulator.
+locked:
+  geometry: {length: 0.191851, width: 0.245489, thickness: 0.0045184}   # [m] x, y, plate slab
+  plates_area_m2: {l0: 0.00417164, l1: 0.0127304, l2: 0.00200967, l3: 0.00191601, l4: 0.00272095, r0: 0.00480039, r1: 0.00381606, r2: 0.00533142, r3: 0.00892598, r4: 0.000674806}
+  hinges:   # at this size; welded_in_simple: locked at 0 when this sheet emulates the simple hinge
+    l1: {parent: l0, a: [-0.0132473, -0.122745], b: [-0.0207391, 0.122745], length: 0.245603, angle_from_y_deg: 178.252, factor: 6.44845, correction: 1.45, range_deg: [-180, 180], welded_in_simple: true}
+    l2: {parent: l1, a: [-0.0301494, -0.122745], b: [-0.0959255, 0.0793543], length: 0.212533, angle_from_y_deg: 161.972, factor: 6.01381, correction: 1.45, range_deg: [-180, 180], welded_in_simple: true}
+    l3: {parent: l2, a: [-0.0472433, -0.122745], b: [-0.0959255, 0.067755], length: 0.196621, angle_from_y_deg: 165.665, factor: 17.6245, correction: 1.45, range_deg: [-180, 180], welded_in_simple: true}
+    l4: {parent: l3, a: [-0.0959255, 0.00897262], b: [-0.0546104, -0.122745], length: 0.138045, angle_from_y_deg: 162.585, factor: 6.94989, correction: 1.45, range_deg: [-180, 180], welded_in_simple: true}
+    r0: {parent: l0, a: [0, -0.122745], b: [0, 0.122745], length: 0.245489, angle_from_y_deg: 0, factor: 13.0651, correction: 1.45, range_deg: [-180, 180], welded_in_simple: false}
+    r1: {parent: r0, a: [0.0262164, 0.122745], b: [0.0128924, -0.122745], length: 0.24585, angle_from_y_deg: 3.10671, factor: 13.3863, correction: 1.45, range_deg: [-180, 180], welded_in_simple: true}
+    r2: {parent: r1, a: [0.0483465, 0.122745], b: [0.0218518, -0.122745], length: 0.246915, angle_from_y_deg: 6.15986, factor: 12.914, correction: 1.45, range_deg: [-180, 180], welded_in_simple: true}
+    r3: {parent: r2, a: [0.0393774, -0.122745], b: [0.0742559, 0.122745], length: 0.247954, angle_from_y_deg: 8.08633, factor: 7.91084, correction: 1.45, range_deg: [-180, 180], welded_in_simple: true}
+    r4: {parent: r3, a: [0.0959255, 0.00646864], b: [0.0843185, 0.122745], length: 0.116854, angle_from_y_deg: 174.299, factor: 4.01599, correction: 1.45, range_deg: [-180, 180], welded_in_simple: true}
+  simple_hinge: {free: r0, factor: 2.55916, correction: 3.9}   # box2-top-both's centre crease on this sheet
+  allowed:   # what training may draw on THIS sheet (a mode with no held length: never drawn)
+    own: null   # hold check not run yet
+    simple: null   # hold check not run yet
+  # Density and bending time do not change whether a fold holds (gravity torque and stiffness both scale
+  # with w; tau only damps): their whole training ranges are allowed wherever a bending length is.

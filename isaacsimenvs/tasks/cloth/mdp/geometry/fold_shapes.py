@@ -521,11 +521,18 @@ def design_paths(design_dir: str | Path = DESIGN_DIR) -> dict[str, Path]:
     ``2vert+hinge/`` group) lives in a subfolder of its own, with one diagram for the folder."""
     out: dict[str, Path] = {}
     for path in sorted(Path(design_dir).rglob("*.yaml")):
-        name = yaml.safe_load(path.read_text())["name"]
+        # The top-level ``name:`` line, without parsing the whole file (the 1000-design sets carry long locked
+        # blocks: a full parse of every file made each import take minutes); a full parse only as a fallback.
+        text = path.read_text()
+        m = _NAME_LINE.search(text)
+        name = m.group(1).strip().strip("'\"") if m else yaml.safe_load(text)["name"]
         if name in out:
             raise ValueError(f"fold shape {name!r} is defined twice: {out[name]} and {path}")
         out[name] = path
     return out
+
+
+_NAME_LINE = __import__("re").compile(r"^name:[ \t]*(\S[^#\n]*?)[ \t]*(?:#.*)?$", __import__("re").M)
 
 
 def load_pool(design_dir: str | Path = DESIGN_DIR) -> dict[str, FoldShape]:
@@ -533,9 +540,32 @@ def load_pool(design_dir: str | Path = DESIGN_DIR) -> dict[str, FoldShape]:
     return {name: load_design(path) for name, path in design_paths(design_dir).items()}
 
 
+class _LazyPool(Mapping):
+    """``name -> FoldShape`` for every design under ``DESIGN_DIR``, each loaded (and validated) the first time it
+    is used: membership, iteration and ``len`` need only the names, so importing this module stays fast however many
+    designs the folder holds (11k: 154 s eager)."""
+
+    def __init__(self, paths: dict[str, Path]):
+        self._paths, self._cache = paths, {}
+
+    def __getitem__(self, name: str) -> FoldShape:
+        if name not in self._cache:
+            self._cache[name] = load_design(self._paths[name])
+        return self._cache[name]
+
+    def __contains__(self, name) -> bool:
+        return name in self._paths
+
+    def __iter__(self):
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+
 _DESIGN_PATHS: dict[str, Path] = design_paths()
-#: Every pool shape, loaded from ``DESIGN_DIR`` and its group subfolders.
-POOL: dict[str, FoldShape] = {name: load_design(path) for name, path in _DESIGN_PATHS.items()}
+#: Every pool shape under ``DESIGN_DIR`` and its group subfolders, loaded on first use.
+POOL: Mapping[str, FoldShape] = _LazyPool(_DESIGN_PATHS)
 
 def sized(name: str, size: float, thickness: float, width: float | None = None) -> FoldShape:
     """Pool shape ``name`` at another sheet size and plate thickness (same design, scaled); ``width``: a

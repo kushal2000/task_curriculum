@@ -43,7 +43,7 @@ locked:
     r_out: {parent: r_in, a: [0.0167946, -0.0536505], b: [0.104967, -0.00214602], length: 0.102113, angle_from_y_deg: 59.7092, factor: 1.88941, correction: 2.3, range_deg: [-180, 180], welded_in_simple: true}
   simple_hinge: {free: r_in, factor: 1.02224, correction: 3.9}   # box2-top-both's centre crease on this sheet
   allowed:   # what training may draw on THIS sheet (a mode with no held length: never drawn)
-    own: null   # hold check not run yet
-    simple: null   # hold check not run yet
+    own: {bending_length_m: [0.008, 0.04], areal_density_kg_m2: [0.06, 4.0], bending_time_s: [0.1, 0.6], fold: true, move: true}   # held at c = 0.008, 0.011, 0.014, 0.019, 0.024, 0.031, 0.04 of 0.008, 0.011, 0.014, 0.019, 0.024, 0.031, 0.04
+    simple: {bending_length_m: [0.008, 0.031], areal_density_kg_m2: [0.06, 4.0], bending_time_s: [0.1, 0.6], fold: true, move: true}   # held at c = 0.008, 0.011, 0.014, 0.019, 0.024, 0.031 of 0.008, 0.011, 0.014, 0.019, 0.024, 0.031, 0.04
   # Density and bending time do not change whether a fold holds (gravity torque and stiffness both scale
   # with w; tau only damps): their whole training ranges are allowed wherever a bending length is.

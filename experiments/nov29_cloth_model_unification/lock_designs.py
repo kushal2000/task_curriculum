@@ -95,6 +95,11 @@ def c_max(h):
     return best
 
 
+def _on_centre(h) -> bool:
+    """The centre crease (x = 0 on the sheet): the simple hinge; every other crease is welded to emulate it."""
+    return abs(h.a[0]) < 1e-9 and abs(h.b[0]) < 1e-9
+
+
 def block(name, src_path, sheet, modes, simple_ok):
     L, W, T = sheet
     shape = FS.load_design(src_path, size=L, thickness=T, width=W)
@@ -111,10 +116,11 @@ def block(name, src_path, sheet, modes, simple_ok):
         out.append(f"  {h.child}: {{parent: {h.parent}, a: [{g(h.a[0])}, {g(h.a[1])}], b: [{g(h.b[0])}, {g(h.b[1])}], "
                    f"length: {g(math.hypot(dx, dy))}, angle_from_y_deg: {g(math.degrees(math.atan2(dx, dy)) % 180)}, "
                    f"factor: {g(shape.hinge_material_factor(h.child))}, correction: {corr}, "
-                   f"range_deg: [{g(lo)}, {g(hi)}], welded_in_simple: {str(simple_ok and h.child in FLAP_CREASES).lower()}}}")
+                   f"range_deg: [{g(lo)}, {g(hi)}], welded_in_simple: {str(simple_ok and not _on_centre(h)).lower()}}}")
     if simple_ok:
         box2 = FS.load_design(DESIGNS / "box2-top-both.yaml", size=L, thickness=T, width=W)
-        out.append(f"simple_hinge: {{free: r_in, factor: {g(box2.hinge_material_factor(box2.hinges[0].child))}, "
+        free = next(h.child for h in shape.hinges if _on_centre(h))
+        out.append(f"simple_hinge: {{free: {free}, factor: {g(box2.hinge_material_factor(box2.hinges[0].child))}, "
                    f"correction: {CORR.get('box2-top-both', 1.0)}}}   # box2-top-both's centre crease on this sheet")
     out.append("allowed:   # what training may draw on THIS sheet (a mode with no held length: never drawn)")
     for mode, h in modes:
@@ -134,11 +140,53 @@ def block(name, src_path, sheet, modes, simple_ok):
     return "\n".join(head + ["locked:"] + [("  " + x) if not x.startswith("#") else ("  " + x) for x in out[3:]]) + "\n"
 
 
+def refresh(folder: Path, sets=None) -> None:
+    """Rewrite every locked file's block from the locked-set hold checks (<set>_<own|box2-top-both>_c*.csv in
+    ``folder``, one startup per set): the sheet is the file's own locked geometry, matched to the CSV rows by it.
+    ``sets``: which locked sets (default the three of SETS); a set not in SETS (build_locked_families.py) is its own
+    crease source -- each file's plates / hinges are read from the file itself."""
+    for set_name in sets or SETS:
+        fam = SETS.get(set_name, "self")
+        def rows(mode):
+            out = defaultdict(dict)
+            for f in sorted(glob.glob(str(folder / f"{set_name}_{mode}_c*.csv"))):
+                c = float(re.search(r"_c([0-9.]+)\.csv$", f).group(1))
+                for r in csv.DictReader(open(f)):
+                    if r["alive"] == "1" and r["hand_near"] == "0" and float(r["start_open_deg"]) < 5.0:
+                        out[(round(float(r["length"]), 5), round(float(r["width"]), 5), round(float(r["slab"]), 6))][c] = \
+                            r["holds"] == "1"
+            return out
+        own, sim = rows("own"), rows("box2-top-both")
+        d = DESIGNS / set_name
+        n = n_own = n_sim = 0
+        for p in sorted(d.glob("*.yaml")):
+            y = yaml.safe_load(p.read_text())
+            G = y["locked"]["geometry"]
+            sheet = (G["length"], G["width"], G["thickness"])
+            key = (round(sheet[0], 5), round(sheet[1], 5), round(sheet[2], 6))
+            idx = int(re.search(r"_(\d{4})-", p.name).group(1))
+            src = (DESIGNS / "box2-top-both.yaml" if fam is None else p if fam == "self"
+                   else DESIGNS / fam / f"{fam}_{idx:03d}-top-both.yaml")
+            modes = [("own", own.get(key))] + ([] if fam is None else [("simple", sim.get(key))])
+            text = p.read_text()
+            head = text[: text.index("# --- locked instance")].rstrip() + "\n"
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(head + block(y["name"], src, sheet, modes, fam is not None))
+            os.replace(tmp, p)
+            n += 1; n_own += own.get(key) is not None; n_sim += sim.get(key) is not None
+        print(f"{set_name}: {n} files refreshed; own holds for {n_own}, simple holds for {n_sim}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--holds", default=str(REPO / "outputs/audits/fold_hold_variants"))
+    ap.add_argument("--refresh", action="store_true", help="update the locked folders' holds from locked-set CSVs")
+    ap.add_argument("--sets", nargs="+", default=None, help="with --refresh: the locked sets to update (default: SETS)")
     a = ap.parse_args()
     folder = Path(a.holds)
+    if a.refresh:
+        refresh(folder, a.sets)
+        return
     data, sheet_of = {}, {}
     for fam in ("2strips_any_1000", "2flaps_any_1000"):
         own, s_own = read(folder, fam, "own")
