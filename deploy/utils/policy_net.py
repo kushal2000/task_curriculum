@@ -15,7 +15,7 @@ Two kinds of network, told apart by the checkpoint itself (checkpoint_kind):
 |------------|--------------------------------------------|----------------------------------------|-----------------|
 | keypoints  | rl_games SAPG (+ policy.config, expl_coef) | (134,) observation.build_keypoints_obs | KeypointNet     |
 | pointcloud | a distilled student: {model, env, ...}     | (proprio, points, mask), see           | pointcloud_net. |
-|            |                                            | rigid2deform/pc_obs.py                 | PointCloudNet   |
+|            | or an RL-tuned one: rl_games + <name>.json | rigid2deform/pc_obs.py                 | PointCloudNet   |
 
 Both run on the CPU, one thread, one robot; both are LSTMs (net.reset() at an episode's start). Both
 networks are the training code's own, loaded by path (training_module): player.py, distillation/student.py.
@@ -76,7 +76,9 @@ def load_policy_net(cfg, num_actions: int, kinds: tuple[str, ...] = KINDS):
     if kind not in kinds:
         raise SystemExit(f"[policy_net] {path.name} is a {kind} policy; this loop runs {' | '.join(kinds)}")
     if kind == "pointcloud":
-        from .pointcloud_net import PointCloudNet
+        from .pointcloud_net import PointCloudNet, from_rl, is_rl_checkpoint
+        if is_rl_checkpoint(ckpt):                       # RL-tuned: converted, its env from <name>.json
+            ckpt = from_rl(ckpt, path)
         return PointCloudNet(ckpt, num_actions)
     return KeypointNet(path, repo_path(cfg.policy.config), cfg.policy.expl_coef, num_actions)
 

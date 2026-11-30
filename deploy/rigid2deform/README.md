@@ -19,7 +19,7 @@ parts:
 | [config.yaml](config.yaml) | every setting, complete (not an overlay of SimToolReal's) |
 | `spec/` | the fold spec json + the robot URDF with the real joint limits |
 | `objects/` | the plate meshes |
-| `policy/` | the fold checkpoints; `policy/pc/`: the point-cloud ones (+ the golden file of `check_pointcloud_net.py`). `deploy/utils/policy_net.py` tells the two kinds apart by the file, and the kind picks the perception and the loop |
+| `policy/` | the fold checkpoints; `policy/pc/stage 1/`, `stage 2/`: the point-cloud ones (+ in stage 1 the golden files of `check_pointcloud_net.py`). `deploy/utils/policy_net.py` tells the two kinds apart by the file, and the kind picks the perception and the loop |
 | `checks/` | the spec exporter, and the check of fold.py against the training code |
 
 Every node reads config.yaml: run.py and policy.py directly, the shared nodes because run.py passes them
@@ -34,13 +34,26 @@ the network (`policy.default_checkpoint`):
 
 | mode | perception | default network |
 |---|---|---|
-| `pc_label` | point cloud (`perception/pc_node.py`), the reference | `policy/pc/rigidcloth_pc_label_noiseDR_dagger.pth` |
-| `pc_goal` | point cloud, the goal | `policy/pc/rigidcloth_pc_goal_dagger.pth` |
+| `pc_label` | point cloud (`perception/pc_node.py`), the reference | `policy/pc/stage 1/rigidcloth_pc_label_noiseDR_dagger.pth` |
+| `pc_goal` | point cloud, the goal | `policy/pc/stage 1/rigidcloth_pc_goal_dagger.pth` |
 | `foundationpose` | two plates (`deploy/nodes/perception.py`) | `policy/flat7RW_base.pth` |
 | `cotracker` | a cloth, `object.name=[cloth]` (`perception/cotracker_node.py`) | `policy/flat7RW_base.pth` |
 
 Give perception/main.py and run.py the same `mode` (or set it in config.yaml). A `policy.checkpoint` given
 on the command line must be of the mode's kind (and point-cloud mode): policy.py refuses another.
+
+A point-cloud network also says how many live points it takes (`obs.pointcloud.n_points`: 1024, or 512
+for `*_512_*`) and from which cameras (`cameras`: both, or only the left one, left_camera_nov7, for
+`*_1cam_*`; training calls them a = left, b = right). The points need nothing: pc_node.py always sends up
+to 1024 and policy.py takes a random 512. The cameras are `perception.pointcloud.cameras`: `[left, right]`
+(both, the default) or `[left]`, perception/main.py's only, e.g.
+
+    python deploy/rigid2deform/perception/main.py mode=pc_goal perception.pointcloud.cameras=[left]
+    python deploy/rigid2deform/run.py mode=pc_goal \
+        "policy.checkpoint=deploy/rigid2deform/policy/pc/stage 2/rigidcloth_pc_goal_1cam_512_noiseDR_dagger.pth"
+
+The node says its cameras in every message; policy.py refuses a cloud from other cameras than its
+network's at the first one, before any target.
 
 ## Objects and perception
 
@@ -59,8 +72,8 @@ perception/pc_node.py instead, in the foundationstereo environment for either `d
 `.venv_deploy`'s OpenCV cannot); `perception.source=fake`: `perception/pc_fake_node.py`, a still flat sheet.
 
 At its start, the non-live group of points the network gets from step 12 on, which the mode says
-(`pc_label`: the reference | `pc_goal`: the goal; the network's own, `pc_args.goal`, training's names
-`first` | `scene`, must agree):
+(`pc_label`: the reference | `pc_goal`: the goal; the network's own, `obs.pointcloud.goal`, training's
+names `label` | `goal_fixed`, must agree):
 
 Both from the flat cloth (the robot at home, hands away, nothing touching the cloth at table height:
 keep it 1 cm from the tape): SPACE in the window freezes both cameras, then ONE click on the half that

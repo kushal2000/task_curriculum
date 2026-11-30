@@ -2,8 +2,7 @@
 
 From pc_deploy_handoff (2026-11-17): pc_student_ref.py's featurisation, the training code's
 scene_pointcloud.py (branch pc_round2). The network is deploy/utils/pointcloud_net.py (training's
-StudentNet); the robot's own
-103 numbers, deploy/utils/observation.py build_proprio.
+StudentNet); the robot's own 103 numbers, deploy/utils/observation.py build_proprio.
 
     check_supported(net.cloud, net.point_dim)            # once, at load
     points, mask = featurize(live_base, net.cloud, ref_base, ref_moving)   # mode label
@@ -15,12 +14,22 @@ points labelled by half) or goal (rigidcloth_pc_goal_*: the folded sheet). net.c
 env obs.pointcloud (training's names; pointcloud_net.py converts a checkpoint saved before 11-19): goal
 label = mode label, goal_fixed = mode goal (goal_any, the shape at any yaw: not built here); mode_of
 translates, and only it and labels_of (training's PointCloudSetup.labels as is) see training's names.
-Supported so far, no fk points. The cloud is the
-live group, then one of the other two:
+Supported so far, no fk points.
+
+What the checkpoint's cloud also says, and who follows it:
+  n_points  the live group's slots (1024, or 512 ...; at most N_POINTS). The perception node sends at
+            most N_POINTS whatever the network; policy.py takes a random n_points of them (live_points),
+            as training draws n_points of what the cameras see: the node needs not know
+  cameras   which cameras the live cloud comes from (training's names: a = the left camera,
+            left_camera_nov7, b = the right one; no key: both). cameras_of translates them to ours, left |
+            right; the perception node takes config.yaml perception.pointcloud.cameras and says which it
+            used in every message; policy.py refuses a mismatch
+
+The cloud is the live group, then one of the other two:
 
 | group     | slots | label                       | mode  | what                                              |
 |-----------|-------|-----------------------------|-------|---------------------------------------------------|
-| live      | 1024  | live                        | both  | what both cameras see in the box now: cloth, hand, |
+| live      | n_pts | live                        | both  | what both cameras see in the box now: cloth, hand, |
 |           |       |                             |       | arm                                               |
 | reference | 192   | ref_moving / ref_stationary | label | the flat cloth alone, each point labelled by the  |
 |           |       |                             |       | half it is on (moving = the half folded over)     |
@@ -52,7 +61,10 @@ CENTRE_BASE = CENTRE_ENV - ROOT_ENV                                          # (
 BOX_LO_BASE = np.array([-BOX_HALF_X, BOX_Y_NEAR - BOX_DEPTH, TABLE_Z_ENV - BOX_BELOW]) - ROOT_ENV
 BOX_HI_BASE = np.array([BOX_HALF_X, BOX_Y_NEAR, np.inf]) - ROOT_ENV
 SCALE = 10.0
-N_POINTS, N_REF = 1024, 192
+N_POINTS, N_REF = 1024, 192   # the most live points the perception node sends; the non-live group's slots
+CAMERAS = ("left", "right")   # the cameras, in this order (the first one taken is the node's main camera)
+#: obs.pointcloud.cameras (training's names) -> ours
+CAMERA_OF_TRAINING = {"a": "left", "b": "right"}
 
 
 def labels_of(pc: dict) -> tuple[str, ...]:
@@ -82,11 +94,50 @@ def mode_of(pc: dict) -> str:
     return mode
 
 
+def n_live(pc: dict) -> int:
+    """The live group's slots."""
+    return int(pc.get("n_points", N_POINTS))
+
+
+def cameras_of(pc: dict) -> tuple[str, ...]:
+    """The cameras the live cloud came from in training, our names in CAMERAS' order: ('left', 'right')
+    when the cloud does not say (every checkpoint before cameras was added). SystemExit for a name not in
+    CAMERA_OF_TRAINING."""
+    names = pc.get("cameras")
+    if names is None:
+        return CAMERAS
+    names = tuple(names)                                  # "a", "ab", ["a", "b"]: letters / items
+    if not names or any(n not in CAMERA_OF_TRAINING for n in names):
+        raise SystemExit(f"[pc_obs] obs.pointcloud.cameras={pc.get('cameras')!r}: some of {list(CAMERA_OF_TRAINING)}")
+    ours = {CAMERA_OF_TRAINING[n] for n in names}
+    return tuple(c for c in CAMERAS if c in ours)
+
+
+def config_cameras(cfg) -> tuple[str, ...]:
+    """config.yaml perception.pointcloud.cameras, checked: some of CAMERAS (returned in that order), each
+    with its file in perception.pointcloud.extrinsics."""
+    pc = cfg.perception.pointcloud
+    names = tuple(str(c) for c in pc.cameras)
+    known = [c for c in CAMERAS if c in pc.extrinsics]
+    if not names or len(set(names)) != len(names) or any(n not in known for n in names):
+        raise SystemExit(f"[pc_obs] perception.pointcloud.cameras={list(names)}: some of {known} (the cameras "
+                         "with a file in perception.pointcloud.extrinsics), e.g. [left, right] or [left]")
+    return tuple(c for c in CAMERAS if c in names)
+
+
+def live_points(xyz: np.ndarray, pc: dict, rng: np.random.Generator) -> np.ndarray:
+    """The live cloud as the network takes it: a random n_live(pc) of xyz when it has more (the node's
+    order may follow the voxel grid: its first ones would be one part of the scene), else xyz as is."""
+    n = n_live(pc)
+    return xyz if len(xyz) <= n else xyz[rng.choice(len(xyz), n, replace=False)]
+
+
 def check_supported(pc: dict, point_dim: int) -> None:
     """SystemExit unless the checkpoint's cloud is one this file builds, the network's width agreeing."""
     mode_of(pc)
-    if int(pc.get("fk_points", 0)) > 0 or int(pc.get("n_points", N_POINTS)) != N_POINTS:
-        raise SystemExit(f"[pc_obs] supported: no fk points, {N_POINTS} points; the checkpoint has {pc}")
+    cameras_of(pc)
+    if int(pc.get("fk_points", 0)) > 0 or not 0 < n_live(pc) <= N_POINTS:
+        raise SystemExit(f"[pc_obs] supported: no fk points, at most {N_POINTS} live points; the checkpoint has {pc}")
     if point_dim != 3 + len(labels_of(pc)):
         raise SystemExit(f"[pc_obs] the network takes {point_dim} numbers per point, {pc} gives {3 + len(labels_of(pc))}")
 
@@ -97,7 +148,8 @@ def featurize(live_base: np.ndarray, pc: dict, ref_base: np.ndarray | None = Non
     """(M, D) float32 points and (M,) bool mask, groups in training's order and sizes (the table above).
 
     live_base (K, 3): the live cloud in the robot base frame, already cropped, table-free and
-        downsampled; K <= N_POINTS (more are cut off, missing slots masked; non-finite rows masked).
+        downsampled; K <= n_live(pc) (more are cut off: live_points first; missing slots masked;
+        non-finite rows masked).
     mode label: ref_base (R, 3) + ref_moving (R,) bool: the reference cloth cloud and which half each
         point is on. mode goal: goal_base (R, 3): the goal cloud. R <= N_REF. None = the whole group
         masked (training: the policy steps before ref_step).
@@ -112,7 +164,7 @@ def featurize(live_base: np.ndarray, pc: dict, ref_base: np.ndarray | None = Non
                        np.concatenate([np.isfinite(xyz).all(-1), np.zeros(pad, bool)]),
                        np.concatenate([lab, np.zeros(pad, int)])))
 
-    put(live_base, 0, N_POINTS)
+    put(live_base, 0, n_live(pc))
     if mode_of(pc) == "label":
         lab = None if ref_base is None else np.where(np.asarray(ref_moving, bool)[:len(ref_base)], 1, 2)
         put(ref_base, 0 if lab is None else lab, N_REF)

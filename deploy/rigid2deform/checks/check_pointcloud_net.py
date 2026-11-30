@@ -14,10 +14,11 @@ The golden file (pc_deploy_handoff/make_golden.py, run on the cluster with the T
              states (the golden's proprio is random numbers, so step 3 does not cover it)
   5. time    one net.act per step at 1 thread (as policy.py runs it), median / p99 over 300 steps
 
-Exits non-zero on any mismatch. With no arguments: every checkpoint in GOLDENS that is in policy/pc/.
+Exits non-zero on any mismatch. With no arguments: every checkpoint in GOLDENS that is in policy/pc/stage 1/.
+The stage 2 checkpoints have no golden file.
 
     .venv_deploy/bin/python deploy/rigid2deform/checks/check_pointcloud_net.py \
-        [--checkpoint deploy/rigid2deform/policy/pc/<name>.pth --golden deploy/rigid2deform/policy/pc/golden_<x>.npz]
+        [--checkpoint "deploy/rigid2deform/policy/pc/stage 1/<name>.pth" --golden "deploy/rigid2deform/policy/pc/stage 1/golden_<x>.npz"]
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from deploy.utils.robot_model import load_robot_model                           
 from deploy.utils.spec import load_spec                                                 # noqa: E402
 
 CONFIG = HERE.parent / "config.yaml"
-PC = "deploy/rigid2deform/policy/pc"
+PC = "deploy/rigid2deform/policy/pc/stage 1"
 ACTION_TOL = 1e-4
 POINT_TOL = 1e-6
 # checkpoint -> its golden file (pc_deploy_handoff; the checkpoints' weights = the handoff's)
@@ -152,7 +153,7 @@ def check_one(checkpoint: str, golden: str) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--checkpoint", help="default: every checkpoint of GOLDENS in policy/pc/")
+    ap.add_argument("--checkpoint", help="default: every checkpoint of GOLDENS in policy/pc/stage 1/")
     ap.add_argument("--golden")
     args = ap.parse_args()
     if (args.checkpoint is None) != (args.golden is None):

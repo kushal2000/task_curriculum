@@ -27,7 +27,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))    # repo root, for deploy.*
-from deploy.rigid2deform.pc_obs import BOX_HI_BASE, BOX_LO_BASE, N_POINTS, N_REF   # noqa: E402
+from deploy.rigid2deform.pc_obs import BOX_HI_BASE, BOX_LO_BASE, N_POINTS, N_REF, config_cameras   # noqa: E402
 from deploy.rigid2deform.mode import cloud_mode, resolve                     # noqa: E402
 from deploy.rigid2deform.fold import quat_to_mat                             # noqa: E402
 from deploy.utils.config import load_config                                  # noqa: E402
@@ -72,6 +72,7 @@ def main() -> None:
     mode = cloud_mode(resolve(cfg))
     if mode is None:
         raise SystemExit(f"[pc_fake_node] mode={cfg.mode} is not a point-cloud mode (pc_label | pc_goal)")
+    cameras = config_cameras(cfg)          # said in every message, as pc_node.py (no camera is opened)
     sheet, moving, folded = sheet_points(size, cfg.perception.fake_pose_base)
     inside = crop_mask(sheet)
     if not inside.all():
@@ -100,7 +101,7 @@ def main() -> None:
             if len(live) > N_POINTS:
                 live = live[rng.choice(len(live), N_POINTS, replace=False)]
             live = live + rng.normal(0.0, NOISE_M, live.shape)
-            send_cloud(pub, seq, t, live, depth="fake", t_cams=[t], **fields)
+            send_cloud(pub, seq, t, live, depth="fake", t_cams=[t], cameras=list(cameras), **fields)
             seq += 1
             time.sleep(1.0 / hz)
     except KeyboardInterrupt:

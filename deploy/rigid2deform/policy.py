@@ -16,15 +16,18 @@ object_kp / goal_kp (4, 3) (the observed keypoints and their goals, base frame) 
 and recorder.
 
 task=fold, a point-cloud checkpoint (run_fold_cloud): a distilled point-cloud student. Its perception
-(perception/pc_node.py) sends point_cloud: the live cloud, at most 1024 points already sampled, base frame,
-t = its older camera frame; and in every message the same non-live group, taken once at the start, which
-one the checkpoint's mode says (pc_obs.mode_of):
+(perception/pc_node.py) sends point_cloud: the live cloud, at most 1024 points already sampled (a
+network with fewer live points, 512: a random n_points of them, pc_obs.live_points), base frame, t = its older camera
+frame, cameras = the ones it came from (perception's perception.pointcloud.cameras; they must be the
+checkpoint's, pc_obs.cameras_of: checked in the first message, before any target); and in every
+message the same non-live group, taken once at the start, which one the checkpoint's mode says
+(pc_obs.mode_of):
   label  the reference, the flat cloth alone (clicked corners -> each point's half): ref_xyz (R <= 192, 3)
          base frame, ref_moving (R,) bool (True = on the half that folds over)
   goal   the goal, the sheet folded by hand and photographed before the run (then unfolded where it
          was): goal_xyz (R <= 192, 3) base frame
 Each step: build_proprio (103) + pc_obs.featurize (live + that group, which the network gets only
-from step net.cloud ref_step on, 12: training masked it before) -> the network -> action_to_targets.
+from step ref_step on, 12: training masked it before) -> the network -> action_to_targets.
 There is no success test (no tracked sheet): the run stops on timeout (fold.timeout_steps),
 run.duration_s, a safety trip, or a stale joint_state / point_cloud (perception.max_age_s). Publishes
 joint_target, and goal_pose with a status line for the viewer (its pose: where the moving half lands,
@@ -198,9 +201,18 @@ def non_live_group(msg: dict, pc: dict) -> dict:
             "describe": f"goal {len(xyz)} points (the folded sheet)"}
 
 
+def check_cameras(pc: dict, cameras, where: str) -> None:
+    """SystemExit unless the live cloud comes from the cameras the checkpoint's was trained on."""
+    want = pc_obs.cameras_of(pc)
+    if tuple(cameras) != want:
+        raise SystemExit(f"[policy] {where}: the live cloud from camera(s) {list(cameras)}, the network was trained "
+                         f"on {list(want)}: give perception/main.py perception.pointcloud.cameras=[{','.join(want)}]")
+
+
 def run_fold_cloud(cfg, spec, model, net, pub) -> None:
     """task=fold with a point-cloud policy; see the docstring."""
     pc = net.cloud
+    n_live = pc_obs.n_live(pc)
     ref_step = int(pc["ref_step"])
     dt = spec["policy_dt"]
     max_steps = int(round(cfg.run.duration_s / dt))
@@ -214,13 +226,17 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
     print(f"[policy] fold (point cloud): waiting for robot.py ready (hand home) and {CLOUD_TOPIC} ...", flush=True)
     joints, cloud = wait_for_inputs(sub_state, sub_cloud, recv_object=lambda s: recv_cloud(s, newest=True),
                                     what=CLOUD_TOPIC)
+    # older recordings' messages carry no cameras: they all came from both
+    check_cameras(pc, cloud.get("cameras", pc_obs.CAMERAS), CLOUD_TOPIC)
     non_live = non_live_group(cloud, pc)   # frozen for the run: taken once, at the start
     ref_seq = cloud["seq"]
     centre, name = non_live["centre"], non_live["name"]   # goal_pose: where the moving half lands
     print(f"[policy] fold (point cloud, mode {pc_obs.mode_of(pc)}): {non_live['describe']}, the network gets it from "
-          f"step {ref_step}; live cloud {len(cloud['xyz'])} points", flush=True)
+          f"step {ref_step}; live cloud {len(cloud['xyz'])} points (the network takes {n_live}, camera(s) "
+          f"{', '.join(pc_obs.cameras_of(pc))})", flush=True)
 
     prev_targets = joints["q"].copy()
+    rng = np.random.default_rng()
     net.warm_up()
 
     stop_reason = "duration"
@@ -250,7 +266,7 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
             # 2. observation -> network -> targets
             proprio = build_proprio(spec, model, joints["q"], joints["dq"], prev_targets)
             group = non_live["group"] if step >= ref_step else {}
-            points, mask = pc_obs.featurize(cloud["xyz"], pc, **group)
+            points, mask = pc_obs.featurize(pc_obs.live_points(cloud["xyz"], pc, rng), pc, **group)
             action = net.act((proprio, points, mask))
             targets = action_to_targets(spec, prev_targets, action)
             prev_targets = targets
@@ -261,11 +277,11 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
             send(pub, "joint_target", {"seq": step, "t": now, "targets": targets})
             send(pub, "goal_pose", {
                 "seq": step, "t": now, "goal_index": 0, "pos": centre, "quat_wxyz": IDENTITY,
-                "cloud_points": int(mask[:pc_obs.N_POINTS].sum()), "cloud_seq": cloud["seq"],
+                "cloud_points": int(mask[:n_live].sum()), "cloud_seq": cloud["seq"],
                 "cloud_age": age(cloud), "reference_in": bool(step >= ref_step), "reference_seq": ref_seq,
-                "status": (f"point-cloud policy · live cloud **{int(mask[:pc_obs.N_POINTS].sum())}** points, "
+                "status": (f"point-cloud policy · live cloud **{int(mask[:n_live].sum())}** points, "
                            f"{1000 * age(cloud):.0f} ms old · {name} "
-                           f"{int(mask[pc_obs.N_POINTS:].sum()) if step >= ref_step else 0} points "
+                           f"{int(mask[n_live:].sum()) if step >= ref_step else 0} points "
                            f"({'in' if step >= ref_step else f'from step {ref_step}'}) · no success test")})
 
             t_next = wait_step(t_next, dt, step)   # -> 60 Hz

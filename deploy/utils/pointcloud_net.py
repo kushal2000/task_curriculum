@@ -17,11 +17,23 @@ cloud and how it becomes the network's input is the task's: rigid2deform/pc_obs.
 A checkpoint is {model (state dict), env (the env settings it was trained with, training's
 student_env: obs.pointcloud = the cloud's goal, n_points, ref_step, fk_points; the DR groups), net_args, ...};
 one saved before 2026-11-19 has pc_args instead of env, converted on load by training's own
-legacy_env_overrides (old goal names first / scene / shape = label / goal_fixed / goal_any). The SAPG block embedding is already folded into rnn.bias_ih_l0. The auxiliary head
-(training only) may be missing from the file (the pc_deploy_handoff copies have it stripped).
+legacy_env_overrides (old goal names first / scene / shape = label / goal_fixed / goal_any). The SAPG
+block embedding is already folded into rnn.bias_ih_l0. The auxiliary head (training only) may be missing
+from the file (the pc_deploy_handoff copies have it stripped). net_args with n_live: training's
+SplitStudentNet (the live cloud and the goal cloud, one PointNet each).
+
+An RL-tuned one (rl_games SAPG, training's pc_rl.py pc_actor_critic: {0: {model: a2c_network.*, epoch, ...}})
+is converted by training's own pc_rl.student_from_rl / net_args_from_layout (from_rl, as pc_rl.load_student_any
+does); its env settings come from <checkpoint>.json beside it, a copy of the run's student_env.json
+({"env": ..., "layout": ...}; a pc_args.json, {"pc_args": ...}, works too), since rl_games saves none.
 """
 
 from __future__ import annotations
+
+import json
+import sys
+from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -29,6 +41,54 @@ import torch
 from .policy_net import training_module
 
 STUDENT_PY = "isaacsimenvs/scripts/distillation/student.py"
+PC_RL_PY = "isaacsimenvs/scripts/distillation/pc_rl.py"
+_STUDENT_PACKAGE_NAME = "isaacsimenvs.scripts.distillation.student"   # how pc_rl.py imports student.py
+
+
+@lru_cache(maxsize=None)
+def _student():
+    return training_module(STUDENT_PY, "_pc_student")
+
+
+def _pc_rl():
+    """training's pc_rl.py, loaded by path. It imports student.py by its package name, which would import
+    the isaacsimenvs package (Isaac Lab): while it loads, that name is the student.py loaded by path. Its
+    rl_games imports are inside the functions the conversion does not call."""
+    saved = sys.modules.get(_STUDENT_PACKAGE_NAME)
+    sys.modules[_STUDENT_PACKAGE_NAME] = _student()
+    try:
+        return training_module(PC_RL_PY, "_pc_rl")
+    finally:
+        if saved is None:
+            sys.modules.pop(_STUDENT_PACKAGE_NAME, None)
+        else:
+            sys.modules[_STUDENT_PACKAGE_NAME] = saved
+
+
+def is_rl_checkpoint(ckpt) -> bool:
+    """An rl_games checkpoint of training's point-cloud actor (pc_rl.py), not a distilled student."""
+    inner = ckpt.get(0, ckpt) if isinstance(ckpt, dict) else {}
+    return isinstance(inner, dict) and "a2c_network.pointnet.out.0.weight" in inner.get("model", {})
+
+
+def from_rl(ckpt: dict, path: Path) -> dict:
+    """An RL-tuned checkpoint as a student's {model, env | pc_args, net_args, ...}, as training's
+    pc_rl.load_student_any makes it, its env settings from <path>.json (the run's student_env.json or
+    pc_args.json, copied: the deploy PC has the checkpoint without its run directory)."""
+    side = Path(path).with_suffix(".json")
+    if not side.exists():
+        raise SystemExit(f"[policy_net] {Path(path).name} is an RL-tuned point-cloud policy (rl_games): it needs the "
+                         f"env settings it was trained with, {side.name} beside it = a copy of student_env.json "
+                         f"(or pc_args.json) from its training run's directory")
+    meta = json.loads(side.read_text())
+    if "env" not in meta and "pc_args" not in meta:
+        raise SystemExit(f"[policy_net] {side}: neither env (student_env.json) nor pc_args (pc_args.json)")
+    pc_rl = _pc_rl()
+    inner = ckpt.get(0, ckpt)
+    settings = {"env": meta["env"]} if "env" in meta else {"pc_args": meta["pc_args"]}
+    return {"model": pc_rl.student_from_rl(inner["model"]), **settings,
+            "net_args": pc_rl.net_args_from_layout(meta.get("layout", {})), "iter": inner.get("epoch"),
+            "from_rl": True}
 
 
 class PointCloudNet:
@@ -44,9 +104,9 @@ class PointCloudNet:
 
     def __init__(self, ckpt: dict, num_actions: int) -> None:
         if "env" not in ckpt and "pc_args" not in ckpt:
-            raise SystemExit("[policy_net] an rl_games point-cloud checkpoint (no env / pc_args, e.g. an RL-tuned "
-                             "one): not supported yet; it needs converting (pc_rl.load_student_any)")
-        student = training_module(STUDENT_PY, "_pc_student")
+            raise SystemExit("[policy_net] a point-cloud checkpoint with no env / pc_args (an RL-tuned one goes "
+                             "through from_rl first)")
+        student = _student()
         if "env" in ckpt:
             self.env = ckpt["env"]
         else:
@@ -64,7 +124,12 @@ class PointCloudNet:
         if n_out != num_actions:
             raise SystemExit(f"[policy_net] the checkpoint has {n_out} actions, the robot {num_actions}")
         aux_dim = int(state["aux.2.weight"].shape[0]) if "aux.2.weight" in state else 1   # 1: unused
-        self.model = student.StudentNet(self.n_proprio, n_out, self.point_dim, aux_dim, **ckpt.get("net_args", {}))
+        net_args = dict(ckpt.get("net_args", {}))
+        if "n_live" in net_args and int(net_args["n_live"]) != int(self.cloud.get("n_points", 1024)):
+            raise SystemExit(f"[policy_net] a split network of {net_args['n_live']} live points, its cloud has "
+                             f"{self.cloud.get('n_points')}")
+        cls = student.SplitStudentNet if "n_live" in net_args else student.StudentNet   # as student_player.py
+        self.model = cls(self.n_proprio, n_out, self.point_dim, aux_dim, **net_args)
         missing, unexpected = self.model.load_state_dict({k: v.float() for k, v in state.items()}, strict=False)
         missing = [k for k in missing if not k.startswith("aux.")]
         if missing or unexpected:

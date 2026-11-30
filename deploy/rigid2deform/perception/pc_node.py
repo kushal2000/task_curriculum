@@ -1,4 +1,4 @@
-"""The point-cloud policies' perception node: both D415s -> the live cloud the policy sees -> point_cloud.
+"""The point-cloud policies' perception node: the D415s -> the live cloud the policy sees -> point_cloud.
 
 Usually started by perception/main.py (mode pc_label | pc_goal); on its own:
 
@@ -7,6 +7,12 @@ Usually started by perception/main.py (mode pc_label | pc_goal); on its own:
 
 Runs in the foundationstereo environment (pyrealsense2, TensorRT, torch, cv2 with a window; + pyzmq);
 .venv_deploy's cv2 cannot open the window. Every setting: config.yaml perception.pointcloud.
+
+The cameras: perception.pointcloud.cameras, left | right (pc_obs.CAMERAS), each with its file in
+perception.pointcloud.extrinsics. [left, right] for the two-camera networks, [left] for the one-camera
+ones (their checkpoint's obs.pointcloud.cameras: training's a = left); only those are opened, for the
+reference / goal too (clicked in the first one's window), and every message says which (cameras):
+policy.py refuses a cloud from other cameras than its network's.
 
 First the non-live group of points, which config.yaml's mode says (pc_label | pc_goal; pc_ref_goal.py), in a
 window with the first camera's image; nothing is sent before it is accepted, then every point_cloud
@@ -35,11 +41,12 @@ camera's newest frameset:
   6. the table's rim: a point at most table_rim_band_m above the table top and within table_rim_m of the
      box's side walls is dropped whatever its colour (the board's edge, its tape, the robot light's glow:
      Nov 19, 7 of the 1024 sent points; with 3 cm, 0.6). The arm and the hand, higher, stay
-then both cameras' points together -> one per voxel_m voxel -> no lone ones (a voxel with fewer than
+then the cameras' points together -> one per voxel_m voxel -> no lone ones (a voxel with fewer than
 outlier_min_neighbours others within outlier_radius_m: raw depth's noise over the black board and its
 flying pixels around the hand; a surface has ~25) -> at most pc_obs.N_POINTS (1024) at
 random -> point_cloud (deploy/utils/link.py send_cloud; t = the older camera frame's time, so the policy
-sees how old it is). The hand and the arm stay in the cloud: training's cloud has them.
+sees how old it is; a network with fewer live points, 512, takes a random n_points of them itself). The
+hand and the arm stay in the cloud: training's cloud has them.
 
 For the viewer: camera_image at perception.image_hz = the first camera's image with the sent points drawn
 on it (green) and the reference (its outline, fold line, points: orange moving, blue stationary); with perception.frame_stream every frame of the first camera goes out as camera_frame too
@@ -60,7 +67,8 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))    # repo root, for deploy.*
 from deploy.rigid2deform.perception import pc_ref_goal                                       # noqa: E402
-from deploy.rigid2deform.pc_obs import BOX_HI_BASE, BOX_LO_BASE, N_POINTS, ROOT_ENV, TABLE_Z_ENV   # noqa: E402
+from deploy.rigid2deform.pc_obs import (BOX_HI_BASE, BOX_LO_BASE, N_POINTS, ROOT_ENV, TABLE_Z_ENV,  # noqa: E402
+                                        config_cameras)
 from deploy.rigid2deform.mode import cloud_mode, resolve                               # noqa: E402
 from deploy.utils.config import load_config, repo_path                                  # noqa: E402
 from deploy.utils.depth_camera import (DepthCamera, FoundationStereo, color_at, depth_edges,  # noqa: E402
@@ -218,9 +226,10 @@ def main() -> None:
     if depth == "foundationstereo":
         print(f"[pc_node] loading FoundationStereo ({pc.fs_engine}) ...", flush=True)
         fs = FoundationStereo(pc.foundationstereo_dir, pc.fs_engine)
-    cams = [CloudCamera(repo_path(e), depth, cfg) for e in pc.extrinsics]
-    for c in cams:
-        print(f"[pc_node] {c.dev.name} {c.dev.serial} ({c.name}): {p.camera_width}x{p.camera_height} at "
+    names = config_cameras(cfg)
+    cams = [CloudCamera(repo_path(pc.extrinsics[n]), depth, cfg) for n in names]
+    for n, c in zip(names, cams):
+        print(f"[pc_node] {n} camera: {c.dev.name} {c.dev.serial} ({c.name}): {p.camera_width}x{p.camera_height} at "
               f"{p.camera_fps} fps, depth {depth}"
               + (f" (filters {list(pc.raw_filters) or 'none'})" if fs is None else
                  f" (FoundationStereo {fs.width}x{fs.height}, baseline {1000 * c.dev.baseline:.1f} mm)"),
@@ -251,7 +260,8 @@ def main() -> None:
     seq, last_t, t_image = 0, None, 0.0
     report = {"t": time.time(), "steps": 0, "times": {}, "counts": {}, "voxels": 0, "sent": 0, "age": 0.0}
     print(f"[pc_node] point_cloud on port {cfg.bus[CLOUD_PORT]}, at most {pc.rate_hz:g} Hz, "
-          f"{N_POINTS} points, voxel {1000 * pc.voxel_m:g} mm. Ctrl-C stops.", flush=True)
+          f"{N_POINTS} points from camera(s) {', '.join(names)}, voxel {1000 * pc.voxel_m:g} mm. Ctrl-C stops.",
+          flush=True)
     try:
         while True:
             t_start = time.perf_counter()
@@ -264,7 +274,8 @@ def main() -> None:
             xyz = vox if len(vox) <= N_POINTS else vox[rng.choice(len(vox), N_POINTS, replace=False)]
 
             t_frames = [f.t for f in frames]
-            send_cloud(pub, seq, min(t_frames), xyz, depth=depth, t_cams=t_frames, **ref_fields)
+            send_cloud(pub, seq, min(t_frames), xyz, depth=depth, t_cams=t_frames, cameras=list(names),
+                       **ref_fields)
             seq += 1
             report["steps"] += 1
             report["voxels"] += len(vox)
