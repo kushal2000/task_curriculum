@@ -41,12 +41,19 @@ camera's newest frameset:
   6. the table's rim: a point at most table_rim_band_m above the table top and within table_rim_m of the
      box's side walls is dropped whatever its colour (the board's edge, its tape, the robot light's glow:
      Nov 19, 7 of the 1024 sent points; with 3 cm, 0.6). The arm and the hand, higher, stay
-then the cameras' points together -> one per voxel_m voxel -> no lone ones (a voxel with fewer than
-outlier_min_neighbours others within outlier_radius_m: raw depth's noise over the black board and its
-flying pixels around the hand; a surface has ~25) -> at most pc_obs.N_POINTS (1024) at
-random -> point_cloud (deploy/utils/link.py send_cloud; t = the older camera frame's time, so the policy
-sees how old it is; a network with fewer live points, 512, takes a random n_points of them itself). The
-hand and the arm stay in the cloud: training's cloud has them.
+then the cameras' points together -> one per voxel_m voxel -> at most pc_obs.N_POINTS (1024) of them at
+random that are not lone (a voxel with fewer than outlier_min_neighbours others within outlier_radius_m:
+raw depth's noise over the black board and its flying pixels around the hand; a surface has ~25) and,
+with manipuland_only, not the robot's (below): sample_cloud tests the voxels in a random order only until
+N_POINTS pass, the same draw as testing them all -> point_cloud (deploy/utils/link.py send_cloud; t = the older camera
+frame's time, so the policy sees how old it is; a network with fewer live points, 512, takes a random
+n_points of them itself).
+
+The hand and the arm stay in the cloud (training's cloud has them), unless perception.pointcloud.manipuland_only
+(networks trained on the cloth alone): then every point within robot_margin_m of the robot's surface is
+dropped (deploy/utils/robot_points.py), the robot posed at the joint angles nearest each camera frame's
+time (robot.py's joint_state, 200 Hz, read without waiting). No joint_state within MAX_JOINT_GAP_S of a
+frame: that cloud is not sent (the policy then stops on a stale cloud) and the report says so.
 
 For the viewer: camera_image at perception.image_hz = the first camera's image with the sent points drawn
 on it (green) and the reference (its outline, fold line, points: orange moving, blue stationary); with perception.frame_stream every frame of the first camera goes out as camera_frame too
@@ -60,9 +67,12 @@ import json
 import sys
 import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))    # repo root, for deploy.*
@@ -71,15 +81,22 @@ from deploy.rigid2deform.pc_obs import (BOX_HI_BASE, BOX_LO_BASE, N_POINTS, ROOT
                                         config_cameras)
 from deploy.rigid2deform.mode import cloud_mode, resolve                               # noqa: E402
 from deploy.utils.config import load_config, repo_path                                  # noqa: E402
+from deploy.utils.robot_points import RobotSurface                                      # noqa: E402
+from deploy.utils.spec import load_spec                                                 # noqa: E402
 from deploy.utils.depth_camera import (DepthCamera, FoundationStereo, color_at, depth_edges,  # noqa: E402
                                        pixel_rays, transform, valid_depth, voxel_downsample)
-from deploy.utils.link import (CLOUD_PORT, FRAME_PORT, encode_jpeg, open_publisher, send,     # noqa: E402
-                               send_cloud, send_frame)
+from deploy.utils.link import (CLOUD_PORT, FRAME_PORT, encode_jpeg, open_publisher, open_subscriber,  # noqa: E402
+                               recv_latest, send, send_cloud, send_frame)
 
 CONFIG = HERE.parent / "config.yaml"
 TABLE_Z_BASE = TABLE_Z_ENV - ROOT_ENV[2]   # 0.33: training's table top above the base
 REPORT_EVERY_S = 5.0
-STAGES = ("depth", "points", "table", "merge")
+STAGES = ("depth", "points", "table", "merge", "lone", "robot")
+MAX_JOINT_GAP_S = 0.05     # manipuland_only: the joint_state used for a frame is at most this far from its time
+FS_LOCK = threading.Lock()  # FoundationStereo: one camera at a time (merged_voxels runs them in threads)
+CAMERA_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pc_camera")   # numpy / cv2 free the GIL
+SAME_POSE_RAD = 2e-3       # two frames' joint states closer than this (<= ~2 mm at the fingertips): one pose
+JOINT_HISTORY = 400        # joint_states kept (2 s at robot.py's 200 Hz): the frames are ~50-100 ms old
 
 
 class CloudCamera:
@@ -111,7 +128,8 @@ class CloudCamera:
         if fs is None:
             depth, K = frame.depth, self.dev.K_depth
         else:
-            depth, K = fs(frame.ir1, frame.ir2, self.dev.K_depth, self.dev.baseline)
+            with FS_LOCK:                              # one TensorRT engine for both cameras' threads
+                depth, K = fs(frame.ir1, frame.ir2, self.dev.K_depth, self.dev.baseline)
         t1 = time.perf_counter()
         if depth.shape not in self._rays:              # K is fixed for a size: rays once
             self._rays[depth.shape] = pixel_rays(K, depth.shape, self.T_base_depth[:3, :3])
@@ -157,26 +175,74 @@ class CloudCamera:
         return out
 
 
-def merged_cloud(cams: list, frames: list, fs, voxel_m: float, times: dict, counts: dict,
-                 outlier: tuple[float, int] = (0.0, 0)) -> np.ndarray:
-    """Every camera's points of these framesets (steps 1-6), together, one per voxel, without the lone
-    ones (outlier = (radius m, least neighbours); 0 = keep all): (N, 3) float32."""
+def merged_voxels(cams: list, frames: list, fs, voxel_m: float, times: dict, counts: dict) -> np.ndarray:
+    """Every camera's points of these framesets (steps 1-6, the cameras in parallel threads), together, one
+    per voxel: (N, 3) float32. times: each stage's time summed over the cameras (so more than the wall time)."""
+    cam_times = [{} for _ in cams]                     # one dict per thread, added up after
+    results = list(CAMERA_POOL.map(lambda i: cams[i].points(frames[i], fs, cam_times[i]), range(len(cams))))
     parts = []
-    for cam, frame in zip(cams, frames):
-        pts, c = cam.points(frame, fs, times)
+    for cam, (pts, c), t in zip(cams, results, cam_times):
         parts.append(pts)
         for k, v in c.items():
             counts[f"{cam.name}:{k}"] = counts.get(f"{cam.name}:{k}", 0) + v
+        for k, v in t.items():
+            times[k] = times.get(k, 0.0) + v
     t0 = time.perf_counter()
     vox = voxel_downsample(np.concatenate(parts), voxel_m)
-    radius, least = outlier
-    if radius > 0 and least > 0 and len(vox):
-        from scipy.spatial import cKDTree
-        near = cKDTree(vox).query_ball_point(vox, radius, return_length=True) - 1     # not itself
-        counts["lone"] = counts.get("lone", 0) + int((near < least).sum())
-        vox = vox[near >= least]
     times["merge"] = times.get("merge", 0.0) + time.perf_counter() - t0
     return vox
+
+
+class LoneTest:
+    """A test for sample_cloud: True for the points of `vox` with at least `least` others of vox within
+    `radius` (outlier = (radius m, least neighbours); 0 = every point passes). Its tree of vox is built at
+    the first call, so its time counts as the test's."""
+
+    def __init__(self, vox: np.ndarray, outlier: tuple[float, int]) -> None:
+        self.vox, (self.radius, self.least) = vox, outlier
+        self.tree = None
+
+    def __call__(self, pts: np.ndarray) -> np.ndarray:
+        if self.radius <= 0 or self.least <= 0:
+            return np.ones(len(pts), bool)
+        if self.tree is None:
+            self.tree = cKDTree(self.vox)
+        # at least `least` others within radius <=> the (least + 1)-th nearest (the first is the point
+        # itself) is within it: faster than counting them all
+        dist, _ = self.tree.query(pts, k=self.least + 1, distance_upper_bound=self.radius)
+        return np.isfinite(dist[:, -1])
+
+
+def merged_cloud(cams: list, frames: list, fs, voxel_m: float, times: dict, counts: dict,
+                 outlier: tuple[float, int] = (0.0, 0)) -> np.ndarray:
+    """merged_voxels without the lone ones, all of them (the reference / goal pick): (N, 3) float32."""
+    vox = merged_voxels(cams, frames, fs, voxel_m, times, counts)
+    return vox[LoneTest(vox, outlier)(vox)]
+
+
+def sample_cloud(vox: np.ndarray, n: int, rng: np.random.Generator, tests: list, times: dict,
+                 counts: dict) -> np.ndarray:
+    """At most n points of vox at random, each passing every test ((name, (M, 3) -> (M,) bool keep)).
+
+    The same draw as testing all of vox and then taking n of what passed at random, but only as many are
+    tested as it takes: in a random order, 2n at a time, until n have passed (raw depth: ~2000 of ~15000
+    voxels, a seventh of the tests' time). times / counts get each test's time and the points it dropped."""
+    order = rng.permutation(len(vox))
+    kept, n_kept = [], 0
+    for lo in range(0, len(order), 2 * n):
+        cand = vox[order[lo:lo + 2 * n]]
+        counts["tested"] = counts.get("tested", 0) + len(cand)
+        for name, test in tests:
+            t0 = time.perf_counter()
+            keep = test(cand)
+            times[name] = times.get(name, 0.0) + time.perf_counter() - t0
+            counts[name] = counts.get(name, 0) + int((~keep).sum())
+            cand = cand[keep]
+        kept.append(cand)
+        n_kept += len(cand)
+        if n_kept >= n:
+            break
+    return np.concatenate(kept)[:n] if kept else vox[:0]
 
 
 def in_box(p: np.ndarray) -> np.ndarray:
@@ -190,6 +256,45 @@ def in_box(p: np.ndarray) -> np.ndarray:
         if np.isfinite(BOX_HI_BASE[i]):
             out &= c <= BOX_HI_BASE[i]
     return out
+
+
+class RobotRemoval:
+    """manipuland_only: the robot's own points out of the cloud. The robot is posed at the joint angles
+    nearest each camera frame's time (the two cameras' frames can be ~30 ms apart while the hand moves)."""
+
+    def __init__(self, cfg) -> None:
+        pc = cfg.perception.pointcloud
+        self.surface = RobotSurface(load_spec(repo_path(cfg.spec_path)), pc.robot_surface_urdf)
+        self.margin = float(pc.robot_margin_m)
+        self.sub = open_subscriber(cfg.bus.host, cfg.bus.joint_state_port, "joint_state", latest_only=False)
+        self.times: deque = deque(maxlen=JOINT_HISTORY)
+        self.qs: deque = deque(maxlen=JOINT_HISTORY)
+
+    def _read_joint_states(self) -> None:
+        """Everything robot.py sent since the last call, without waiting."""
+        while (msg := recv_latest(self.sub)) is not None:
+            self.times.append(float(msg["t"]))
+            self.qs.append(np.asarray(msg["q"], dtype=np.float64))
+
+    def _nearest(self, t: float) -> int | None:
+        """Index of the joint_state nearest time t; None if none is within MAX_JOINT_GAP_S."""
+        if not self.times:
+            return None
+        i = int(np.argmin(np.abs(np.asarray(self.times) - t)))
+        return i if abs(self.times[i] - t) <= MAX_JOINT_GAP_S else None
+
+    def test_at(self, t_frames: list[float]):
+        """A test for sample_cloud: (M, 3) points -> (M,) True where farther than the margin from the robot
+        posed at each frame's time; None if a frame has no joint_state near its time."""
+        self._read_joint_states()
+        idx = [self._nearest(t) for t in t_frames]
+        if any(i is None for i in idx):
+            return None
+        qs = []                                            # one pose per distinct joint_state
+        for i in sorted(set(idx)):
+            if not any(np.abs(self.qs[i] - q).max() < SAME_POSE_RAD for q in qs):
+                qs.append(self.qs[i])
+        return self.surface.away_test(qs, self.margin)    # posed once for all of sample_cloud's batches
 
 
 class FrameStream(threading.Thread):
@@ -240,6 +345,7 @@ def main() -> None:
     stream = FrameStream(cams[0].dev, cfg.bus[FRAME_PORT]) if p.frame_stream else None
     if stream is not None:
         stream.start()
+    remove_robot = RobotRemoval(cfg) if pc.manipuland_only else None
     rng = np.random.default_rng()
     period = 1.0 / float(pc.rate_hz)
     voxel_m = float(pc.voxel_m)
@@ -258,10 +364,11 @@ def main() -> None:
     print(f"[pc_node] {ref.summary()}", flush=True)
 
     seq, last_t, t_image = 0, None, 0.0
-    report = {"t": time.time(), "steps": 0, "times": {}, "counts": {}, "voxels": 0, "sent": 0, "age": 0.0}
+    report = new_report()
     print(f"[pc_node] point_cloud on port {cfg.bus[CLOUD_PORT]}, at most {pc.rate_hz:g} Hz, "
-          f"{N_POINTS} points from camera(s) {', '.join(names)}, voxel {1000 * pc.voxel_m:g} mm. Ctrl-C stops.",
-          flush=True)
+          f"{N_POINTS} points from camera(s) {', '.join(names)}, voxel {1000 * pc.voxel_m:g} mm"
+          + (f", the cloth alone (robot points within {1000 * remove_robot.margin:g} mm dropped)"
+             if remove_robot else ", robot points kept") + ". Ctrl-C stops.", flush=True)
     try:
         while True:
             t_start = time.perf_counter()
@@ -269,18 +376,28 @@ def main() -> None:
                 time.sleep(0.001)
             last_t = first.t
             frames = [first] + [c.dev.latest() for c in cams[1:]]
+            t_busy = time.perf_counter()
 
-            vox = merged_cloud(cams, frames, fs, voxel_m, report["times"], report["counts"], outlier)
-            xyz = vox if len(vox) <= N_POINTS else vox[rng.choice(len(vox), N_POINTS, replace=False)]
-
+            vox = merged_voxels(cams, frames, fs, voxel_m, report["times"], report["counts"])
             t_frames = [f.t for f in frames]
+            tests = [("lone", LoneTest(vox, outlier))]
+            if remove_robot is not None:
+                robot_test = remove_robot.test_at(t_frames)
+                if robot_test is None:                 # no joint_state near the frames: send nothing
+                    report["counts"]["no_joints"] = report["counts"].get("no_joints", 0) + 1
+                    time.sleep(max(0.0, period - (time.perf_counter() - t_start)))
+                    continue
+                tests.append(("robot", robot_test))
+            xyz = sample_cloud(vox, N_POINTS, rng, tests, report["times"], report["counts"])
+
             send_cloud(pub, seq, min(t_frames), xyz, depth=depth, t_cams=t_frames, cameras=list(names),
-                       **ref_fields)
+                       manipuland_only=remove_robot is not None, **ref_fields)
             seq += 1
             report["steps"] += 1
             report["voxels"] += len(vox)
             report["sent"] += len(xyz)
             report["age"] += time.time() - min(t_frames)
+            report["busy"] += time.perf_counter() - t_busy
 
             if image_pub is not None and first.t - t_image >= 1.0 / p.image_hz:
                 t_image = first.t
@@ -291,7 +408,7 @@ def main() -> None:
             now = time.time()
             if now - report["t"] >= REPORT_EVERY_S:
                 print_report(report, cams, now)
-                report = {"t": now, "steps": 0, "times": {}, "counts": {}, "voxels": 0, "sent": 0, "age": 0.0}
+                report = new_report()
             time.sleep(max(0.0, period - (time.perf_counter() - t_start)))
     except KeyboardInterrupt:
         pass
@@ -300,6 +417,10 @@ def main() -> None:
             stream.running = False
         for c in cams:
             c.dev.stop()
+
+
+def new_report() -> dict:
+    return {"t": time.time(), "steps": 0, "times": {}, "counts": {}, "voxels": 0, "sent": 0, "age": 0.0, "busy": 0.0}
 
 
 def print_report(report: dict, cams: list, now: float) -> None:
@@ -311,9 +432,12 @@ def print_report(report: dict, cams: list, now: float) -> None:
         for c in cams)
     stale = [f"{c.name} {now - c.dev.latest().t:.1f} s" for c in cams if now - c.dev.latest().t > 0.5]
     print(f"[pc_node] {report['steps'] / (now - report['t']):.1f} Hz, ms/step: {times}; "
-          f"age {1000 * report['age'] / n:.0f} ms; per camera (px / points): {per_cam}; "
-          f"lone {report['counts'].get('lone', 0) // n}, voxels {report['voxels'] // n}, sent {report['sent'] // n}"
-          + (f"; NO NEW FRAMES: {', '.join(stale)}" if stale else ""), flush=True)
+          f"frames to send {1000 * report['busy'] / n:.0f} ms, age at send {1000 * report['age'] / n:.0f} ms; per camera (px / points): {per_cam}; "
+          f"voxels {report['voxels'] // n}, tested {report['counts'].get('tested', 0) // n} (lone "
+          f"{report['counts'].get('lone', 0) // n}, robot {report['counts'].get('robot', 0) // n}), sent {report['sent'] // n}"
+          + (f"; NO NEW FRAMES: {', '.join(stale)}" if stale else "")
+          + (f"; {report['counts']['no_joints']} clouds NOT SENT: no joint_state (is robot.py running?)"
+             if report["counts"].get("no_joints") else ""), flush=True)
 
 
 if __name__ == "__main__":

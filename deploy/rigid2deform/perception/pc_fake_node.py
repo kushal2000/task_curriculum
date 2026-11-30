@@ -101,7 +101,8 @@ def main() -> None:
             if len(live) > N_POINTS:
                 live = live[rng.choice(len(live), N_POINTS, replace=False)]
             live = live + rng.normal(0.0, NOISE_M, live.shape)
-            send_cloud(pub, seq, t, live, depth="fake", t_cams=[t], cameras=list(cameras), **fields)
+            send_cloud(pub, seq, t, live, depth="fake", t_cams=[t], cameras=list(cameras),
+                       manipuland_only=bool(cfg.perception.pointcloud.manipuland_only), **fields)   # no robot here
             seq += 1
             time.sleep(1.0 / hz)
     except KeyboardInterrupt:

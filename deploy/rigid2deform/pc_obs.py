@@ -24,23 +24,31 @@ What the checkpoint's cloud also says, and who follows it:
             left_camera_nov7, b = the right one; no key: both). cameras_of translates them to ours, left |
             right; the perception node takes config.yaml perception.pointcloud.cameras and says which it
             used in every message; policy.py refuses a mismatch
+  n_ref     the non-live group's slots (192, or 64 ...; at most N_REF). The node sends N_REF; policy.py
+            takes a random n_ref of them once, at the start (non_live_points), as training samples n_ref
+  labels    false: bare xyz, no one-hot label columns (a split network reads the groups as two clouds)
+  manipuland_only  the live cloud is the cloth alone (training drops the robot's own points; it still
+            hides the cloth). The perception node then drops every point near the robot
+            (perception.pointcloud.manipuland_only, deploy/utils/robot_points.py) and says so in every
+            message; policy.py refuses a mismatch
 
 The cloud is the live group, then one of the other two:
 
 | group     | slots | label                       | mode  | what                                              |
 |-----------|-------|-----------------------------|-------|---------------------------------------------------|
 | live      | n_pts | live                        | both  | what both cameras see in the box now: cloth, hand, |
-|           |       |                             |       | arm                                               |
-| reference | 192   | ref_moving / ref_stationary | label | the flat cloth alone, each point labelled by the  |
+|           |       |                             |       | arm (manipuland_only: the cloth alone)            |
+| reference | n_ref | ref_moving / ref_stationary | label | the flat cloth alone, each point labelled by the  |
 |           |       |                             |       | half it is on (moving = the half folded over)     |
-| goal      | 192   | goal                        | goal  | the sheet as it is to be when folded (training:   |
+| goal      | n_ref | goal                        | goal  | the sheet as it is to be when folded (training:   |
 |           |       |                             |       | synthesised, both layers; real: the folded sheet, |
 |           |       |                             |       | photographed before the run)                      |
 
 The reference / goal group is all masked before the policy step it comes in (training: 12).
 
-Per point: [(p_base - CENTRE_BASE) * 10, one-hot label]; an empty slot is all zero and masked. Point
-order does not matter (the PointNet max-pools).
+Per point: [(p_base - CENTRE_BASE) * 10, one-hot label (none with labels false)]; an empty slot is all
+zero and masked. Point order does not matter (the PointNet max-pools); a split network (net_args n_live)
+reads the first n_points slots as the live cloud and the rest as the other group.
 
 The frame: the training env (PhysX fold pool) has the robot base at ROOT_ENV, identity rotation, the
 table top at TABLE_Z_ENV. That is NOT the deploy spec's env frame (Play's, base at (0, 0.8, 0)); this
@@ -61,15 +69,17 @@ CENTRE_BASE = CENTRE_ENV - ROOT_ENV                                          # (
 BOX_LO_BASE = np.array([-BOX_HALF_X, BOX_Y_NEAR - BOX_DEPTH, TABLE_Z_ENV - BOX_BELOW]) - ROOT_ENV
 BOX_HI_BASE = np.array([BOX_HALF_X, BOX_Y_NEAR, np.inf]) - ROOT_ENV
 SCALE = 10.0
-N_POINTS, N_REF = 1024, 192   # the most live points the perception node sends; the non-live group's slots
+N_POINTS, N_REF = 1024, 192   # the most live / non-live points the perception node sends
 CAMERAS = ("left", "right")   # the cameras, in this order (the first one taken is the node's main camera)
 #: obs.pointcloud.cameras (training's names) -> ours
 CAMERA_OF_TRAINING = {"a": "left", "b": "right"}
 
 
 def labels_of(pc: dict) -> tuple[str, ...]:
-    """The one-hot label columns for this cloud (none when it has one group). Training's
-    PointCloudSetup.labels as is, so training's goal names (none | label | goal_fixed | goal_any)."""
+    """The one-hot label columns for this cloud (none when it has one group, or labels is false).
+    Training's PointCloudSetup.labels as is, so training's goal names (none | label | goal_fixed | goal_any)."""
+    if not pc.get("labels", True):
+        return ()
     out = ["live"]
     if pc["goal"] == "label":
         out += ["ref_moving", "ref_stationary"]
@@ -97,6 +107,16 @@ def mode_of(pc: dict) -> str:
 def n_live(pc: dict) -> int:
     """The live group's slots."""
     return int(pc.get("n_points", N_POINTS))
+
+
+def n_ref(pc: dict) -> int:
+    """The non-live group's slots."""
+    return int(pc.get("n_ref", N_REF))
+
+
+def manipuland_only(pc: dict) -> bool:
+    """The live cloud is the cloth alone, the robot's own points dropped."""
+    return bool(pc.get("manipuland_only", False))
 
 
 def cameras_of(pc: dict) -> tuple[str, ...]:
@@ -132,12 +152,24 @@ def live_points(xyz: np.ndarray, pc: dict, rng: np.random.Generator) -> np.ndarr
     return xyz if len(xyz) <= n else xyz[rng.choice(len(xyz), n, replace=False)]
 
 
+def non_live_points(group: dict, pc: dict, rng: np.random.Generator) -> dict:
+    """The non-live group (featurize's ref_base + ref_moving | goal_base) as the network takes it: a random
+    n_ref(pc) of the node's points when it sent more (training samples n_ref on the sheet), else as is."""
+    xyz = group.get("ref_base", group.get("goal_base"))
+    n = n_ref(pc)
+    if xyz is None or len(xyz) <= n:
+        return dict(group)
+    pick = np.sort(rng.choice(len(xyz), n, replace=False))
+    return {k: np.asarray(v)[pick] for k, v in group.items()}
+
+
 def check_supported(pc: dict, point_dim: int) -> None:
     """SystemExit unless the checkpoint's cloud is one this file builds, the network's width agreeing."""
     mode_of(pc)
     cameras_of(pc)
-    if int(pc.get("fk_points", 0)) > 0 or not 0 < n_live(pc) <= N_POINTS:
-        raise SystemExit(f"[pc_obs] supported: no fk points, at most {N_POINTS} live points; the checkpoint has {pc}")
+    if int(pc.get("fk_points", 0)) > 0 or not 0 < n_live(pc) <= N_POINTS or not 0 < n_ref(pc) <= N_REF:
+        raise SystemExit(f"[pc_obs] supported: no fk points, at most {N_POINTS} live and {N_REF} non-live points; "
+                         f"the checkpoint has {pc}")
     if point_dim != 3 + len(labels_of(pc)):
         raise SystemExit(f"[pc_obs] the network takes {point_dim} numbers per point, {pc} gives {3 + len(labels_of(pc))}")
 
@@ -151,7 +183,8 @@ def featurize(live_base: np.ndarray, pc: dict, ref_base: np.ndarray | None = Non
         downsampled; K <= n_live(pc) (more are cut off: live_points first; missing slots masked;
         non-finite rows masked).
     mode label: ref_base (R, 3) + ref_moving (R,) bool: the reference cloth cloud and which half each
-        point is on. mode goal: goal_base (R, 3): the goal cloud. R <= N_REF. None = the whole group
+        point is on. mode goal: goal_base (R, 3): the goal cloud. R <= n_ref(pc) (more are cut off:
+        non_live_points first). None = the whole group
         masked (training: the policy steps before ref_step).
     """
     groups = []                                        # (xyz (n, 3), valid (n,), label index (n,))
@@ -167,14 +200,15 @@ def featurize(live_base: np.ndarray, pc: dict, ref_base: np.ndarray | None = Non
     put(live_base, 0, n_live(pc))
     if mode_of(pc) == "label":
         lab = None if ref_base is None else np.where(np.asarray(ref_moving, bool)[:len(ref_base)], 1, 2)
-        put(ref_base, 0 if lab is None else lab, N_REF)
+        put(ref_base, 0 if lab is None else lab, n_ref(pc))
     else:
-        put(goal_base, 1, N_REF)
+        put(goal_base, 1, n_ref(pc))
 
     xyz = np.concatenate([g[0] for g in groups])
     ok = np.concatenate([g[1] for g in groups])
     lab = np.concatenate([g[2] for g in groups])
     feat = (xyz - CENTRE_BASE) * SCALE                 # == (xyz_env - CENTRE_ENV) * SCALE
-    feat = np.concatenate([feat, np.eye(len(labels_of(pc)))[lab]], axis=-1)
+    if labels_of(pc):
+        feat = np.concatenate([feat, np.eye(len(labels_of(pc)))[lab]], axis=-1)
     feat = np.where(ok[:, None], feat, 0.0)
     return feat.astype(np.float32), ok

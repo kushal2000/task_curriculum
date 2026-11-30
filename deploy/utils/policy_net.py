@@ -21,28 +21,18 @@ Both run on the CPU, one thread, one robot; both are LSTMs (net.reset() at an ep
 networks are the training code's own, loaded by path (training_module): player.py, distillation/student.py.
 """
 
-import importlib.util
 import time
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from .config import REPO, repo_path
+from .config import repo_path, training_module   # noqa: F401  (training_module: pointcloud_net's, this file's)
 from .link import recv_latest
 from .observation import NUM_OBS
 
 OBJECT_LOST_BELOW_TABLE = 0.05   # m: object this far below the table top = fell off
 KINDS = ("keypoints", "pointcloud")
-
-
-def training_module(relpath: str, name: str):
-    """A file of the training code (relpath from the repo root), loaded by path: importing the isaacsimenvs
-    package would pull in Isaac Lab. The file must not import isaacsimenvs itself."""
-    spec = importlib.util.spec_from_file_location(name, REPO / relpath)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _read_checkpoint(path: Path):

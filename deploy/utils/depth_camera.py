@@ -25,9 +25,10 @@ Needs numpy + pyrealsense2 (+ cv2, torch and tensorrt for FoundationStereo, in i
 
 from __future__ import annotations
 
+import multiprocessing as mp
 import sys
-import threading
 import time
+from multiprocessing import shared_memory
 from pathlib import Path
 
 import numpy as np
@@ -53,7 +54,12 @@ class DepthFrame:
 
 
 class DepthCamera:
-    """One D415: colour + (depth | the IR pair), the newest frameset kept by a background thread."""
+    """One D415: colour + (depth | the IR pair), the newest frameset kept in shared memory.
+
+    The camera runs in its own process (_capture): librealsense's raw filters hold Python's GIL (spatial +
+    temporal ~3.7 ms a frame, 60 frames a second per camera), and in a thread of the perception node they
+    slowed its cloud processing by half (Nov 30: 50 -> 29 ms per cloud without them). The process starts
+    with spawn (the node may already hold CUDA for FoundationStereo: no fork)."""
 
     def __init__(self, serial: str, depth: str, width: int, height: int, fps: int, raw_filters=()) -> None:
         import pyrealsense2 as rs
@@ -66,98 +72,150 @@ class DepthCamera:
         serials = [d.get_info(rs.camera_info.serial_number) for d in rs.context().query_devices()]
         if serial not in serials:
             raise RuntimeError(f"RealSense {serial} not found, connected: {serials}")
-        self.rs, self.serial, self.depth_kind = rs, serial, depth
+        self.serial, self.depth_kind = serial, depth
         self.width, self.height, self.fps = width, height, fps
         self.raw_filters = list(raw_filters) if depth == "raw" else []
-        self._pipe = rs.pipeline()
-        self._lock = threading.Lock()
-        self._latest: DepthFrame | None = None
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self.n_frames = 0
+        # the frameset's images, as the capture process writes them into shared memory
+        image = (height, width)
+        self.planes = {"color": ((*image, 3), np.uint8)}
+        self.planes.update({"z16": (image, np.uint16)} if depth == "raw" else
+                           {"ir1": (image, np.uint8), "ir2": (image, np.uint8)})
+        self._proc = None
+        self._cached = (-1, None)                     # (seq, DepthFrame): latest() copies a frameset once
 
     def start(self) -> None:
-        rs = self.rs
+        ctx = mp.get_context("spawn")
+        self._shm = {k: shared_memory.SharedMemory(create=True, size=int(np.prod(shape)) * np.dtype(dt).itemsize)
+                     for k, (shape, dt) in self.planes.items()}
+        self._views = {k: np.ndarray(shape, dt, buffer=self._shm[k].buf) for k, (shape, dt) in self.planes.items()}
+        self._lock, self._stop = ctx.Lock(), ctx.Event()
+        self._seq, self._t = ctx.Value("q", 0, lock=False), ctx.Value("d", 0.0, lock=False)   # under _lock
+        info, child = ctx.Pipe()
+        self._proc = ctx.Process(target=_capture, daemon=True, name=f"camera {self.serial}", args=(
+            self.serial, self.depth_kind, self.width, self.height, self.fps, self.raw_filters,
+            {k: m.name for k, m in self._shm.items()}, self.planes, self._lock, self._seq, self._t, self._stop, child))
+        self._proc.start()
+        if not info.poll(30.0):
+            self.stop()
+            raise RuntimeError(f"RealSense {self.serial}: its capture process did not start in 30 s")
+        got = info.recv()
+        if isinstance(got, str):                      # the capture process's error
+            self.stop()
+            raise RuntimeError(got)
+        self.name, self.K_color, self.K_depth, self.T_color_depth = got["name"], got["K_color"], got["K_depth"], got["T_color_depth"]
+        self.baseline, self._depth_scale = got["baseline"], got["depth_scale"]
+        while self._seq.value == 0:                   # the first frameset
+            time.sleep(0.01)
+
+    def stop(self) -> None:
+        if self._proc is not None:
+            self._stop.set()
+            self._proc.join(timeout=3.0)
+            if self._proc.is_alive():
+                self._proc.terminate()
+            self._proc = None
+        for m in getattr(self, "_shm", {}).values():
+            m.close()
+            m.unlink()
+        self._shm = {}
+
+    def latest(self) -> DepthFrame:
+        """The newest frameset (the same object until a new one arrives: compare .t)."""
+        seq, frame = self._cached
+        if self._seq.value == seq:                    # nothing new: no copy
+            return frame
+        with self._lock:
+            seq, t = self._seq.value, self._t.value
+            img = {k: v.copy() for k, v in self._views.items()}
+        frame = DepthFrame(img["color"], img.get("z16"), self._depth_scale, img.get("ir1"), img.get("ir2"), t)
+        self._cached = (seq, frame)
+        return frame
+
+
+def _capture(serial, depth_kind, width, height, fps, raw_filters, shm_names, planes, lock, seq, t_frame, stop,
+             conn) -> None:
+    """DepthCamera's process: start the camera, send its intrinsics / extrinsics (or an error string) on
+    conn, then write every frameset (through the raw filters) into the shared memory until stop."""
+    import signal
+
+    import pyrealsense2 as rs
+
+    signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl-C reaches the whole process group: the parent's stop() ends this
+
+    pipe = rs.pipeline()
+    try:
         cfg = rs.config()
-        cfg.enable_device(self.serial)
-        cfg.enable_stream(rs.stream.color, self.width, self.height, rs.format.rgb8, self.fps)
-        if self.depth_kind == "raw":
-            cfg.enable_stream(rs.stream.depth, self.width, self.height, rs.format.z16, self.fps)
+        cfg.enable_device(serial)
+        cfg.enable_stream(rs.stream.color, width, height, rs.format.rgb8, fps)
+        if depth_kind == "raw":
+            cfg.enable_stream(rs.stream.depth, width, height, rs.format.z16, fps)
         else:
-            cfg.enable_stream(rs.stream.infrared, 1, self.width, self.height, rs.format.y8, self.fps)
-            cfg.enable_stream(rs.stream.infrared, 2, self.width, self.height, rs.format.y8, self.fps)
-        profile = self._pipe.start(cfg)
+            cfg.enable_stream(rs.stream.infrared, 1, width, height, rs.format.y8, fps)
+            cfg.enable_stream(rs.stream.infrared, 2, width, height, rs.format.y8, fps)
+        profile = pipe.start(cfg)
         sensor = profile.get_device().first_depth_sensor()
         sensor.set_option(rs.option.emitter_enabled, 1.0)        # the dots: texture for both kinds of depth
-        self._depth_scale = sensor.get_depth_scale()
-        self.name = profile.get_device().get_info(rs.camera_info.name)
 
         def video(stream, index=0):
             return profile.get_stream(stream, index).as_video_stream_profile()
 
         color = video(rs.stream.color)
-        dprof = video(rs.stream.depth) if self.depth_kind == "raw" else video(rs.stream.infrared, 1)
-        for p in (color, dprof):
-            i = p.get_intrinsics()
+        dprof = video(rs.stream.depth) if depth_kind == "raw" else video(rs.stream.infrared, 1)
+        for prof in (color, dprof):
+            i = prof.get_intrinsics()
             if any(abs(c) > 1e-9 for c in i.coeffs):
-                raise RuntimeError(f"{self.serial}: {p.stream_name()} reports distortion {list(i.coeffs)}; "
-                                   "this code assumes none")
-        self.K_color = _K(color.get_intrinsics())
-        self.K_depth = _K(dprof.get_intrinsics())
-        self.T_color_depth = _T(dprof.get_extrinsics_to(color))       # depth-frame point -> colour frame
-        if self.depth_kind == "foundationstereo":
-            self.baseline = abs(video(rs.stream.infrared, 1).get_extrinsics_to(video(rs.stream.infrared, 2)).translation[0])
-        self._filters = []
-        if self.raw_filters:
-            self._filters = ([rs.disparity_transform(True)]
-                             + [{"spatial": rs.spatial_filter, "temporal": rs.temporal_filter,
-                                 "hole_filling": rs.hole_filling_filter}[f]() for f in self.raw_filters]
-                             + [rs.disparity_transform(False)])
+                raise RuntimeError(f"{prof.stream_name()} reports distortion {list(i.coeffs)}; this code assumes none")
+        baseline = None
+        if depth_kind == "foundationstereo":
+            baseline = abs(video(rs.stream.infrared, 1).get_extrinsics_to(video(rs.stream.infrared, 2)).translation[0])
+        filters = []
+        if raw_filters:
+            filters = ([rs.disparity_transform(True)]
+                       + [{"spatial": rs.spatial_filter, "temporal": rs.temporal_filter,
+                           "hole_filling": rs.hole_filling_filter}[f]() for f in raw_filters]
+                       + [rs.disparity_transform(False)])
         for _ in range(30):                                   # auto exposure settles
-            self._pipe.wait_for_frames()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
-        while self._latest is None:
-            time.sleep(0.01)
+            pipe.wait_for_frames()
+        conn.send({"name": profile.get_device().get_info(rs.camera_info.name), "K_color": _K(color.get_intrinsics()),
+                   "K_depth": _K(dprof.get_intrinsics()), "T_color_depth": _T(dprof.get_extrinsics_to(color)),
+                   "baseline": baseline, "depth_scale": sensor.get_depth_scale()})
+    except Exception as e:                                    # noqa: BLE001  (the parent raises it)
+        conn.send(f"RealSense {serial}: {e}")
+        return
 
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
-        self._pipe.stop()
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    shms = {k: shared_memory.SharedMemory(name=n) for k, n in shm_names.items()}
+    views = {k: np.ndarray(shape, dt, buffer=shms[k].buf) for k, (shape, dt) in planes.items()}
+    try:
+        while not stop.is_set():
             try:
-                fs = self._pipe.wait_for_frames(1000)
+                fs = pipe.wait_for_frames(1000)
             except RuntimeError:
                 continue
-            t = time.time()
+            t = time.time()                                   # when the frameset arrived
             c = fs.get_color_frame()
             if not c:
                 continue
-            z16 = ir1 = ir2 = None
-            if self.depth_kind == "raw":
+            images = {"color": c}
+            if depth_kind == "raw":
                 d = fs.get_depth_frame()
                 if not d:
                     continue
-                for f in self._filters:              # in this thread: temporal keeps state between frames
+                for f in filters:                             # every frame: temporal keeps state between them
                     d = f.process(d)
-                z16 = np.asanyarray(d.get_data()).copy()
+                images["z16"] = d
             else:
-                a, b = fs.get_infrared_frame(1), fs.get_infrared_frame(2)
-                if not a or not b:
+                images["ir1"], images["ir2"] = fs.get_infrared_frame(1), fs.get_infrared_frame(2)
+                if not images["ir1"] or not images["ir2"]:
                     continue
-                ir1, ir2 = np.asanyarray(a.get_data()).copy(), np.asanyarray(b.get_data()).copy()
-            frame = DepthFrame(np.asanyarray(c.get_data()).copy(), z16, self._depth_scale, ir1, ir2, t)
-            with self._lock:
-                self._latest = frame
-                self.n_frames += 1
-
-    def latest(self) -> DepthFrame:
-        """The newest frameset (the same object until a new one arrives: compare .t)."""
-        with self._lock:
-            return self._latest
+            with lock:
+                for k, frame in images.items():
+                    views[k][:] = np.asanyarray(frame.get_data())
+                t_frame.value = t
+                seq.value += 1
+    finally:
+        pipe.stop()
+        for m in shms.values():
+            m.close()
 
 
 class FoundationStereo:

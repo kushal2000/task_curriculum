@@ -2,6 +2,7 @@
 
     model = load_robot_model(spec)
     pos, quat = link_pose(model, "link7", q)       # env frame, quat wxyz
+    poses = link_poses(model, links, q)            # {link: (pos, quat)}, each joint once
     palm = palm_center(spec, model, q)             # (3,)
     tips = fingertips(spec, model, q)              # (5, 3), in the observation's order
 
@@ -34,15 +35,31 @@ def load_robot_model(spec: dict) -> dict:
 
 def link_pose(model: dict, link: str, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(pos, quat wxyz) of a link frame in the env frame."""
-    p, r = model["root_pos"].copy(), model["root_quat"].copy()
-    for j in _chain(model, link):
-        p = p + quat_apply(r, j["xyz"])          # move to the joint origin
-        r = quat_mul(r, j["quat"])               # turn to the joint origin's orientation
-        if j["type"] in ("revolute", "continuous"):
-            r = quat_mul(r, quat_from_angle_axis(q[model["joint_index"][j["name"]]], j["axis"]))
-        elif j["type"] == "prismatic":
-            p = p + quat_apply(r, j["axis"] * q[model["joint_index"][j["name"]]])
-    return p, r
+    return link_poses(model, [link], q)[link]
+
+
+def link_poses(model: dict, links, q: np.ndarray) -> dict:
+    """{link: (pos, quat wxyz)} in the env frame for each of `links`, every joint composed once (the
+    links share their chain's start)."""
+    poses: dict = {}
+
+    def pose(link):
+        if link not in poses:
+            j = model["joints"].get(link)
+            if j is None:                            # the root
+                poses[link] = (model["root_pos"].copy(), model["root_quat"].copy())
+            else:
+                p, r = pose(j["parent"])
+                p = p + quat_apply(r, j["xyz"])      # move to the joint origin
+                r = quat_mul(r, j["quat"])           # turn to the joint origin's orientation
+                if j["type"] in ("revolute", "continuous"):
+                    r = quat_mul(r, quat_from_angle_axis(q[model["joint_index"][j["name"]]], j["axis"]))
+                elif j["type"] == "prismatic":
+                    p = p + quat_apply(r, j["axis"] * q[model["joint_index"][j["name"]]])
+                poses[link] = (p, r)
+        return poses[link]
+
+    return {link: pose(link) for link in links}
 
 
 def palm_center(spec: dict, model: dict, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

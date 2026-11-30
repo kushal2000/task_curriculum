@@ -19,9 +19,11 @@ task=fold, a point-cloud checkpoint (run_fold_cloud): a distilled point-cloud st
 (perception/pc_node.py) sends point_cloud: the live cloud, at most 1024 points already sampled (a
 network with fewer live points, 512: a random n_points of them, pc_obs.live_points), base frame, t = its older camera
 frame, cameras = the ones it came from (perception's perception.pointcloud.cameras; they must be the
-checkpoint's, pc_obs.cameras_of: checked in the first message, before any target); and in every
-message the same non-live group, taken once at the start, which one the checkpoint's mode says
-(pc_obs.mode_of):
+checkpoint's, pc_obs.cameras_of: checked in the first message, before any target), manipuland_only =
+the robot's points dropped (perception.pointcloud.manipuland_only; it must be the checkpoint's, checked
+there too); and in every message the same non-live group, taken once at the start (a network with fewer
+non-live slots, n_ref 64: a random n_ref of them, pc_obs.non_live_points), which one the checkpoint's
+mode says (pc_obs.mode_of):
   label  the reference, the flat cloth alone (clicked corners -> each point's half): ref_xyz (R <= 192, 3)
          base frame, ref_moving (R,) bool (True = on the half that folds over)
   goal   the goal, the sheet folded by hand and photographed before the run (then unfolded where it
@@ -209,6 +211,19 @@ def check_cameras(pc: dict, cameras, where: str) -> None:
                          f"on {list(want)}: give perception/main.py perception.pointcloud.cameras=[{','.join(want)}]")
 
 
+def check_manipuland_only(pc: dict, msg: dict, where: str) -> None:
+    """SystemExit unless the live cloud has the robot's points dropped exactly when the checkpoint's had."""
+    def what(cloth_only: bool) -> str:
+        return "the cloth alone" if cloth_only else "cloth, hand and arm"
+
+    want = pc_obs.manipuland_only(pc)
+    got = bool(msg.get("manipuland_only", False))   # older messages carry no flag: the robot was kept
+    if got != want:
+        raise SystemExit(f"[policy] {where}: the live cloud is {what(got)}, the network was trained on "
+                         f"{what(want)}: give perception/main.py perception.pointcloud.manipuland_only="
+                         f"{str(want).lower()}")
+
+
 def run_fold_cloud(cfg, spec, model, net, pub) -> None:
     """task=fold with a point-cloud policy; see the docstring."""
     pc = net.cloud
@@ -228,15 +243,18 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
                                     what=CLOUD_TOPIC)
     # older recordings' messages carry no cameras: they all came from both
     check_cameras(pc, cloud.get("cameras", pc_obs.CAMERAS), CLOUD_TOPIC)
+    check_manipuland_only(pc, cloud, CLOUD_TOPIC)
+    rng = np.random.default_rng()
     non_live = non_live_group(cloud, pc)   # frozen for the run: taken once, at the start
+    non_live["group"] = pc_obs.non_live_points(non_live["group"], pc, rng)
     ref_seq = cloud["seq"]
     centre, name = non_live["centre"], non_live["name"]   # goal_pose: where the moving half lands
     print(f"[policy] fold (point cloud, mode {pc_obs.mode_of(pc)}): {non_live['describe']}, the network gets it from "
-          f"step {ref_step}; live cloud {len(cloud['xyz'])} points (the network takes {n_live}, camera(s) "
-          f"{', '.join(pc_obs.cameras_of(pc))})", flush=True)
+          f"step {ref_step} ({pc_obs.n_ref(pc)} of them); live cloud {len(cloud['xyz'])} points (the network "
+          f"takes {n_live}, camera(s) {', '.join(pc_obs.cameras_of(pc))}"
+          f"{', the cloth alone' if pc_obs.manipuland_only(pc) else ''})", flush=True)
 
     prev_targets = joints["q"].copy()
-    rng = np.random.default_rng()
     net.warm_up()
 
     stop_reason = "duration"

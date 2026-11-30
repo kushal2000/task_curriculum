@@ -151,6 +151,10 @@ class PointCloudNet:
         return a[0].numpy().astype(np.float64)
 
     def warm_up(self) -> None:
-        """One call on an empty cloud (the first is slow), then forget it."""
-        self.act((np.zeros(self.n_proprio, np.float32), np.zeros((1, self.point_dim), np.float32), np.zeros(1, bool)))
+        """One call on an all-masked cloud of the network's size (the first call is slow; a split network
+        needs both of its clouds), then forget it."""
+        n = int(self.cloud.get("n_points", 1024))
+        if self.cloud.get("goal", "none") != "none":
+            n += int(self.cloud.get("n_ref", 192))
+        self.act((np.zeros(self.n_proprio, np.float32), np.zeros((n, self.point_dim), np.float32), np.zeros(n, bool)))
         self.reset()

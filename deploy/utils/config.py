@@ -11,6 +11,7 @@ instead of being silently ignored. The loaded config carries its own path as `co
 so the recorder stores it with the run.
 """
 
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -71,3 +72,12 @@ def repo_path(p: str) -> Path:
 if __name__ == "__main__":
     # python deploy/utils/config.py config=deploy/simtoolreal/config.yaml robot.mode=home  -> the final config
     print(OmegaConf.to_yaml(load_config()))
+
+
+def training_module(relpath: str, name: str):
+    """A file of the training code (relpath from the repo root), loaded by path: importing the isaacsimenvs
+    package would pull in Isaac Lab. The file must not import isaacsimenvs itself."""
+    spec = importlib.util.spec_from_file_location(name, REPO / relpath)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

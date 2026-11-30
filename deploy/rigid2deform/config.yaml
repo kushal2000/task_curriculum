@@ -45,16 +45,21 @@ run:
 # --------------------------------------------------------------------------------------- policy
 # The five runs in policy/ (flat7RW_base, _fricition, _sysid, _allDR, box2RW_allDR; the README says
 # what each trained on) share every spec number the deploy code reads (checks/export_fold_spec.py --compare).
-# The point-cloud students are in policy/pc/stage 1/ (both cameras, 1024 live points) and policy/pc/stage 2/
-# (*_1cam_*: the left camera only -> perception.pointcloud.cameras=[left]; *_512_*: 512 live points, nothing to set).
+# The point-cloud policies are in policy/pc/:
+#   stage1_dagger_pc/     both cameras, 1024 live points of cloth, hand and arm
+#                         -> perception.pointcloud.manipuland_only=false (+ the golden files of checks/)
+#   stage2_realisticDR/   as stage 1, and *_1cam_*: the left camera only -> perception.pointcloud.cameras=[left];
+#                         *_512_*: 512 live points, nothing to set
+#   stage3_betterRigidCloth/  RL-tuned (rl_games + <name>.json): 64 live points of the cloth alone (the
+#                         default, perception.pointcloud.manipuland_only=true); mode pc_goal
 # The network must be of the kind `mode` says (keypoints: the five; pointcloud: policy/pc/, and its
-# obs.pointcloud.goal the mode's label | goal_fixed), and read the cameras perception.pointcloud.cameras
-# says: policy.py refuses another.
+# obs.pointcloud.goal the mode's label | goal_fixed), and read the cloud perception.pointcloud.cameras and
+# .manipuland_only say: policy.py refuses another.
 policy:
   checkpoint: null          # null = default_checkpoint[mode]; or a path, e.g. deploy/rigid2deform/policy/box2RW_allDR.pth
   default_checkpoint:
-    pc_label: deploy/rigid2deform/policy/pc/stage 1/rigidcloth_pc_label_noiseDR_dagger.pth
-    pc_goal: deploy/rigid2deform/policy/pc/stage 1/rigidcloth_pc_goal_dagger.pth
+    pc_label: deploy/rigid2deform/policy/pc/stage1_dagger_pc/rigidcloth_pc_label_noiseDR_dagger.pth
+    pc_goal: deploy/rigid2deform/policy/pc/stage1_dagger_pc/rigidcloth_pc_goal_dagger.pth
     foundationpose: deploy/rigid2deform/policy/flat7RW_base.pth
     cotracker: deploy/rigid2deform/policy/flat7RW_base.pth
   config: pretrained_policy/config.yaml   # keypoint checkpoints only (rl_games' network config)
@@ -300,10 +305,11 @@ perception:
                               #   below; Nov 17, raw depth)
     cameras: [left, right]    # the ones the cloud comes from: both = [left, right]; one = [left]. It must be the
                               #   network's (its obs.pointcloud.cameras, training's a = left, b = right; none =
-                              #   both): [left] for policy/pc/stage 2/*_1cam_*. perception/main.py's only (run.py
+                              #   both): [left] for policy/pc/stage2_realisticDR/*_1cam_*. perception/main.py's only (run.py
                               #   does not read it): the node says its cameras in every message, and policy.py
                               #   refuses a cloud from other cameras than its network's (at the first message)
-    rate_hz: 30.0             # clouds per second at most (each waits for a new frame of the first camera)
+    rate_hz: 60.0             # clouds per second at most (each waits for a new frame of the first camera, 60 fps):
+                              #   60 = as fast as it goes (Nov 30, raw: ~46 Hz, 22 ms from the frames to the cloud)
     raw_filters: [spatial, temporal]   # raw: librealsense's, in this order, in the disparity domain:
                               #   spatial | temporal (keeps a missing pixel's depth from earlier frames) |
                               #   hole_filling (makes up depth in holes: not for clouds); [] = none
@@ -339,6 +345,17 @@ perception:
                               #   the black board (above table_band_m, so the colour test misses it) and its
                               #   flying pixels around the hand: Nov 19, raw 11 unsteady points of the 1024
                               #   (foundationstereo 2). ~7 ms a step
+    manipuland_only: true     # the live cloud is the cloth alone, as networks trained with
+                              #   obs.pointcloud.manipuland_only (policy/pc/stage3_*) see it; false for the
+                              #   stage1_* / stage2_* networks (cloth, hand and arm). True: every point within
+                              #   robot_margin_m of the robot's surface is dropped, the robot posed at the joint
+                              #   angles of each camera frame's time (deploy/utils/robot_points.py; needs robot.py's
+                              #   joint_state: no cloud is sent without it). It must be the network's: the node says
+                              #   it in every message and policy.py refuses a mismatch. ~5-10 ms a step
+    robot_margin_m: 0.012     # the surface samples are ~5 mm apart: >= 1 cm leaves no gap. Larger also takes the
+                              #   cloth right under a finger, which training keeps
+    robot_surface_urdf: assets/flexiv_wuji/rizon4s_right_wuji_real_limits.urdf   # training's robot; its baked
+                              #   surface samples (.surface.npz) beside it
     ref_plane_m: 0.015        # the reference / goal (perception/pc_ref_goal.py, at the start): the cloth = the points
                               #   at most this above training's table top (0.33; a hand above the cloth is
                               #   not cloth), the connected piece under the click
