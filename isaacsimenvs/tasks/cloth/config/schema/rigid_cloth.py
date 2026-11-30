@@ -436,6 +436,12 @@ class FoldPoolCfg:
     reach_far: float = 0.18
     """[m] How far past the table centre, away from the robot, the arm reaches (``fit_on_table``)."""
 
+    variant_groups: list = []
+    """Design folders (under ``config/designs``) whose designs all share one topology (the same plate and hinge
+    names), e.g. ``[2flaps_any_1000]``. Non-empty: each group is ONE pool shape (one articulation, its first
+    design the template) and every geometry (``num_geometries``) gets its OWN design from the group, geometry
+    ``g`` -> design ``(g // groups) % designs``. Plates, hinge lines, folds, grid mapping, crease stiffness and hold
+    limits are per env; ``shapes`` is ignored. Needs ``one_shape_per_env`` and ``num_geometries``."""
     num_geometries: int = 0
     """> 0: draw this many sheet geometries once -- each a design (the pool's shapes in turn), a length, a
     width and a slab thickness, continuous -- and give every env one of them (round-robin over a seeded

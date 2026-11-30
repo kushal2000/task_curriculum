@@ -70,6 +70,14 @@ def _grid_full(t: torch.Tensor, members: torch.Tensor | None, num_envs: int) -> 
     return out
 
 
+def _take(t, idx):
+    """``t[:, idx]`` -- ``idx`` ``(P,)`` the same plates for every instance, or ``(n_s, P)`` per instance (design
+    variants: each env's grid point sits on its own design's plate)."""
+    if idx.dim() == 1:
+        return t[:, idx, :]
+    return torch.gather(t, 1, idx.unsqueeze(-1).expand(-1, -1, t.shape[-1]))
+
+
 @compiled("pool.grid_points")
 def _grid_points(pos, quat, lin, ang, body_idx, local, members, active, num_envs: int):
     """``(positions, velocities or None)`` of :meth:`PlatePool.points`: per shape the grid ``p + q * local``
@@ -77,12 +85,12 @@ def _grid_points(pos, quat, lin, ang, body_idx, local, members, active, num_envs
     out_p = out_v = None
     for s in range(len(pos)):
         idx = body_idx[s]
-        arm = _quat_apply(quat[s][:, idx, :], local[s])
-        p = _grid_full(pos[s][:, idx, :] + arm, members[s], num_envs)
+        arm = _quat_apply(_take(quat[s], idx), local[s])
+        p = _grid_full(_take(pos[s], idx) + arm, members[s], num_envs)
         sel = (active == s).view(-1, 1, 1)
         out_p = p if out_p is None else torch.where(sel, p, out_p)
         if lin is not None:
-            v = _grid_full(lin[s][:, idx, :] + torch.cross(ang[s][:, idx, :], arm, dim=-1), members[s], num_envs)
+            v = _grid_full(_take(lin[s], idx) + torch.cross(_take(ang[s], idx), arm, dim=-1), members[s], num_envs)
             out_v = v if out_v is None else torch.where(sel, v, out_v)
     return out_p, out_v
 
@@ -131,7 +139,13 @@ class PlatePool:
         spawn_z: float,
         env_origins,
         carried: torch.Tensor | None = None,
+        design_mappings=None,
+        env_design: torch.Tensor | None = None,
     ) -> None:
+        #: Design variants (``fold_pool.variant_groups``): ``design_mappings[d]`` is design ``d``'s grid map and
+        #: ``env_design`` ``(N,)`` each env's design -- grid points then sit on each env's OWN plates.
+        self._design_mappings = design_mappings
+        self._env_design = None if env_design is None else env_design.to(device, torch.long)
         if len(articulations) != len(mappings):
             raise ValueError("one grid mapping per articulation")
         sizes = {len(m) for m in mappings}
@@ -306,8 +320,23 @@ class PlatePool:
         if self._body_idx is not None:
             return self._body_idx
         out = []
-        for art, mapping in zip(self._arts, self._mappings):
+        for s, (art, mapping) in enumerate(zip(self._arts, self._mappings)):
             names = list(art.body_names)
+            if self._design_mappings is not None:
+                # per instance: its design's grid point -> plate, as body indices of the shared articulation
+                ds = self._env_design[self.members(s)]
+                per_design = {}
+                for d in torch.unique(ds).tolist():
+                    want = [self._prefix + plate for plate, _ in self._design_mappings[d]]
+                    missing = sorted(set(want) - set(names))
+                    if missing:
+                        raise RuntimeError(f"design {d}: articulation is missing plates {missing}; has {names}")
+                    per_design[d] = [names.index(w) for w in want]
+                table = torch.zeros((max(per_design) + 1, self._num_particles), dtype=torch.long, device=self._device)
+                for d, row in per_design.items():
+                    table[d] = torch.tensor(row, device=self._device)
+                out.append(table[ds])                                         # (n_s, P)
+                continue
             want = [self._prefix + plate for plate, _ in mapping]
             missing = sorted(set(want) - set(names))
             if missing:
@@ -332,8 +361,8 @@ class PlatePool:
         does not carry it)."""
         idx = self._resolve_bodies()[s]
         pos, quat = self._pose(self._arts[s])
-        local = self._local[s].unsqueeze(0) * self._scale3[self.members(s)]
-        return self._full(s, pos[:, idx, :] + _quat_apply(quat[:, idx, :], local))
+        local = self._locals()[s]
+        return self._full(s, _take(pos, idx) + _quat_apply(_take(quat, idx), local))
 
     def positions(self) -> torch.Tensor:
         """``(num_envs, P, 3)``: each env's ACTIVE shape. Every shape is evaluated and selected --
@@ -347,7 +376,13 @@ class PlatePool:
     def _locals(self) -> list[torch.Tensor]:
         """Per shape, ``(n_s, P, 3)`` its grid points in their plates' frames at each instance's size (fixed)."""
         if getattr(self, "_local_scaled", None) is None:
-            self._local_scaled = [self._local[s].unsqueeze(0) * self._scale3[self.members(s)] for s in range(self.num_shapes)]
+            if self._design_mappings is not None:
+                design_local = torch.tensor([[pt for _, pt in m] for m in self._design_mappings],
+                                            device=self._device, dtype=torch.float32)          # (D, P, 3)
+                self._local_scaled = [design_local[self._env_design[self.members(s)]] * self._scale3[self.members(s)]
+                                      for s in range(self.num_shapes)]
+            else:
+                self._local_scaled = [self._local[s].unsqueeze(0) * self._scale3[self.members(s)] for s in range(self.num_shapes)]
         return self._local_scaled
 
     def points(self, velocities: bool = True) -> tuple[torch.Tensor, torch.Tensor | None]:

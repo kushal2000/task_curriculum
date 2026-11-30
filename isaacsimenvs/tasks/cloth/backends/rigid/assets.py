@@ -358,6 +358,19 @@ def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0, self_i
         for sm in shape.seams:
             rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{BODY_PREFIX}{sm.plate1}")).CreateFilteredPairsRel()
             rel.AddTarget(f"{root}/{BODY_PREFIX}{sm.plate2}")
+    if shape.seams:
+        # Loop-closed designs (n-mesh): plates that touch only at a corner and share no hinge or seam would overlap
+        # there by the slab and push apart from the first step -- filter those pairs (designs without seams unchanged).
+        joined_ = {frozenset((h.parent, h.child)) for h in shape.hinges} | {frozenset((sm.plate1, sm.plate2)) for sm in shape.seams}
+        vkey = lambda v: (round(float(v[0]), 7), round(float(v[1]), 7))  # noqa: E731
+        verts = {pl.name: {vkey(v) for v in pl.polygon} for pl in shape.plates}
+        names_ = [pl.name for pl in shape.plates]
+        for i_, a_ in enumerate(names_):
+            touch = [b_ for b_ in names_[i_ + 1:] if frozenset((a_, b_)) not in joined_ and verts[a_] & verts[b_]]
+            if touch:
+                rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{BODY_PREFIX}{a_}")).CreateFilteredPairsRel()
+                for b_ in touch:
+                    rel.AddTarget(f"{root}/{BODY_PREFIX}{b_}")
     for k, s in enumerate(shape.seams):
         j = _revolute(
             stage,

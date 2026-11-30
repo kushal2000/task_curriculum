@@ -62,7 +62,7 @@ def draw_env_sizes(cfg, n: int):
     return size, width, np.round(slab / 1.0e-4) * 1.0e-4
 
 
-def draw_geometries(cfg, n: int, num_shapes: int):
+def draw_geometries(cfg, n: int, num_shapes: int, variants=None):
     """``fold_pool.num_geometries`` K > 0: K geometries -- shape ``g % num_shapes``, continuous length, width
     and slab -- and each env's geometry (round-robin over a seeded shuffle, so every geometry gets n / K envs).
     Returns per env ``(shape, length, width, slab)``."""
@@ -74,16 +74,27 @@ def draw_geometries(cfg, n: int, num_shapes: int):
     wr = p.width_range if getattr(p, "width_range", None) is not None else None
     g_wid = rng.uniform(float(wr[0]), float(wr[1]), k) if wr is not None else g_len.copy()
     g_slab = rng.uniform(float(p.thickness_range[0]), float(p.thickness_range[1]), k)
-    usable = _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab)   # same draws: the set does not change
+    # Each geometry's design: its shape's own (no variant groups), or design (g // groups) % V of its group.
+    if variants:
+        offs = np.cumsum([0] + [len(v) for v in variants])
+        g_design = np.asarray([offs[int(g_shape[g])] + (g // num_shapes) % len(variants[int(g_shape[g])])
+                               for g in range(k)])
+        all_names = [nm for v in variants for nm in v]
+        g_name = [all_names[int(d)] for d in g_design]
+    else:
+        g_design = g_shape.copy()
+        g_name = [list(p.shapes)[int(s)] for s in g_shape]
+    usable = _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab, g_name)   # same draws: the set does not change
     if n >= len(usable):
         env_g = usable[rng.permutation(np.arange(n) % len(usable))]
     else:   # fewer envs than geometries (a viewer, a check): design by design, so every design is in the scene
         by_d = [usable[g_shape[usable] == d] for d in range(num_shapes)]
         env_g = np.asarray([by_d[i % num_shapes][(i // num_shapes) % len(by_d[i % num_shapes])] for i in range(n)])
-    return g_shape[env_g], np.round(g_len[env_g], 6), np.round(g_wid[env_g], 6), np.round(g_slab[env_g], 7)
+    return (g_shape[env_g], np.round(g_len[env_g], 6), np.round(g_wid[env_g], 6), np.round(g_slab[env_g], 7),
+            g_design[env_g])
 
 
-def _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab) -> np.ndarray:
+def _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab, g_name=None) -> np.ndarray:
     """Indices of the geometries envs may get: all of them, unless goal_random's ``hold_limit_table`` is set -- then
     only those that hold their fold at some tested bending length (c_max > 0). A sheet whose fold springs open even
     at the softest material has no reachable goal (2026-11-28: 11 of 1000, narrow strips8 mostly)."""
@@ -109,7 +120,8 @@ def _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab) -> np.ndarray:
     keep = []
     for g in range(k):
         holds_any, measured = False, False
-        for nm in [names[int(g_shape[g])] if e == "own" else e for e in (emulated or [names[int(g_shape[g])]])]:
+        own = g_name[g] if g_name is not None else names[int(g_shape[g])]
+        for nm in [own if e == "own" else e for e in (emulated or [own])]:
             t = tabs.get(nm)
             if t is None:
                 continue
@@ -165,12 +177,15 @@ def _spawn_shape(b, s: int, shape, usd_dir: Path, park_local, layer):
     r, pc = b.cfg.rigid_cloth, b.cfg.physx_chain
     m = contacts.contact_radius(b)
     envs = b.pool_envs(s)
-    keys = sorted(set(zip(np.round(b.env_size_np[envs], 6), np.round(b.env_width_np[envs], 6),
-                          np.round(b.env_slab_np[envs], 7))))
+    # Each env's design: the shape itself, or (variant groups) the env's own design of this shape's group.
+    dname = lambda i: b.designs[int(b.env_design_np[i])].name if b.variant_names is not None else shape.name  # noqa: E731
+    env_key = lambda i: (dname(i), round(float(b.env_size_np[i]), 6), round(float(b.env_width_np[i]), 6),  # noqa: E731
+                         round(float(b.env_slab_np[i]), 7))
+    keys = sorted({env_key(i) for i in envs})
     usd_of = {}
-    for size, width, slab in keys:
-        sized = fs.sized(shape.name, float(size), float(slab), width=float(width))
-        path = usd_dir / f"{shape.name}_{size * 1e3:.2f}x{width * 1e3:.2f}mm_{slab * 1e3:.3f}mm.usda"
+    for design, size, width, slab in keys:
+        sized = fs.sized(design, float(size), float(slab), width=float(width))
+        path = usd_dir / f"{design}_{size * 1e3:.2f}x{width * 1e3:.2f}mm_{slab * 1e3:.3f}mm.usda"
         self_on = bool(getattr(r, "self_collision", False))
         fsa.write_shape_usd(sized, path, density=r.density,
                             self_inset=float(r.self_collision_inset) if self_on else None,
@@ -202,13 +217,13 @@ def _spawn_shape(b, s: int, shape, usd_dir: Path, park_local, layer):
             velocity_iterations=pc.solver_velocity_iterations,
         ) != 1:
             raise RuntimeError(f"[fold_pool] {path} does not have exactly one articulation root")
-        usd_of[(size, width, slab)] = str(path)
+        usd_of[(design, size, width, slab)] = str(path)
     if keys:
         b.pool_usd[s] = usd_of[keys[0]]  # one of this shape's assets: all share its collider layout
 
     pos = Gf.Vec3d(*[float(v) for v in park_local])
     for i in envs:
-        key = (round(float(b.env_size_np[i]), 6), round(float(b.env_width_np[i]), 6), round(float(b.env_slab_np[i]), 7))
+        key = env_key(i)
         spec = Sdf.CreatePrimInLayer(layer, f"/World/envs/env_{i}/FoldPool{s}")
         spec.specifier = Sdf.SpecifierDef
         spec.typeName = "Xform"
@@ -322,6 +337,9 @@ def install_pool(b) -> None:
         spawn_z=float(b.cfg.reset.table_reset_z) + c.start_height,
         env_origins=lambda: b.scene.env_origins,
         carried=carried,
+        design_mappings=([fs.grid_plate_map(d, c.resolution) for d in b.designs] if b.variant_names is not None
+                         else None),
+        env_design=(b.env_design_t if b.variant_names is not None else None),
     )
     b.pool = pool
     _write_object_scale(b)
@@ -452,9 +470,10 @@ def build_goal_tasks(b) -> GoalTasks | None:
     g = b.cfg.fold_pool.goal_task
     if g.mode == "off":
         return None
-    joints = [list(a.joint_names) for a in b.arts]
+    # one table entry per DESIGN (= per shape without variant groups), each with its articulation's joint order
+    joints = [list(b.arts[int(b.design_shape[d])].joint_names) for d in range(len(b.designs))]
     return GoalTasks(
-        b.shapes, int(b.cfg.cloth.resolution), g.mode, joints, fsa.JOINT_PREFIX, b.device,
+        b.designs, int(b.cfg.cloth.resolution), g.mode, joints, fsa.JOINT_PREFIX, b.device,
         accept_lookalike=bool(g.accept_lookalike), read_hinge_abs=lambda: hinge_abs(b),
         on_table=bool(getattr(g, "on_table", False)),
     )
@@ -476,11 +495,13 @@ def draw_goal_tasks(b, env_ids: torch.Tensor, draw: torch.Tensor) -> None:
     """The task of ``env_ids``, running shapes ``draw``; with ``any_fold`` also its start hinge
     angles (and whether it starts folded, for the logs)."""
     gt = b.goal_tasks
+    if b.variant_names is not None:   # the tables are per design: each env draws from its own design's tasks
+        draw = b.env_design_t.to(env_ids.device)[env_ids]
     gt.draw_envs(env_ids, draw)
     if not gt.any_fold:
         return
     task = gt.task[env_ids]
-    shape = gt.task_shape[task]
+    shape = b.design_shape_t.to(task.device)[gt.task_shape[task]]
     for s, art in enumerate(b.arts):
         on = shape == s
         if bool(on.any()):

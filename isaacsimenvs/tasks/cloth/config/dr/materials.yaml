@@ -25,8 +25,14 @@ domain_randomization:
       - [strips4-top-both, 2.3]
       - [strips6-top-both, 1.8]
       - [strips8-top-both, 1.55]
+      - ["box2_1000_locked_*", 3.9]  # the locked simple-hinge set: box2-top-both on 1000 sheets
       - ["2flaps_any_*", 2.3]  # 2026-11-29: two plates across each half like strips4 (not fitted: rigid_fit.py
                                #   handles creases parallel to the fold only; the flap creases are slanted)
+      - ["2strips_any_*", 2.3] # two plates across each half, as strips4 and 2flaps_any (matched on purpose)
+      - ["nflaps4_*", 1.8]     # n-flaps: as strips with as many plates across (strips6 1.8); 8 / 16 extrapolated
+      - ["nflaps8_*", 1.45]    #   from strips4 2.3 / strips6 1.8 / strips8 1.55 -- placeholders, not fitted
+      - ["nflaps16_*", 1.25]
+      - ["nmesh*", 1.0]        # creases on a full grid: no coarse-chain correction (not fitted)
 
     # w = 0.2 kg/m^2 x this = 0.06 - 0.5. Silk 0.06, handkerchief 0.1, shirting 0.13, towels 0.3 - 0.5.
     mass_scale: [0.3, 2.5]

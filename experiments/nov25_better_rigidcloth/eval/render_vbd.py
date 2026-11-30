@@ -33,7 +33,7 @@ def main() -> None:
     p.add_argument("--num_envs", type=int, default=4)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--randomize", action="store_true")
-    p.add_argument("--max_steps", type=int, default=900)
+    p.add_argument("--max_steps", type=int, default=400)
     p.add_argument("--stochastic", action="store_true", help="sample actions (seeded by --seed) instead of the mean")
     p.add_argument("--width", type=int, default=960)
     p.add_argument("--height", type=int, default=720)
@@ -262,9 +262,16 @@ def main() -> None:
                 player.reset_rnn(ended.nonzero(as_tuple=True)[0])
             if bool(done.all()):
                 break
-        if args.record:  # episodes still running at --max_steps
-            for e in (~done).nonzero(as_tuple=True)[0].tolist():
-                write_record(e, "running")
+        # Episodes still running at --max_steps (the training episode length): a timeout, written like any other.
+        for e in (~done).nonzero(as_tuple=True)[0].tolist():
+            if args.record:
+                write_record(e, "timeout")
+            if frames[e]:
+                raw, st_, er_, ha_ = last_raw[e]
+                frames[e] += [label(raw, e, st_, er_, ha_, "timeout")] * fps
+                path = out / f"vbd_seed{args.seed}_env{e}_timeout.mp4"
+                imageio.mimwrite(path, frames[e], fps=fps, quality=8, macro_block_size=8)
+                print(f"[render_vbd] wrote {path} ({len(frames[e])} frames, timeout at --max_steps)", flush=True)
         env.close()
 
     run()

@@ -155,7 +155,8 @@ class GoalTasks:
                 self.m_q_signed[i, k] = q
                 self.m_ok[i, k] = True
         self.names = [f"{shapes[r['shape']].name}:{r['start']}->{r['goal']}({r['name']})" for r in tasks]
-        print(f"[goal_task] mode {mode}: {t} tasks; " + "; ".join(report), flush=True)
+        shown = report if len(report) <= 8 else report[:3] + [f"... ({len(report) - 3} more designs)"]
+        print(f"[goal_task] mode {mode}: {t} tasks over {len(report)} designs; " + "; ".join(shown), flush=True)
 
     # ------------------------------------------------------------------ draws
 

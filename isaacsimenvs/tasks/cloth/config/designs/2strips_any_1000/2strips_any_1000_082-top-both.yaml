@@ -1,0 +1,26 @@
+# 2strips_any_1000_082-top-both: half fold + one random vertical crease in each half (left at x = -0.63 L, right at x = 0.54 L)
+#
+# One of the 1000 2strips_any variants (make_2strips_any.py, seed 1): the vertical-crease counterpart of
+# 2flaps_any -- same 3 hinges, same flap sizes, creases parallel to the centre crease. Top-face hinges both ways.
+name: 2strips_any_1000_082-top-both
+label: 2strips_any 82, outer creases at -0.63 / 0.54 L (4 plates)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l_in:  [[0, 1], [-0.63, 1], [-0.63, -1], [0, -1]]
+  l_out: [[-0.63, 1], [-1, 1], [-1, -1], [-0.63, -1]]
+  r_in:  [[0, -1], [0.54, -1], [0.54, 1], [0, 1]]
+  r_out: [[0.54, -1], [1, -1], [1, 1], [0.54, 1]]
+hinges:  # child: [parent, line start, line end]
+  l_out: [l_in, [-0.63, 1], [-0.63, -1]]
+  r_in:  [l_in, [0, -1], [0, 1]]
+  r_out: [r_in, [0.54, -1], [0.54, 1]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{r_in: 180}]
+  "left flap": [{l_out: 180}]
+  "right flap": [{r_out: 180}]
+  "both flaps": [{l_out: 180, r_out: 180}]
+grasp: {plate: r_out, xy: [1, -1], inset: [-1, 1]}  # viewer pinch point: xy * L + inset * 6 mm

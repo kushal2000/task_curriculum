@@ -1,0 +1,35 @@
+# nflaps8_11-top-both: half fold + 4 non-crossing random creases in each half (8 flaps), top-face hinges both ways
+#
+# One of the n-flaps family (make_nflaps.py --n 8, seed 0). The creases never cross inside a half, so the
+# plates form a tree: 9 hinges, 10 plates. Coordinates in units of L = size / 2.
+name: nflaps8_11-top-both
+label: 8-flaps 11 (10 plates)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-0.6895, -1], [0, -1], [0, 1], [-0.176, 1]]
+  l1: [[-0.796, -1], [-0.6895, -1], [-0.176, 1], [-0.5391, 1]]
+  l2: [[-1, -1], [-0.796, -1], [-0.5391, 1], [-0.6433, 1], [-1, -0.7694]]
+  l3: [[-0.6433, 1], [-0.7024, 1], [-1, -0.1258], [-1, -0.7694]]
+  l4: [[-0.7024, 1], [-1, 1], [-1, -0.1258]]
+  r5: [[0.9353, -1], [1, -1], [1, 1], [0.9203, 1]]
+  r6: [[0.646, -1], [0.9353, -1], [0.9203, 1], [0.618, 1]]
+  r7: [[0.3784, -1], [0.646, -1], [0.618, 1], [0.5469, 1]]
+  r8: [[0.3268, -1], [0.3784, -1], [0.5469, 1], [0.1529, 1]]
+  r9: [[0, -1], [0.3268, -1], [0.1529, 1], [0, 1]]
+hinges:  # child: [parent, line start, line end]
+  r9: [l0, [0, -1], [0, 1]]
+  l1: [l0, [-0.176, 1], [-0.6895, -1]]
+  r8: [r9, [0.1529, 1], [0.3268, -1]]
+  l2: [l1, [-0.5391, 1], [-0.796, -1]]
+  r7: [r8, [0.5469, 1], [0.3784, -1]]
+  l3: [l2, [-0.6433, 1], [-1, -0.7694]]
+  r6: [r7, [0.618, 1], [0.646, -1]]
+  l4: [l3, [-0.7024, 1], [-1, -0.1258]]
+  r5: [r6, [0.9203, 1], [0.9353, -1]]
+seams: []
+folds:  # name: [stage, ...]
+  "half: right over left": [{r9: 180}]
+grasp: {plate: r6, xy: [1, -1], inset: [-1, 1]}

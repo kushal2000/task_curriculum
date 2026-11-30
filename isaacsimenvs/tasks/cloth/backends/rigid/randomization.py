@@ -59,20 +59,40 @@ class PlateRandomization:
         # Per env (N, J); 1 for square sheets.
         self.hinge_ratio = []
         xy = getattr(b, "xy_scale", None)
-        for sh, art in zip(b.shapes, b.arts):
+        variants = getattr(b, "variant_names", None) is not None
+        for s, (sh, art) in enumerate(zip(b.shapes, b.arts)):
             n_env = int(b.num_envs)
-            if xy is None or xy.dim() == 1 or not self.material:
+            if not self.material:
                 self.hinge_ratio.append(torch.ones(n_env, len(art.joint_names), device=b.device))
                 continue
-            sx, sy = xy[:, 0].to(b.device), xy[:, 1].to(b.device)
-            cols = []
-            for name in art.joint_names:
-                h = sh.hinge_of(name[len(fsa.JOINT_PREFIX):])
-                dx, dy = h.b[0] - h.a[0], h.b[1] - h.a[1]
-                nrm = math.hypot(dx, dy)
-                dx, dy = dx / nrm, dy / nrm
-                cols.append(((sx * dx) ** 2 + (sy * dy) ** 2) / (sx * sy))
-            self.hinge_ratio.append(torch.stack(cols, dim=1))
+            sx = sy = None
+            if xy is not None and xy.dim() == 2:
+                sx, sy = xy[:, 0].to(b.device), xy[:, 1].to(b.device)
+            if not variants and sx is None:
+                self.hinge_ratio.append(torch.ones(n_env, len(art.joint_names), device=b.device))
+                continue
+            # Per design (variant groups: each env's own; else the shape): unit hinge direction and, against the
+            # template's factor in hinge_factor, the design's own crease factor.
+            dsgn = [d for d in range(len(b.designs)) if int(b.design_shape[d]) == s] if variants else [s]
+            dirs = torch.zeros(len(b.designs), len(art.joint_names), 2)
+            fac = torch.ones(len(b.designs), len(art.joint_names))
+            for d in dsgn:
+                shp = b.designs[d] if variants else sh
+                for j, name in enumerate(art.joint_names):
+                    child = name[len(fsa.JOINT_PREFIX):]
+                    h = shp.hinge_of(child)
+                    dx, dy = h.b[0] - h.a[0], h.b[1] - h.a[1]
+                    nrm = math.hypot(dx, dy)
+                    dirs[d, j] = torch.tensor([dx / nrm, dy / nrm])
+                    if variants:
+                        fac[d, j] = shp.hinge_material_factor(child) / sh.hinge_material_factor(child)
+            env_d = (b.env_design_t if variants else torch.full((n_env,), s, dtype=torch.long)).to(b.device)
+            dirs, fac = dirs.to(b.device)[env_d], fac.to(b.device)[env_d]                     # (N, J, 2), (N, J)
+            if sx is None:
+                self.hinge_ratio.append(fac)
+                continue
+            dx, dy = dirs[..., 0], dirs[..., 1]
+            self.hinge_ratio.append(fac * ((sx[:, None] * dx) ** 2 + (sy[:, None] * dy) ** 2) / (sx * sy)[:, None])
         if self.material:
             print(
                 "[rigid_cloth] hinge_from_material: hinge = material x factor per hinge; "
@@ -209,7 +229,11 @@ class PlateRandomization:
                 k_hinge = k_.unsqueeze(1) * fac.unsqueeze(0) * r_
                 emu = getattr(b, "emu", None)
                 if emu is not None:   # emulated designs: each env's free hinges at its design's stiffness
-                    k_hinge = k_hinge * sel(emu["per_art"][ai]["scale"][emu["design"][ids]], keep)
+                    pa = emu["per_art"][ai]
+                    if "scale_env" in pa:   # design variants: each env's own design
+                        k_hinge = k_hinge * sel(pa["scale_env"][ids, emu["design"][ids]], keep)
+                    else:
+                        k_hinge = k_hinge * sel(pa["scale"][emu["design"][ids]], keep)
                 art.write_joint_stiffness_to_sim(k_hinge, env_ids=local)
                 if tau is not None:
                     art.write_joint_damping_to_sim(sel(tau, keep).unsqueeze(1) * k_hinge, env_ids=local)

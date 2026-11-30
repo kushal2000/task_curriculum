@@ -175,7 +175,7 @@ class GoalRandom:
         full = path if os.path.isabs(path) else os.path.join(root, path)
         rows = list(csv.DictReader(open(full)))
         b = self.env.backend
-        own = [b.shapes[int(s)].name for s in np.asarray(b.env_shape_np).tolist()]
+        own = [b.designs[int(d)].name for d in np.asarray(b.env_design_np).tolist()]   # each env's own design
         fixed = getattr(self.cfg.fold_pool, "emulate_design", None)
         # "own": the env's own pool shape, nothing locked (backend._init_design_emulation)
         cols = ([own if d == "own" else [d] * len(own) for d in self.design_names] if self.design_names

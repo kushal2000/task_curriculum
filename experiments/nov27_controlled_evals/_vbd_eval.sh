@@ -1,7 +1,7 @@
 #!/bin/bash
 # Shared body of the VBD controlled evals (sourced by eval_pinned_*.sbatch). Array task i: policy (i / SEEDS),
 # seed (i % SEEDS + 1), both policies; pinned start, sampled actions. Needs PROTOCOL (an eval/*.yaml) and
-# EVAL (the output folder name); optional PINNED_YAW_DEG (180: the cloth's pinned heading, scripts/evaluation/protocol.py), NUM_ENVS (20 = 20 episodes per policy), SEEDS (1), MAX_STEPS (900), extra hydra overrides
+# EVAL (the output folder name); optional PINNED_YAW_DEG (180: the cloth's pinned heading, scripts/evaluation/protocol.py), NUM_ENVS (20 = 20 episodes per policy), SEEDS (1), MAX_STEPS (400, the training episode length), extra hydra overrides
 # in "$@", KEY=VAL env vars set by the caller (e.g. VBD_STIFF_FACTOR).
 set -uo pipefail
 [ -n "${EVAL_TAG:-}" ] && EVAL=${EVAL}_${EVAL_TAG}  # a named variant (extra hydra overrides in "$@")
@@ -25,7 +25,7 @@ echo "[$EVAL] $N seed $S: $PROTOCOL $* env: $(env | grep -E '^(NEWTON_|VBD_)' | 
 ( while sleep 20; do nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i ${CUDA_VISIBLE_DEVICES%%,*} 2>/dev/null; done ) > "$O/${N}__s$S.gpumem" & GPUMON=$!
 .venv/isaaclab3/bin/python -m isaacsimenvs.scripts.evaluation.eval --task Isaacsimenvs-Cloth-Direct-v0 \
   --checkpoint "${CKPT:-pretrained_policy/play_pc_rigidclothRL_$N.pth}" --policy_config pretrained_policy/config.yaml --sapg_expl_coef 0 \
-  --max_steps ${MAX_STEPS:-900} --success_tolerance 0.01 --num_assets_per_type 1 --single_variant --stochastic \
+  --max_steps ${MAX_STEPS:-400} --success_tolerance 0.01 --num_assets_per_type 1 --single_variant --stochastic \
   --protocol "$PROTOCOL" --num_envs ${NUM_ENVS:-20} --seed $S --out "$OUT" "$@"
 kill $GPUMON 2>/dev/null; echo "[$EVAL] peak GPU MiB: $(sort -n "$O/${N}__s$S.gpumem" | tail -1)"
 [ -s "$OUT" ] || { echo "[$EVAL] FAILED $OUT"; exit 1; }

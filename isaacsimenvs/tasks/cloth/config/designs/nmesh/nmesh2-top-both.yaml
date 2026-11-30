@@ -1,0 +1,52 @@
+# nmesh2-top-both: 2 x 2 cells, each split into 4 triangles by both diagonals; every shared edge a crease
+#
+# make_nmesh.py --n 2: 16 triangles, 20 creases = 15 hinges (a spanning tree, one of
+# them on the centre crease) + 5 seams (loop closures, no drive). Units of L = size / 2.
+name: nmesh2-top-both
+label: 2-mesh (16 triangles, 20 creases)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l2: [[0, 0], [-1, 0], [-0.5, -0.5]]
+  l0: [[-1, -1], [0, -1], [-0.5, -0.5]]
+  l1: [[0, -1], [0, 0], [-0.5, -0.5]]
+  l3: [[-1, 0], [-1, -1], [-0.5, -0.5]]
+  l4: [[-1, 0], [0, 0], [-0.5, 0.5]]
+  l5: [[0, 0], [0, 1], [-0.5, 0.5]]
+  l6: [[0, 1], [-1, 1], [-0.5, 0.5]]
+  l7: [[-1, 1], [-1, 0], [-0.5, 0.5]]
+  r8: [[0, -1], [1, -1], [0.5, -0.5]]
+  r9: [[1, -1], [1, 0], [0.5, -0.5]]
+  r10: [[1, 0], [0, 0], [0.5, -0.5]]
+  r11: [[0, 0], [0, -1], [0.5, -0.5]]
+  r12: [[0, 0], [1, 0], [0.5, 0.5]]
+  r13: [[1, 0], [1, 1], [0.5, 0.5]]
+  r14: [[1, 1], [0, 1], [0.5, 0.5]]
+  r15: [[0, 1], [0, 0], [0.5, 0.5]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l2, [-0.5, -0.5], [0, 0]]
+  l4: [l2, [-1, 0], [0, 0]]
+  l3: [l2, [-1, 0], [-0.5, -0.5]]
+  l0: [l1, [-0.5, -0.5], [0, -1]]
+  l5: [l4, [-0.5, 0.5], [0, 0]]
+  l7: [l4, [-1, 0], [-0.5, 0.5]]
+  l6: [l5, [-0.5, 0.5], [0, 1]]
+  r8: [r11, [0, -1], [0.5, -0.5]]
+  r10: [r11, [0, 0], [0.5, -0.5]]
+  r9: [r8, [0.5, -0.5], [1, -1]]
+  r12: [r10, [0, 0], [1, 0]]
+  r13: [r12, [0.5, 0.5], [1, 0]]
+  r15: [r12, [0, 0], [0.5, 0.5]]
+  r14: [r13, [0.5, 0.5], [1, 1]]
+  r11: [l1, [0, -1], [0, 0]]
+seams:  # [plate1, plate2, line start, line end]
+  - [l0, l3, [-1, -1], [-0.5, -0.5]]
+  - [l5, r15, [0, 0], [0, 1]]
+  - [l6, l7, [-1, 1], [-0.5, 0.5]]
+  - [r9, r10, [0.5, -0.5], [1, 0]]
+  - [r14, r15, [0, 1], [0.5, 0.5]]
+folds:
+  "half: right over left": [{r11: 180}]
+grasp: {plate: r8, xy: [1, -1], inset: [-1, 1]}

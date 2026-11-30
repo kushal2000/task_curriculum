@@ -32,7 +32,9 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 REPO = Path(__file__).resolve().parents[4]
-OUT_DIR = REPO / "isaacsimenvs/tasks/cloth/config/designs/2flaps_any"
+DESIGNS = REPO / "isaacsimenvs/tasks/cloth/config/designs"
+OUT_DIR = DESIGNS / "2flaps_any"
+GROUP = "2flaps_any"
 EDGES = ("top", "bottom", "outer")
 
 
@@ -75,7 +77,7 @@ def design_yaml(i: int, n: int, seed: int, left, right) -> tuple[str, str]:
     r_in, r_out = old.split(1, rp, rq)
     gp, gxy, gin = old._grasp(r_in, r_out)
     pts = old._pts
-    name = f"2flaps_any_{i:02d}-top-both"
+    name = f"{GROUP}_{i:0{max(2, len(str(n - 1)))}d}-top-both"
     text = f"""\
 # {name}: half fold + one crease anywhere in each half (left {lk}, right {rk})
 #
@@ -116,10 +118,14 @@ grasp: {{plate: {gp}, xy: [{gxy[0]}, {gxy[1]}], inset: [{gin[0]}, {gin[1]}]}}  #
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=32)
+    ap.add_argument("--group", default="2flaps_any", help="output folder and name prefix (e.g. 2flaps_any_1000)")
+    ap.add_argument("--no_diagram", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--flap_frac", type=float, nargs=2, default=(0.15, 0.60))
     ap.add_argument("--min_len", type=float, default=0.8)
     a = ap.parse_args()
+    global OUT_DIR, GROUP
+    GROUP, OUT_DIR = a.group, DESIGNS / a.group
     fs = old._fold_shapes()
     rng = np.random.default_rng(a.seed)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -135,8 +141,9 @@ def main() -> None:
         paths.append(path)
         kinds += [left[0], right[0]]
         print(f"{name}: left {left[0]:13s} right {right[0]}")
-    out = OUT_DIR / "2flaps_any.png"
-    old.draw(fs, paths, out)
+    out = OUT_DIR / f"{GROUP}.png"
+    if not a.no_diagram:
+        old.draw(fs, paths[:32], out)
     print("crease kinds:", {k: kinds.count(k) for k in sorted(set(kinds))})
     print("wrote", out)
 

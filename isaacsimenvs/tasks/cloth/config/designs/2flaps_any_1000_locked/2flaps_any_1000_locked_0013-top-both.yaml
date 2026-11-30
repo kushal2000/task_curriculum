@@ -1,0 +1,49 @@
+# 2flaps_any_1000_locked_0013-top-both: 2flaps_any_1000_013-top-both locked to sheet 13 of the 1000 shared by the three locked sets
+# 2flaps_any_1000_013-top-both: half fold + one crease anywhere in each half (left bottom-outer, right bottom-top)
+#
+# One of the 1000 2flaps_any variants (diagram: 2flaps_any.png in this folder, numbered row by row), written by
+# isaacsimenvs/scripts/visualization/rigid_cloth/make_2flaps_any.py (seed 1). Each half has one crease with its
+# ends on two different non-centre edges (top / bottom / outer), drawn independently of the other half; it meets
+# the centre crease at most at its ends (0, +-1), so the plates form a chain l_out - l_in - r_in - r_out and need
+# no seam. Hinges on the top face, bending both ways (as box2-top-both). The target is the half fold; the flap
+# folds give folded starts. Sheet size and slab are set per env by the recipe; `size` / `thickness` are nominal.
+# Coordinates are in units of L = size / 2 (the sheet frame is [-1, 1]^2, +z up); fold angles in degrees, +180 =
+# a full fold up and over onto the parent. Schema: fold_shapes.load_design.
+name: 2flaps_any_1000_locked_0013-top-both
+label: 2flaps_any 13, left bottom-outer / right bottom-top crease (4 plates)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l_in:  [[0, 1], [-1, 1], [-1, 0.28], [-0.36, -1], [0, -1]]
+  l_out: [[-1, 0.28], [-1, -1], [-0.36, -1]]
+  r_in:  [[0, -1], [0.38, -1], [0.5, 1], [0, 1]]
+  r_out: [[0.38, -1], [1, -1], [1, 1], [0.5, 1]]
+hinges:  # child: [parent, line start, line end]
+  l_out: [l_in, [-0.36, -1], [-1, 0.28]]
+  r_in:  [l_in, [0, -1], [0, 1]]
+  r_out: [r_in, [0.38, -1], [0.5, 1]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{r_in: 180}]
+  "left flap": [{l_out: 180}]
+  "right flap": [{r_out: 180}]
+  "both flaps": [{l_out: 180, r_out: 180}]
+grasp: {plate: r_out, xy: [1, -1], inset: [-1, 1]}  # viewer pinch point: xy * L + inset * 6 mm
+# --- locked instance (experiments/nov29_cloth_model_unification/lock_designs.py). Metres, sheet frame
+# centred on the sheet (x: fold direction, +z up). Hinge stiffness = bending rigidity B = w g c^3 [N m] x
+# factor x correction (damping: B tau x the same); hold limits measured in the training simulator.
+locked:
+  geometry: {length: 0.105038, width: 0.127575, thickness: 0.0023663}   # [m] x, y, plate slab
+  plates_area_m2: {l_in: 0.00532793, l_out: 0.00137218, r_in: 0.00294805, r_out: 0.00375206}
+  hinges:   # at this size; welded_in_simple: locked at 0 when this sheet emulates the simple hinge
+    l_out: {parent: l_in, a: [-0.0189068, -0.0637875], b: [-0.052519, 0.0178605], length: 0.0882959, angle_from_y_deg: 157.624, factor: 2.52167, correction: 2.3, range_deg: [-180, 180], welded_in_simple: true}
+    r_in: {parent: l_in, a: [0, -0.0637875], b: [0, 0.0637875], length: 0.127575, angle_from_y_deg: 0, factor: 3.75134, correction: 2.3, range_deg: [-180, 180], welded_in_simple: false}
+    r_out: {parent: r_in, a: [0.0199572, -0.0637875], b: [0.0262595, 0.0637875], length: 0.127731, angle_from_y_deg: 2.82815, factor: 4.84649, correction: 2.3, range_deg: [-180, 180], welded_in_simple: true}
+  simple_hinge: {free: r_in, factor: 2.42912, correction: 3.9}   # box2-top-both's centre crease on this sheet
+  allowed:   # what training may draw on THIS sheet (a mode with no held length: never drawn)
+    own: null   # hold check not run yet
+    simple: null   # hold check not run yet
+  # Density and bending time do not change whether a fold holds (gravity torque and stiffness both scale
+  # with w; tau only damps): their whole training ranges are allowed wherever a bending length is.

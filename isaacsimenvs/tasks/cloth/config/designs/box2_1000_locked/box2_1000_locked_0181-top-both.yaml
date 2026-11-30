@@ -1,0 +1,30 @@
+# box2_1000_locked_0181-top-both: the simple hinge (box2-top-both) on sheet 181 of the 1000 shared by the three locked sets
+# box2-top-both: box2-top (hinge axis on the top face) that also bends the other way (-180..180 deg), for the
+# hinge-collision tests (tests/hinge_collision_check.py). Made 2026-11-27.
+name: box2_1000_locked_0181-top-both
+label: half fold (2 plates)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  left:  [[-1, -1], [0, -1], [0, 1], [-1, 1]]
+  right: [[0, -1], [1, -1], [1, 1], [0, 1]]
+hinges:  # child: [parent, line start, line end]
+  right: [left, [0, -1], [0, 1]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{right: 180}]
+grasp: {plate: right, xy: [1, 0], inset: [-1, 0]}  # viewer pinch point: xy * L + inset * 6 mm
+# --- locked instance (experiments/nov29_cloth_model_unification/lock_designs.py). Metres, sheet frame
+# centred on the sheet (x: fold direction, +z up). Hinge stiffness = bending rigidity B = w g c^3 [N m] x
+# factor x correction (damping: B tau x the same); hold limits measured in the training simulator.
+locked:
+  geometry: {length: 0.137072, width: 0.10755, thickness: 0.0049048}   # [m] x, y, plate slab
+  plates_area_m2: {left: 0.00737105, right: 0.00737105}
+  hinges:   # at this size; welded_in_simple: locked at 0 when this sheet emulates the simple hinge
+    right: {parent: left, a: [0, -0.053775], b: [0, 0.053775], length: 0.10755, angle_from_y_deg: 0, factor: 1.56925, correction: 3.9, range_deg: [-180, 180], welded_in_simple: false}
+  allowed:   # what training may draw on THIS sheet (a mode with no held length: never drawn)
+    own: {bending_length_m: [0.008, 0.019], areal_density_kg_m2: [0.06, 4.0], bending_time_s: [0.1, 0.6], fold: true, move: true}   # held at c = 0.008, 0.011, 0.014, 0.019 of 0.008, 0.011, 0.014, 0.019
+  # Density and bending time do not change whether a fold holds (gravity torque and stiffness both scale
+  # with w; tau only damps): their whole training ranges are allowed wherever a bending length is.

@@ -105,10 +105,18 @@ def main() -> None:
         player = EnvCloudStudentPlayer(inner, student, "cuda:0")
         obs, _ = env.reset()
         t0 = time.time()
+        t_env, n_env_steps = 0.0, 0      # env.step only (the policy's inference is not timed), after 100 warm-up steps
         for step in range(args.steps):
             with torch.no_grad():
                 action = player.get_action(obs["policy"], deterministic=False)
+            if step >= 100:
+                torch.cuda.synchronize()
+                ts = time.time()
             obs, _r, terminated, truncated, _extras = env.step(action)
+            if step >= 100:
+                torch.cuda.synchronize()
+                t_env += time.time() - ts
+                n_env_steps += 1
             ended = terminated | truncated
             if bool(ended.any()):
                 player.reset_rnn(ended.nonzero(as_tuple=True)[0])
@@ -119,7 +127,18 @@ def main() -> None:
                       f"{time.time() - t0:.0f} s", flush=True)
 
         dec = {k: v.cpu().tolist() for k, v in gr.decode(torch.arange(K, device=inner.device)).items()}
-        out = {
+        import subprocess
+        try:
+            q = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, timeout=20).stdout
+            vram_gb = sum(float(r.split(",")[1]) for r in q.strip().splitlines() if r.split(",")[0].strip() == str(os.getpid())) / 1024
+        except Exception:
+            vram_gb = float("nan")
+        speed = {"env_steps_per_s": args.num_envs * n_env_steps / max(t_env, 1e-9), "ms_per_env_step": 1000 * t_env / max(n_env_steps, 1),
+                 "vram_gb": vram_gb, "torch_peak_gb": torch.cuda.max_memory_allocated() / 1e9}
+        print(f"[bucket_eval] speed: {speed['env_steps_per_s']:.0f} env-steps/s ({speed['ms_per_env_step']:.2f} ms per step of "
+              f"{args.num_envs} envs, policy not timed), VRAM {vram_gb:.2f} GB", flush=True)
+        out = {"speed": speed,
             "checkpoint": args.checkpoint, "experiment": args.experiment, "overrides": extra,
             "num_envs": args.num_envs, "steps": args.steps, "seed": args.seed, "designs": designs, "K": K, "F": gr.F,
             "edges": {"c": gr.c_e.tolist(), "w": gr.w_e.tolist(), "tau": gr.tau_e.tolist(),

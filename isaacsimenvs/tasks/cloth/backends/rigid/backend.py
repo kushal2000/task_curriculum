@@ -65,7 +65,28 @@ class RigidBackend(ClothBackend):
         super().__init__(cfg, robot_spec)
         # --- the pool, before the scene is built.
         p = cfg.fold_pool
-        self.shapes = [fs.shape(n) for n in p.shapes]
+        groups = [str(g) for g in (getattr(p, "variant_groups", None) or [])]
+        if groups:
+            # Design variants: one pool shape (articulation) per group, every geometry its own design of it.
+            by_dir: dict[str, list[str]] = {}
+            for name, path in fs.design_paths().items():
+                by_dir.setdefault(path.parent.name, []).append(name)
+            self.variant_names = []
+            for g in groups:
+                names = sorted(by_dir.get(g, []))
+                if not names:
+                    raise ValueError(f"fold_pool.variant_groups: no designs in config/designs/{g}")
+                self.variant_names.append(names)
+            self.shapes = [fs.shape(v[0]) for v in self.variant_names]
+            self.designs = [fs.shape(n) for v in self.variant_names for n in v]
+            self.design_shape = np.asarray([k for k, v in enumerate(self.variant_names) for _ in v])
+            print(f"[fold_pool] variant groups: " + ", ".join(f"{g} ({len(v)} designs)" for g, v in
+                                                            zip(groups, self.variant_names)), flush=True)
+        else:
+            self.variant_names = None
+            self.shapes = [fs.shape(n) for n in p.shapes]
+            self.designs = self.shapes
+            self.design_shape = np.arange(len(self.shapes))
         w = [1.0] * len(self.shapes) if p.weights is None else [float(x) for x in p.weights]
         self.shape_weights = torch.tensor(w, dtype=torch.float32)
         thickness = {sh.thickness for sh in self.shapes}
@@ -86,10 +107,19 @@ class RigidBackend(ClothBackend):
                 self.env_shape_np = np.random.default_rng(int(p.size_seed) + 1).choice(S, n, p=w / w.sum())
             if int(getattr(p, "num_geometries", 0)) > 0:
                 # A fixed set of continuous geometries, each env one of them (fold_pool.num_geometries).
-                self.env_shape_np, self.env_size_np, self.env_width_np, self.env_slab_np = \
-                    pool_scene.draw_geometries(cfg, n, S)
-        elif int(getattr(p, "num_geometries", 0)) > 0:
-            raise ValueError("fold_pool.num_geometries needs one_shape_per_env")
+                self.env_shape_np, self.env_size_np, self.env_width_np, self.env_slab_np, self.env_design_np = \
+                    pool_scene.draw_geometries(cfg, n, S, variants=self.variant_names)
+            elif self.variant_names is not None:
+                raise ValueError("fold_pool.variant_groups needs num_geometries")
+        elif int(getattr(p, "num_geometries", 0)) > 0 or self.variant_names is not None:
+            raise ValueError("fold_pool.num_geometries / variant_groups need one_shape_per_env")
+        #: Each env's design: an index into ``designs`` (= its shape without variant groups); None if envs carry
+        #: every shape.
+        if getattr(self, "env_design_np", None) is None:
+            self.env_design_np = self.env_shape_np
+        self.env_design_t = (torch.as_tensor(self.env_design_np, dtype=torch.long) if self.env_design_np is not None
+                             else None)
+        self.design_shape_t = torch.as_tensor(self.design_shape, dtype=torch.long)
 
         # --- PhysX contact setup that must be in the cfg before the scene is built.
         a = cfg.assets
@@ -291,10 +321,31 @@ class RigidBackend(ClothBackend):
             rows = self.pool.members(a).to(self.device)            # instance row -> env
             row_of_env = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
             row_of_env[rows] = torch.arange(rows.numel(), device=self.device)
-            per_art.append({"lock": torch.tensor(locks, dtype=torch.bool, device=self.device),        # (D, J)
-                            "scale": torch.tensor(scales, dtype=torch.float32, device=self.device),   # (D, J)
-                            "row_of_env": row_of_env, "rows": rows,
-                            "lim_free": to_torch(art.data.joint_pos_limits)[0].clone()})              # (J, 2)
+            entry = {"lock": torch.tensor(locks, dtype=torch.bool, device=self.device),        # (D, J)
+                     "scale": torch.tensor(scales, dtype=torch.float32, device=self.device),   # (D, J)
+                     "row_of_env": row_of_env, "rows": rows,
+                     "lim_free": to_torch(art.data.joint_pos_limits)[0].clone()}               # (J, 2)
+            if self.variant_names is not None:
+                # Design variants: each env's free hinges scale from ITS design's crease factor (the hinge DR
+                # already carries the design's factor over the template's, randomization.hinge_ratio).
+                scale_env = torch.ones(self.num_envs, len(designs), len(hinges), device=self.device)
+                for dd in [d for d in range(len(self.designs)) if int(self.design_shape[d]) == a]:
+                    var = self.designs[dd]
+                    vh = [var.hinge_of(n[len(fsa.JOINT_PREFIX):]) for n in art.joint_names]
+                    row = []
+                    for d in designs:
+                        if str(d) == "own":
+                            row.append([1.0] * len(vh))
+                            continue
+                        emu = fs.shape(str(d))
+                        match = [next((g for g in emu.hinges if same_line(h, g)), None) for h in vh]
+                        row.append([(emu.hinge_material_factor(m.child) * corr.get(emu.name, 1.0))
+                                    / (var.hinge_material_factor(h.child) * corr.get(sh.name, 1.0))
+                                    if m is not None else 1.0 for h, m in zip(vh, match)])
+                    on = self.env_design_t.to(self.device) == dd
+                    scale_env[on] = torch.tensor(row, dtype=torch.float32, device=self.device)
+                entry["scale_env"] = scale_env                                                   # (N, D, J)
+            per_art.append(entry)
         if len(self.shapes) > 4:
             print(f"[fold_pool] designs {designs} emulated on {len(self.shapes)} shapes", flush=True)
         self.emu = {"names": [str(d) for d in designs], "per_art": per_art,
