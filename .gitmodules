@@ -1,6 +1,7 @@
 [submodule "third_party/aioflexiv"]
 	path = third_party/aioflexiv
-	url = https://github.com/younghyopark/aioflexiv
+	url = https://github.com/JoyZhuoz/aioflexiv
+	branch = joy_left_deployment
 [submodule "third_party/aiowuji"]
 	path = third_party/aiowuji
 	url = https://github.com/JoyZhuoz/aiowuji
