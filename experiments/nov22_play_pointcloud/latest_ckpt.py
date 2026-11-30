@@ -7,7 +7,7 @@
 run's wandb summary), or nothing for a task without one -- an rl_games checkpoint does not carry
 the env's curriculum, so a resumed run would otherwise restart at the 7.5 cm start.
 
-Looks in debug_outputs/train_logs/*/*_<job>/**/nn/*.pth, newest first by mtime, and prints the first that
+Looks in debug_outputs/train_logs/*/*_<job>/**/{nn/*.pth,last/model.pth}, newest first by mtime, and prints the first that
 torch.load opens (a job killed at its time limit can leave the last file half-written).
 """
 
@@ -38,7 +38,10 @@ if "--tolerance" in sys.argv:
 
 import torch  # noqa: E402 - only the checkpoint mode needs it
 
-ckpts = sorted((p for r in roots for p in r.rglob("nn/*.pth") if not p.name.startswith("snap_")),
+# last/model.pth too: a resumed run writes nn/ only on a new best or every save_frequency epochs, so for
+# hours its newest checkpoint can be last/model.pth alone.
+ckpts = sorted((p for r in roots for g in ("nn/*.pth", "last/model.pth") for p in r.rglob(g)
+                if not p.name.startswith("snap_")),
                key=lambda p: p.stat().st_mtime, reverse=True)
 for path in ckpts:
     try:
