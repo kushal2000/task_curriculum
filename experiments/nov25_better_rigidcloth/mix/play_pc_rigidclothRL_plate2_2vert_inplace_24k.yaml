@@ -1,0 +1,14 @@
+# play_pc_rigidclothRL_plate2_2vert_inplace_24k (2026-11-29): play_pc_rigidclothRL_plate2_2vert_inplace_18k resumed at epoch 18000
+# (success still rising) and trained on to epoch 24000, same settings; pass the stage reached:
+#   env.termination.gate_curriculum.start_stage=5
+#
+#   cluster/submit.sh --mem=90G --time=2-00:00:00 env RUN_TAG=play_pc_rigidclothRL_plate2_2vert_inplace_24k LOAD_MODE=resume \
+#       experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_inplace_24k.yaml \
+#       --checkpoint <the run's last_*_ep_18000_*.pth> env.termination.gate_curriculum.start_stage=5
+base: experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_inplace_18k.yaml
+
+agent:
+  params:
+    config:
+      max_epochs: 24000

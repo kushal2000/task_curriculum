@@ -1,0 +1,19 @@
+# play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_nopen (2026-11-26): play_pc_rigidclothRL_plate2_2vert_2flaps_inplace
+# without the finger-penetration end. The threshold is 1 m instead of 0 so the penetration is still measured and
+# logged (finger_penetration_max_mm) but never ends an episode. 6000 epochs.
+#
+#   cluster/submit.sh --mem=90G --time=2-00:00:00 env RUN_TAG=play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_nopen \
+#       experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_nopen.yaml \
+#       --pc_init_student pretrained_policy/play_pc_real_dagger/play_pc_real_dagger_it5400_fp16.pth \
+#       --pc_init_sigma pretrained_policy/flexiv_right_wuji/nov8_dr_friction_0p5.pth --pc_actor_freeze_epochs 50
+base: experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps_inplace.yaml
+
+env:
+  termination:
+    max_finger_penetration: 1.0        # measured + logged, never reached
+
+agent:
+  params:
+    config:
+      max_epochs: 6000

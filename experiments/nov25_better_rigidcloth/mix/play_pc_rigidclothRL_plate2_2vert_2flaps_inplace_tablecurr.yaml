@@ -1,0 +1,22 @@
+# play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_tablecurr (2026-11-26): play_pc_rigidclothRL_plate2_2vert_2flaps_inplace resumed at epoch 3000
+# (no fold yet) for 3000 more epochs, with the off_table end relaxed and tightened back by stages:
+# stage 0 no off_table end (as the plate2 run that learnt), then the sheet may reach 10, 5, 3, 1, 0 cm
+# past the table's edges. Next stage once 30% of a window of 50000 finished episodes end on a fold.
+#
+#   cluster/submit.sh --mem=90G --time=1-12:00:00 env RUN_TAG=play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_tablecurr LOAD_MODE=resume \
+#       experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_tablecurr.yaml \
+#       --checkpoint <the run's last_*_ep_3000_*.pth>
+base: experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps_inplace.yaml
+
+env:
+  termination:
+    off_table_curriculum:
+      overhang: [.inf, 0.10, 0.05, 0.03, 0.01, 0.0]
+      advance_rate: 0.3
+      window_episodes: 50000
+
+agent:
+  params:
+    config:
+      max_epochs: 6000

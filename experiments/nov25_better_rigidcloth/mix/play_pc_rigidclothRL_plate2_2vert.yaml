@@ -1,0 +1,42 @@
+# play_pc_rigidclothRL_plate2_2vert (2026-11-25): play_pc_rigidclothRL_64live_plate2 with the
+# pool plate2 + the 25 2vert+hinge shapes. Everything else is that recipe's (Play PC student init,
+# material DR, finger-penetration termination, 3000 epochs at 24576 envs), plus the task.yaml defaults
+# since 11-25: the whole sheet starts on the table, any part off the table ends the episode as a failure.
+#
+# 20% of the envs hold plate2, 80% the 25 2vert shapes (weights 0.2 / 0.032 each; a seeded draw).
+# The hinge DR is drawn as material (2vert.yaml): plate2's hinge factor is 2, so its stiffness and
+# damping ranges are exactly plate2.yaml's 2e-6 .. 2e-3 / 2e-3 .. 2e-2.
+#
+#   cluster/submit.sh --mem=90G --time=1-12:00:00 env RUN_TAG=play_pc_rigidclothRL_plate2_2vert \
+#       experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert.yaml \
+#       --pc_init_student pretrained_policy/play_pc_real_dagger/play_pc_real_dagger_it5400_fp16.pth \
+#       --pc_init_sigma pretrained_policy/flexiv_right_wuji/nov8_dr_friction_0p5.pth --pc_actor_freeze_epochs 50
+base: experiments/nov25_better_rigidcloth/plate2/play_pc_rigidclothRL_64live_plate2.yaml
+
+env:
+  fold_pool:
+    shapes: [
+      plate2,
+      2vert_hinge-L20-R20, 2vert_hinge-L20-R35, 2vert_hinge-L20-R50, 2vert_hinge-L20-R65, 2vert_hinge-L20-R80,
+      2vert_hinge-L35-R20, 2vert_hinge-L35-R35, 2vert_hinge-L35-R50, 2vert_hinge-L35-R65, 2vert_hinge-L35-R80,
+      2vert_hinge-L50-R20, 2vert_hinge-L50-R35, 2vert_hinge-L50-R50, 2vert_hinge-L50-R65, 2vert_hinge-L50-R80,
+      2vert_hinge-L65-R20, 2vert_hinge-L65-R35, 2vert_hinge-L65-R50, 2vert_hinge-L65-R65, 2vert_hinge-L65-R80,
+      2vert_hinge-L80-R20, 2vert_hinge-L80-R35, 2vert_hinge-L80-R50, 2vert_hinge-L80-R65, 2vert_hinge-L80-R80
+    ]
+    weights: [
+      0.2,
+      0.032, 0.032, 0.032, 0.032, 0.032,
+      0.032, 0.032, 0.032, 0.032, 0.032,
+      0.032, 0.032, 0.032, 0.032, 0.032,
+      0.032, 0.032, 0.032, 0.032, 0.032,
+      0.032, 0.032, 0.032, 0.032, 0.032
+    ]
+    one_shape_per_env: true
+  rigid_cloth:
+    joint_damping: 1.0e-3              # bending viscosity C; x hinge_damping_scale -> 1e-3 .. 1e-2
+  domain_randomization:
+    cloth:
+      hinge_from_material: true        # every crease the same cloth; plate2's hinge = 2 x material = its old ranges
+      hinge_stiffness: [1.0e-6, 1.0e-3]  # bending rigidity B [N m] (log-uniform, hinge_stiffness_log from plate2)
+      hinge_damping_scale: [1.0, 10.0]

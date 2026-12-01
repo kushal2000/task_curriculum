@@ -1,0 +1,13 @@
+# play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_12k (2026-11-26): play_pc_rigidclothRL_plate2_2vert_2flaps_inplace resumed at epoch 3000
+# (still rising, far from converged) and trained on unchanged to epoch 12000. Gate stage at 3000 was 0 (start_stage stays 0).
+#
+#   cluster/submit.sh --mem=90G --time=3-00:00:00 env RUN_TAG=play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_12k LOAD_MODE=resume \
+#       experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_12k.yaml \
+#       --checkpoint <the run's last_*_ep_3000_*.pth>
+base: experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps_inplace.yaml
+
+agent:
+  params:
+    config:
+      max_epochs: 12000

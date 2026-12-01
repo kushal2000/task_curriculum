@@ -1,0 +1,37 @@
+# play_pc_rigidclothRL_plate2_2vert_2flaps (2026-11-25): play_pc_rigidclothRL_plate2_2vert
+# with the 32 2flaps+hinge shapes added to the pool: 10% of the envs plate2, 45% the 25 2vert shapes,
+# 45% the 32 2flaps shapes (weights 0.1 / 0.018 each / 0.0140625 each; a seeded draw).
+#
+#   cluster/submit.sh --mem=90G --time=1-12:00:00 env RUN_TAG=play_pc_rigidclothRL_plate2_2vert_2flaps \
+#       experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps.yaml \
+#       --pc_init_student pretrained_policy/play_pc_real_dagger/play_pc_real_dagger_it5400_fp16.pth \
+#       --pc_init_sigma pretrained_policy/flexiv_right_wuji/nov8_dr_friction_0p5.pth --pc_actor_freeze_epochs 50
+base: experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert.yaml
+
+env:
+  fold_pool:
+    shapes: [
+      plate2,
+      2vert_hinge-L20-R20, 2vert_hinge-L20-R35, 2vert_hinge-L20-R50, 2vert_hinge-L20-R65, 2vert_hinge-L20-R80,
+      2vert_hinge-L35-R20, 2vert_hinge-L35-R35, 2vert_hinge-L35-R50, 2vert_hinge-L35-R65, 2vert_hinge-L35-R80,
+      2vert_hinge-L50-R20, 2vert_hinge-L50-R35, 2vert_hinge-L50-R50, 2vert_hinge-L50-R65, 2vert_hinge-L50-R80,
+      2vert_hinge-L65-R20, 2vert_hinge-L65-R35, 2vert_hinge-L65-R50, 2vert_hinge-L65-R65, 2vert_hinge-L65-R80,
+      2vert_hinge-L80-R20, 2vert_hinge-L80-R35, 2vert_hinge-L80-R50, 2vert_hinge-L80-R65, 2vert_hinge-L80-R80,
+      2flaps_hinge_00, 2flaps_hinge_01, 2flaps_hinge_02, 2flaps_hinge_03, 2flaps_hinge_04, 2flaps_hinge_05, 2flaps_hinge_06, 2flaps_hinge_07,
+      2flaps_hinge_08, 2flaps_hinge_09, 2flaps_hinge_10, 2flaps_hinge_11, 2flaps_hinge_12, 2flaps_hinge_13, 2flaps_hinge_14, 2flaps_hinge_15,
+      2flaps_hinge_16, 2flaps_hinge_17, 2flaps_hinge_18, 2flaps_hinge_19, 2flaps_hinge_20, 2flaps_hinge_21, 2flaps_hinge_22, 2flaps_hinge_23,
+      2flaps_hinge_24, 2flaps_hinge_25, 2flaps_hinge_26, 2flaps_hinge_27, 2flaps_hinge_28, 2flaps_hinge_29, 2flaps_hinge_30, 2flaps_hinge_31
+    ]
+    weights: [
+      0.1,
+      0.018, 0.018, 0.018, 0.018, 0.018,
+      0.018, 0.018, 0.018, 0.018, 0.018,
+      0.018, 0.018, 0.018, 0.018, 0.018,
+      0.018, 0.018, 0.018, 0.018, 0.018,
+      0.018, 0.018, 0.018, 0.018, 0.018,
+      0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625,
+      0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625,
+      0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625,
+      0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625, 0.0140625
+    ]

@@ -1,0 +1,14 @@
+# play_pc_rigidclothRL_plate2_2vert_tablecurr_12k (2026-11-26): play_pc_rigidclothRL_plate2_2vert_tablecurr resumed at epoch 6000
+# and trained on to epoch 12000, same off_table curriculum; pass the stage it reached as start_stage:
+#   env.termination.off_table_curriculum.start_stage=<off_table_stage at 6000>
+#
+#   cluster/submit.sh --mem=90G --time=2-00:00:00 env RUN_TAG=play_pc_rigidclothRL_plate2_2vert_tablecurr_12k LOAD_MODE=resume \
+#       experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_tablecurr_12k.yaml \
+#       --checkpoint <the run's last_*_ep_6000_*.pth>
+base: experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_tablecurr.yaml
+
+agent:
+  params:
+    config:
+      max_epochs: 12000

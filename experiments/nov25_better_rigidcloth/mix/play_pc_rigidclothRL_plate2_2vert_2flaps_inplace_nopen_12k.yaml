@@ -1,0 +1,14 @@
+# play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_nopen_12k (2026-11-28): play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_nopen
+# resumed at epoch 6000 (still rising) and trained on to epoch 12000, same in-place gate; pass the stage it reached:
+#   env.termination.gate_curriculum.start_stage=<gate_stage at 6000>
+#
+#   cluster/submit.sh --mem=90G --time=2-00:00:00 env RUN_TAG=play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_nopen_12k LOAD_MODE=resume \
+#       experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_nopen_12k.yaml \
+#       --checkpoint <the run's last_*_ep_6000_*.pth> env.termination.gate_curriculum.start_stage=<stage>
+base: experiments/nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert_2flaps_inplace_nopen.yaml
+
+agent:
+  params:
+    config:
+      max_epochs: 12000
