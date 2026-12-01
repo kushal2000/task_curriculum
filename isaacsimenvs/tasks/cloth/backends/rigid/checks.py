@@ -87,6 +87,10 @@ def verify_placement(b, reset_table) -> None:
     one_shape = b.env_shape_np is not None
     if one_shape:
         pool.select(all_ids, pool.first_carried())
+        if len(b.shapes) > 1:
+            _verify_placement_one_shape(b, place, rotated, centred, target)
+            _verify_arm_clear(b, reset_table)
+            return
     for s, sh in enumerate(b.shapes):
         ids = carried[s].nonzero(as_tuple=True)[0]  # the envs this shape is checked in
         if not one_shape:
@@ -209,6 +213,106 @@ def _verify_arm_clear(b, reset_table, steps: int = 30, tol_deg: float = 2.0) -> 
             f"table ({b.cfg.assets.table_urdf}), is pressing on it"
         )
     print(f"[fold_pool] arm holds its home pose ({drift:.2f} deg drift)", flush=True)
+
+
+def _verify_placement_one_shape(b, place, rotated, centred, target) -> None:
+    """``verify_placement``'s proofs with one shape per env, every shape at once: each env already
+    runs its own shape, so one set of placements checks them all (per shape: the same tolerances,
+    the root offset calibrated from its first env). The per-shape loop costs ~7 full-scene steps per
+    shape -- most of an hour at 24576 envs and 500 shapes."""
+    pool, n, S = b.pool, b.num_envs, len(b.shapes)
+    shape_of = pool._carried_shape
+    first = torch.stack([pool.members(s)[0] for s in range(S)])
+    want = torch.tensor(b.rest_local, device=b.device, dtype=torch.float32)
+    ref = (want - want.mean(dim=0, keepdim=True)).unsqueeze(0) * b.scale3()
+
+    def per_shape_max(v: torch.Tensor) -> torch.Tensor:
+        return torch.zeros(S, device=v.device).scatter_reduce(0, shape_of, v, "amax", include_self=False)
+
+    def worst(v: torch.Tensor) -> str:
+        k = int(v.argmax())
+        return f"{b.shapes[k].name} {float(v[k]) * 1e3:.2f} mm"
+
+    place(0.0)
+    layout = pool.detect_quat_layout((want.unsqueeze(0) * b.scale3())[0])
+    sc = pool._quat_layout_scores
+    print(f"[fold_pool] quaternion layout = {layout} (flat-grid error: xyzw {sc['xyzw'] * 1e3:.2f} mm, "
+          f"wxyz {sc['wxyz'] * 1e3:.2f} mm)", flush=True)
+    resid = None
+    for _attempt in range(3):
+        cloud = place(0.0)
+        err = (cloud.mean(dim=1) - target)[:, :2]
+        resid = per_shape_max(err.norm(dim=-1))
+        bad = (resid >= 1.0e-4).nonzero(as_tuple=True)[0].tolist()
+        if not bad:
+            break
+        e = err[first].cpu()
+        for s in bad:
+            pool.calibrate_root_offset(s, e[s])
+    if float(resid.max()) >= 1.0e-4:
+        raise RuntimeError(f"[fold_pool] centroid off after 3 passes: worst {worst(resid)}")
+
+    flat, lo_bad = [], []
+    for s, (sh, art) in enumerate(zip(b.shapes, b.arts)):
+        if math.degrees(float(to_torch(art.data.joint_pos).abs().max())) > 1.0:
+            flat.append(sh.name)
+        limits = to_torch(art.data.joint_pos_limits)
+        lo, hi = (math.degrees(float(v)) for v in (limits[..., 0].max(), limits[..., 1].min()))
+        want_lo, want_hi = (math.degrees(v) for v in sh.joint_range())
+        if abs(lo - want_lo) > 0.5 or abs(hi - want_hi) > 0.5:
+            lo_bad.append(f"{sh.name} {lo:.1f} .. {hi:.1f} (design {want_lo:.1f} .. {want_hi:.1f})")
+    if flat:
+        raise RuntimeError(f"[fold_pool] not flat at reset: {flat[:10]}")
+    if lo_bad:
+        raise RuntimeError(f"[fold_pool] hinge limits in the simulator are not the design's: {lo_bad[:10]}")
+    print(f"[fold_pool] all {S} shapes flat at reset, hinge limits = the designs'", flush=True)
+
+    cloud = place(0.0)
+    shape_err = per_shape_max((centred(cloud)[..., :2] - ref[..., :2]).norm(dim=-1).amax(dim=1))
+    yaw_err = torch.zeros(S, device=b.device)
+    cent_err = torch.zeros(S, device=b.device)
+    for yaw in (0.5 * math.pi, math.radians(-120.0)):
+        cy = place(yaw)
+        yaw_err = torch.maximum(yaw_err, per_shape_max((centred(cy)[..., :2] - rotated(yaw)).norm(dim=-1).amax(dim=1)))
+        cent_err = torch.maximum(cent_err, per_shape_max((cy.mean(dim=1) - target)[:, :2].norm(dim=-1)))
+    for name, v in (("flat shape", shape_err), ("yawed shape", yaw_err), ("yawed centroid", cent_err)):
+        if float(v.max()) > 1.0e-3:
+            raise RuntimeError(f"[fold_pool] cloud is not the placed flat sheet -- {name}: worst {worst(v)} "
+                               f"(tolerance 1 mm); layout {pool.quat_layout}")
+
+    # Partial joint writes, every shape at once: the first half of each shape's instances turned to
+    # 0.3 rad must move, the rest must not.
+    test = 0.3
+    halves = []
+    for s, art in enumerate(b.arts):
+        ids = pool.members(s)
+        m = int(ids.numel())
+        if m < 2:
+            continue
+        q = torch.full((m // 2, int(art.num_joints)), test, device=b.device, dtype=torch.float32)
+        pool.write_joint_positions(s, q, env_ids=ids[: m // 2])
+        halves.append((s, m))
+    b.sim.step(render=False)
+    b.scene.update(float(b.cfg.sim.dt))
+    dropped, leaked = [], []
+    for s, m in halves:
+        got = to_torch(b.arts[s].data.joint_pos)
+        if float(got[: m // 2].abs().max()) < 0.5 * test:
+            dropped.append(b.shapes[s].name)
+        if float(got[m // 2 :].abs().max()) > math.radians(5.0):
+            leaked.append(b.shapes[s].name)
+        ids = pool.members(s)
+        pool.write_joint_positions(s, torch.zeros((m, int(b.arts[s].num_joints)), device=b.device), env_ids=ids)
+    b.sim.step(render=False)
+    b.scene.update(float(b.cfg.sim.dt))
+    if dropped:
+        raise RuntimeError(f"[fold_pool] partial joint write did not reach the solver: {dropped[:10]}")
+    if leaked:
+        raise RuntimeError(f"[fold_pool] partial joint write leaked into unnamed envs: {leaked[:10]}")
+    print(f"[fold_pool] all {S} shapes: placed within {float(resid.max()) * 1e6:.0f} um, flat cloud within "
+          f"{float(shape_err.max()) * 1e6:.0f} um, yawed within {float(yaw_err.max()) * 1e6:.0f} um, "
+          f"partial joint writes land; root offsets up to "
+          f"{float(pool.root_offset.abs().max()) * 1e3:.2f} mm", flush=True)
 
 
 def _verify_pool_joint_writes(b, s: int) -> None:

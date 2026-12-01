@@ -133,6 +133,13 @@ class PlatePool:
         self._members: list[torch.Tensor] | None = None
         self._local_of: torch.Tensor | None = None
         self._identity: list[bool] = []
+        #: One shape per env (``carried`` one-hot over shapes): reads gather every articulation's
+        #: bodies into per-env tensors once per call instead of building an ``(N, ...)`` tensor per
+        #: shape (``_gather``); resets visit only the shapes their envs carry (``shapes_in``).
+        self._one_hot = bool((self.carried.sum(dim=0) == 1).all()) and len(self._arts) > 1
+        self._carried_shape = self.carried.to(torch.int8).argmax(dim=0).to(device, torch.long)
+        self._fast: dict | None = None
+        self._fast_checked: set[str] = set()
 
         self._spawn_z = float(spawn_z)
         #: ``env_origins`` may be a tensor or a zero-argument callable returning one -- the backend
@@ -227,6 +234,95 @@ class PlatePool:
     def count(self, s: int) -> int:
         return int(self._resolve_members()[s].numel())
 
+    def shapes_in(self, env_ids) -> list[int]:
+        """The pool shapes any of ``env_ids`` carries: every shape, unless one shape per env (then a
+        reset of a few envs touches a few articulations, not all of them)."""
+        if not self._one_hot:
+            return list(range(len(self._arts)))
+        ids = torch.as_tensor(env_ids, device=self._device, dtype=torch.long).reshape(-1)
+        if ids.numel() == 0:
+            return []
+        return torch.unique(self._carried_shape[ids]).tolist()
+
+    # ------------------------------------------------------------ one shape per env: gathered reads
+
+    def _fast_tables(self) -> dict:
+        """Per-env lookup tables for the gathered reads, built once the simulator exists: articulations
+        grouped by body count, each group's instances in env order, and each env's point -> body
+        index and local point (scaled to its size) for the grid and the outline."""
+        if self._fast is not None:
+            return self._fast
+        members = self._resolve_members()
+        bodies = self._resolve_bodies()
+        nb = [len(art.body_names) for art in self._arts]
+        bmax = max(nb)
+        groups = {}
+        for k, n in enumerate(nb):
+            groups.setdefault(n, []).append(k)
+        groups = [(n, ks, torch.cat([members[k] for k in ks])) for n, ks in sorted(groups.items())]
+        N = self._num_envs
+        shape = self._carried_shape
+
+        def per_env(idx_list, local):
+            idx = torch.zeros((N, idx_list[0].numel()), device=self._device, dtype=torch.long)
+            for k, m in enumerate(members):
+                idx[m] = idx_list[k].to(self._device).unsqueeze(0)
+            return idx, local[shape] * self._scale3
+
+        grid_idx, grid_local = per_env(bodies, self._local)
+        tables = {"bmax": bmax, "groups": groups, "grid": (grid_idx, grid_local)}
+        if self._outline_local is not None:
+            if self._outline_idx is None:
+                self._outline_idx = self._body_indices(self._outline)
+            tables["outline"] = per_env(self._outline_idx, self._outline_local)
+        self._fast = tables
+        return tables
+
+    def _gather(self, attr) -> torch.Tensor:
+        """``(N, bmax, d)``: per-body ``attr(art)`` of every articulation, in env order (rows past an
+        articulation's own body count are zero)."""
+        t = self._fast_tables()
+        out = None
+        for n, ks, envs in t["groups"]:
+            block = torch.cat([to_torch(attr(self._arts[k])) for k in ks], dim=0)
+            if out is None:
+                out = torch.zeros((self._num_envs, t["bmax"], block.shape[-1]), device=block.device, dtype=block.dtype)
+            out[envs, :n] = block
+        return out
+
+    def _gathered_points(self, which: str) -> torch.Tensor:
+        idx, local = self._fast_tables()[which]
+        pos = self._gather(lambda a: self._pose(a)[0])
+        quat = self._gather(lambda a: self._pose(a)[1])
+        take = lambda x: torch.gather(x, 1, idx.unsqueeze(-1).expand(-1, -1, x.shape[-1]))  # noqa: E731
+        return take(pos) + _quat_apply(take(quat), local)
+
+    def _gathered_velocities(self) -> torch.Tensor:
+        idx, local = self._fast_tables()["grid"]
+
+        def lin(a):
+            v = getattr(a.data, "body_lin_vel_w", None)
+            return a.data.body_com_lin_vel_w if v is None else v
+
+        def ang(a):
+            v = getattr(a.data, "body_ang_vel_w", None)
+            return a.data.body_com_ang_vel_w if v is None else v
+
+        take = lambda x: torch.gather(x, 1, idx.unsqueeze(-1).expand(-1, -1, x.shape[-1]))  # noqa: E731
+        quat = take(self._gather(lambda a: self._pose(a)[1]))
+        return take(self._gather(lin)) + torch.cross(take(self._gather(ang)), _quat_apply(quat, local), dim=-1)
+
+    def _checked(self, name: str, fast: torch.Tensor, ref) -> torch.Tensor:
+        """The first time: the gathered read must equal the per-shape one (startup proof)."""
+        if name not in self._fast_checked:
+            want = ref()
+            err = float((fast - want).abs().max()) if want.numel() else 0.0
+            if not err <= 1e-5:
+                raise RuntimeError(f"[fold_pool] gathered {name} differs from the per-shape read by {err:g}")
+            print(f"[fold_pool] gathered {name}: matches the per-shape read (max diff {err:.2e})", flush=True)
+            self._fast_checked.add(name)
+        return fast
+
     def _full(self, s: int, t: torch.Tensor) -> torch.Tensor:
         """An ``(n_s, ...)`` per-instance tensor of shape ``s`` as ``(N, ...)``, zero where absent."""
         self._resolve_members()
@@ -311,6 +407,11 @@ class PlatePool:
             raise RuntimeError("PlatePool was built without an outline")
         if self._outline_idx is None:
             self._outline_idx = self._body_indices(self._outline)
+        if self._one_hot:
+            return self._checked("outline", self._gathered_points("outline"), self._outline_positions_ref)
+        return self._outline_positions_ref()
+
+    def _outline_positions_ref(self) -> torch.Tensor:
         out = None
         for s in range(self.num_shapes):
             p = self._attached(s, self._outline_idx[s], self._outline_local[s])
@@ -321,6 +422,11 @@ class PlatePool:
     def positions(self) -> torch.Tensor:
         """``(num_envs, P, 3)``: each env's ACTIVE shape. Every shape is evaluated and selected --
         five gathers of 49 points beat a data-dependent branch inside a captured step."""
+        if self._one_hot:
+            return self._checked("positions", self._gathered_points("grid"), self._positions_ref)
+        return self._positions_ref()
+
+    def _positions_ref(self) -> torch.Tensor:
         out = None
         for s in range(self.num_shapes):
             p = self.shape_positions(s)
@@ -330,6 +436,11 @@ class PlatePool:
 
     def velocities(self) -> torch.Tensor:
         """``(num_envs, P, 3)`` world velocities ``v + omega x r`` of the active shape."""
+        if self._one_hot:
+            return self._checked("velocities", self._gathered_velocities(), self._velocities_ref)
+        return self._velocities_ref()
+
+    def _velocities_ref(self) -> torch.Tensor:
         out = None
         for s, art in enumerate(self._arts):
             data = art.data
@@ -398,7 +509,8 @@ class PlatePool:
         active = self.active[env_ids]
         park_q = torch.zeros((n, 4), device=self._device)
         park_q[:, 0] = 1.0
-        for s, art in enumerate(self._arts):
+        for s in self.shapes_in(env_ids):
+            art = self._arts[s]
             on = (active == s).unsqueeze(1)
             placed = centre + _quat_apply(quat, self._root_offset[s].expand(n, -1))
             parked = self._origins[env_ids] + self._park_local[s]

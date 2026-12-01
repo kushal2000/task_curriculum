@@ -70,10 +70,38 @@ def _articulation_cls(b):
         The scene resets assets with GLOBAL env ids, which do not index this articulation's
         instances. Its per-instance reset state is the actuators' (implicit, stateless) and the
         external wrench buffers (never used on the pool), so resetting every instance is exact.
+
+        Two shortcuts that matter with hundreds of pool shapes (each is its own articulation):
+
+        * a partial reset is a no-op -- the state it would clear is stateless or unused (above);
+        * ``write_data_to_sim`` (every physics step) re-sends the joint targets only after they
+          changed: PhysX keeps drive targets and joint forces until they are set again, and the
+          pool's only target writer (plasticity, resets) goes through the setters below.
         """
 
+        _pool_dirty = True
+
         def reset(self, env_ids=None):
-            super().reset(None)
+            if env_ids is None:
+                super().reset(None)
+
+        def set_joint_position_target(self, *args, **kwargs):
+            self._pool_dirty = True
+            return super().set_joint_position_target(*args, **kwargs)
+
+        def set_joint_velocity_target(self, *args, **kwargs):
+            self._pool_dirty = True
+            return super().set_joint_velocity_target(*args, **kwargs)
+
+        def set_joint_effort_target(self, *args, **kwargs):
+            self._pool_dirty = True
+            return super().set_joint_effort_target(*args, **kwargs)
+
+        def write_data_to_sim(self):
+            wrench = self._instantaneous_wrench_composer.active or self._permanent_wrench_composer.active
+            if self._pool_dirty or wrench:
+                super().write_data_to_sim()
+                self._pool_dirty = False
 
     return _SubsetArticulation
 

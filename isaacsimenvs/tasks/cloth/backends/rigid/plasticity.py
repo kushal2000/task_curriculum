@@ -58,7 +58,7 @@ class HingePlasticity:
         if self.varies:
             lo, hi = (math.radians(v) for v in self.range)
             self.yield_angle[ids] = torch.empty(ids.numel(), device=b.device).uniform_(lo, hi)
-        for s in range(len(b.arts)):
+        for s in b.pool.shapes_in(ids):
             _keep, local = b.pool_rows(s, ids)
             if local.numel():
                 self.rest[s][local] = 0.0

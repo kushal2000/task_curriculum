@@ -37,6 +37,26 @@ from isaacsimenvs.tasks.cloth.mdp.state import SheetLayout
 __all__ = ["RigidBackend"]
 
 
+def allocate_envs(weights, num_envs: int, seed: int) -> np.ndarray:
+    """``(num_envs,)`` shape index per env for ``one_shape_per_env`` with ``weights``: every shape gets at
+    least one env (a shape with none has no articulation and the scene fails to build), the rest
+    follow the weights by largest remainder, and the envs are shuffled (seeded) so every SAPG block
+    sees the mix."""
+    w = np.asarray(weights, dtype=float)
+    S = len(w)
+    if num_envs < S:
+        raise ValueError(f"one_shape_per_env: {num_envs} envs cannot carry {S} pool shapes (one env each at least)")
+    share = w / w.sum() * num_envs
+    cnt = np.maximum(1, np.floor(share)).astype(int)
+    while cnt.sum() > num_envs:  # the minimum of one pushed it over: take from the largest
+        cnt[np.argmax(cnt)] -= 1
+    order = np.argsort(-(share - np.floor(share)), kind="stable")
+    for i in range(num_envs - int(cnt.sum())):
+        cnt[order[i % S]] += 1
+    env_shape = np.repeat(np.arange(S), cnt)
+    return np.random.default_rng(seed).permutation(env_shape)
+
+
 class RigidBackend(ClothBackend):
     """The fold-shape pool as the manipuland, on PhysX."""
 
@@ -63,8 +83,7 @@ class RigidBackend(ClothBackend):
             if p.weights is None:
                 self.env_shape_np = np.arange(n) % S
             else:
-                w = np.asarray([float(x) for x in p.weights])
-                self.env_shape_np = np.random.default_rng(int(p.size_seed) + 1).choice(S, n, p=w / w.sum())
+                self.env_shape_np = allocate_envs([float(x) for x in p.weights], n, int(p.size_seed) + 1)
 
         # --- PhysX contact setup that must be in the cfg before the scene is built.
         a = cfg.assets
@@ -317,7 +336,7 @@ class RigidBackend(ClothBackend):
     def add_termination_reasons(self, reasons: dict[str, torch.Tensor]) -> None:
         entered = reasons["fold"]
         active = self.pool.active
-        for s, sh in enumerate(self.shapes):
+        for s, sh in enumerate(self.shapes if self.cfg.fold_pool.per_shape_reasons else ()):
             on = active == s
             # Averaged over finished episodes by the logger: `shape_<n>` is the share of episodes on
             # that shape, `fold_<n>` the share that were that shape AND folded. Their ratio is the

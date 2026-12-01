@@ -115,10 +115,17 @@ class PlateRandomization:
         def varies(lo_hi) -> bool:
             return float(lo_hi[0]) != float(lo_hi[1])
 
-        arts = b.arts
-        # Per articulation: which of `ids` it exists in, and its own instance rows for them.
+        # The articulations `ids` carry (all of them unless one shape per env), and per articulation
+        # which of `ids` it exists in and its own instance rows for them.
+        todo = b.pool.shapes_in(ids)
+        arts = [b.arts[k] for k in todo]
+        hinge_factor = [self.hinge_factor[k] for k in todo]
+        hinge_stiff_factor = [self.hinge_stiff_factor[k] for k in todo]
+        centre = [self.centre[k] for k in todo]
+        mass_base = [self.mass_base[k] for k in todo]
+        inertia_base = [self.inertia_base[k] for k in todo]
         rows = []
-        for k in range(len(arts)):
+        for k in todo:
             keep, local = b.pool_rows(k, ids)
             rows.append((keep, local, local.to("cpu", torch.int32)))
 
@@ -173,7 +180,7 @@ class PlateRandomization:
 
         if varies(rd.hinge_damping_scale) or self.material or split_on["centre_hinge_damping"] or split_on["other_hinge_damping"]:
             damp = float(r.joint_damping) * log_uni(rd.hinge_damping_scale)
-            for art, fac, cen, (keep, local, _l) in zip(arts, self.hinge_factor, self.centre, rows):
+            for art, fac, cen, (keep, local, _l) in zip(arts, hinge_factor, centre, rows):
                 if local.numel():
                     d = sel(damp, keep)
                     f = per_hinge(fac, cen, keep, "centre_hinge_damping", "other_hinge_damping")
@@ -186,7 +193,7 @@ class PlateRandomization:
                 stiff = torch.exp(torch.empty(n, device=b.device).uniform_(log_lo, log_hi))
             else:
                 stiff = uni(rd.hinge_stiffness)
-            for art, fac, cen, (keep, local, _l) in zip(arts, self.hinge_stiff_factor, self.centre, rows):
+            for art, fac, cen, (keep, local, _l) in zip(arts, hinge_stiff_factor, centre, rows):
                 if local.numel():
                     k_ = sel(stiff, keep)
                     f = per_hinge(fac, cen, keep, "centre_hinge_stiffness", None)
@@ -195,7 +202,7 @@ class PlateRandomization:
         if varies(rd.mass_scale):
             scale = uni(rd.mass_scale)
             s_cpu = scale.cpu()
-            for art, m0, i0, (keep, local, l_cpu) in zip(arts, self.mass_base, self.inertia_base, rows):
+            for art, m0, i0, (keep, local, l_cpu) in zip(arts, mass_base, inertia_base, rows):
                 if local.numel() == 0:
                     continue
                 view = art.root_physx_view

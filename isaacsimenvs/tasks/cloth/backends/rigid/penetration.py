@@ -85,7 +85,7 @@ class FingerPenetration:
         self.link_names = link_names
         self.threshold = float(threshold)
         self.deep_steps = torch.zeros(b.num_envs, device=b.device, dtype=torch.long)
-        #: Per pool shape: (its contact view, the env of each sensor row); built on the first read.
+        #: Per plate count: (its contact view, the env of each sensor row); built on the first read.
         self.views: list[tuple[object, torch.Tensor]] | None = None
         self.episode_max = torch.zeros(b.num_envs, device=b.device)
 
@@ -96,26 +96,31 @@ class FingerPenetration:
         physics_view = SimulationManager.get_physics_sim_view()
         robot_name, _path = _robot_prim(b)
         self.views = []
+        # One view per plate count: a contact view needs the same filter count on every sensor, and
+        # with one shape per env hundreds of shapes share a handful of plate counts.
+        groups: dict[int, list[tuple[int, object, list[str]]]] = {}
         for shape, art in enumerate(b.arts):
-            envs = [int(env) for env in b.pool.members(shape).tolist()]
-            if not envs:
-                continue
-            asset_name = art.cfg.prim_path.rsplit("/", 1)[-1]
             plate_bodies = [name for name in art.body_names if name.startswith(fsa.BODY_PREFIX)]
+            groups.setdefault(len(plate_bodies), []).append((shape, art, plate_bodies))
+        for n_plates, members in sorted(groups.items()):
             sensor_paths, filter_paths = [], []
-            for env in envs:
-                plate_paths = [f"/World/envs/env_{env}/{asset_name}/{body}" for body in plate_bodies]
-                for link in self.link_names:
-                    sensor_paths.append(f"/World/envs/env_{env}/{robot_name}/{link}")
-                    filter_paths.append(plate_paths)
+            for shape, art, plate_bodies in members:
+                asset_name = art.cfg.prim_path.rsplit("/", 1)[-1]
+                for env in [int(env) for env in b.pool.members(shape).tolist()]:
+                    plate_paths = [f"/World/envs/env_{env}/{asset_name}/{body}" for body in plate_bodies]
+                    for link in self.link_names:
+                        sensor_paths.append(f"/World/envs/env_{env}/{robot_name}/{link}")
+                        filter_paths.append(plate_paths)
+            if not sensor_paths:
+                continue
             view = physics_view.create_rigid_contact_view(
                 sensor_paths, filter_patterns=filter_paths,
-                max_contact_data_count=CONTACTS_PER_PAIR * len(sensor_paths) * len(plate_bodies),
+                max_contact_data_count=CONTACTS_PER_PAIR * len(sensor_paths) * n_plates,
             )
-            if view.sensor_count != len(sensor_paths) or view.filter_count != len(plate_bodies):
+            if view.sensor_count != len(sensor_paths) or view.filter_count != n_plates:
                 raise RuntimeError(
-                    f"[finger_penetration] shape {shape}: contact view has {view.sensor_count} sensors x "
-                    f"{view.filter_count} filters, expected {len(sensor_paths)} x {len(plate_bodies)}"
+                    f"[finger_penetration] {n_plates}-plate shapes: contact view has {view.sensor_count} sensors x "
+                    f"{view.filter_count} filters, expected {len(sensor_paths)} x {n_plates}"
                 )
             # The env of every sensor row, from the view's own paths (not assumed from the order).
             sensor_env = torch.tensor(
@@ -156,3 +161,4 @@ class FingerPenetration:
     def reset(self, env_ids: torch.Tensor) -> None:
         self.episode_max[env_ids] = 0.0
         self.deep_steps[env_ids] = 0
+

@@ -374,3 +374,24 @@ def test_per_env_size_scales_the_grid_and_reset_shifts_the_centre(pool_mod):
     for e, s in enumerate([0, 3, 4]):
         pose, _ = arts[s].pose_writes[-1]
         torch.testing.assert_close(pose[e, :2], offset[e, :2])
+
+
+def test_one_shape_per_env_gathered_reads_match_the_per_shape_reads(pool_mod):
+    """With one shape per env the pool gathers every articulation once per read; positions and
+    velocities (random spins) must equal the per-shape reads, and a reset visits only the shapes its
+    envs carry."""
+    n = 10
+    shape_of = [e % 5 for e in range(n)]
+    carriers = [[e for e in reversed(range(n)) if shape_of[e] == s] for s in range(5)]
+    arts, pool = _subset_pool(pool_mod, n, carriers)
+    g = torch.Generator().manual_seed(0)
+    for a in arts:
+        a.data.body_lin_vel_w = torch.randn(a.data.body_pos_w.shape, generator=g)
+        a.data.body_ang_vel_w = torch.randn(a.data.body_pos_w.shape, generator=g)
+    pool.select(torch.arange(n), torch.tensor(shape_of))
+    assert pool._one_hot
+    assert torch.allclose(pool.positions(), pool._positions_ref(), atol=1e-6)
+    assert torch.allclose(pool.velocities(), pool._velocities_ref(), atol=1e-5)
+    assert pool.shapes_in(torch.tensor([2, 7, 3])) == [2, 3]
+    _arts, full = _pool(pool_mod, n)
+    assert full.shapes_in(torch.tensor([2])) == [0, 1, 2, 3, 4]

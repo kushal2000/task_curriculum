@@ -265,6 +265,11 @@ class FoldPoolCfg:
     weights: list[float] | None = MISSING
     """Relative draw probabilities, one per shape. ``None`` is uniform."""
 
+    per_shape_reasons: bool = True
+    """Log ``shape_<name>`` / ``fold_<name>`` per pool shape as termination reasons (2 per shape, averaged
+    by the logger and read by the evaluation's per-env results). Off for big pools in training: the
+    logger walks every reason for every finished episode on the CPU."""
+
     fold_lift_from_ply_gap: bool = MISSING
     """Lift the fold target by the pool's ply gap (0 mm for mid-plane hinges) instead of the VBD
     cloth's (``CLOTH_FOLD_LIFT``, its self-contact radius, 2 mm). The gap must agree across the pool: the target is built once for
@@ -305,7 +310,8 @@ class FoldPoolCfg:
     one_shape_per_env: bool = MISSING
     """Each env carries ONE pool shape, fixed for the run, instead of all of them.
 
-    Assigned round-robin (env ``i`` -> shape ``i % S``; ``weights`` -> a seeded draw), so every SAPG
+    Assigned round-robin (env ``i`` -> shape ``i % S``; ``weights`` -> shares by largest remainder, at least one
+    env per shape, shuffled with a seed: ``backend.allocate_envs``), so every SAPG
     block sees every shape. The shape distribution is then per env rather than per episode, which
     with thousands of envs is the same distribution. 1.6-1.8x faster end to end at 24576 envs: the
     four parked articulations per env are gone (PhysX steps every articulation, parked or not; a
