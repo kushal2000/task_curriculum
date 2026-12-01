@@ -441,7 +441,19 @@ class ClothDRCfg:
     [N m] and ``rigid_cloth.joint_damping`` x ``hinge_damping_scale`` the bending viscosity [N m s],
     one draw per env, and each hinge gets them x its own ``FoldShape.hinge_material_factor``
     (crease length / centroid distance across the crease: box2 2, four equal strips 4). Every
-    crease of every shape is then the same cloth. Off: every hinge gets the drawn values as they are."""
+    crease of every shape is then the same cloth, unless a design sets ``hinge_stiffness_factor`` (its
+    own stiffness factor per hinge; damping keeps the geometric one). Off: every hinge gets the drawn
+    values as they are."""
+    centre_hinge_stiffness_scale: tuple[float, float] = (1.0, 1.0)
+    """Log-uniform factor per episode on the STIFFNESS of the half-fold hinge(s) (the shape's
+    ``half: ...`` fold), on top of what the draw above gives them (material x factor with
+    ``hinge_from_material``). Every other hinge keeps 1."""
+    centre_hinge_damping_scale: tuple[float, float] = (1.0, 1.0)
+    """Log-uniform factor per episode on the DAMPING of the half-fold hinge(s), likewise."""
+    other_hinge_damping_scale: tuple[float, float] = (1.0, 1.0)
+    """Log-uniform factor per episode on the DAMPING of every hinge NOT in the half fold, likewise.
+    Low values (e.g. 1e-3) make the extra creases fold as easily as the sheet's weight lets them;
+    the ``hinge_damping_scale`` stability note was measured on a two-plate chain, not on these."""
     hinge_yield_deg: tuple[float, float] = (0.0, 0.0)
     """Hinge yield angle [deg], uniform per episode; ``(0, 0)`` keeps ``rigid_cloth.joint_yield_deg``."""
     mass_scale: tuple[float, float] = (1.0, 1.0)

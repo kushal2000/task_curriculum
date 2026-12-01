@@ -146,6 +146,9 @@ class FoldShape:
     hinge: str = "mid"
     #: Default pinch point for a viewer: (plate, sheet-frame xy).
     grasp: tuple[str, Point] | None = None
+    #: Per-hinge stiffness factor that replaces ``hinge_material_factor`` for the hinge STIFFNESS only
+    #: (``{child: factor}``; hinges not listed keep the geometric factor; damping always keeps it).
+    stiffness_factor: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.hinge not in HINGE_MODES:
@@ -169,6 +172,11 @@ class FoldShape:
                 unknown = set(st) - set(children)
                 if unknown:
                     raise ValueError(f"{self.name}.{fold}: unknown hinges {sorted(unknown)}")
+        unknown = set(self.stiffness_factor) - set(children)
+        if unknown:
+            raise ValueError(f"{self.name}: hinge_stiffness_factor names unknown hinges {sorted(unknown)}")
+        if any(not float(v) > 0.0 for v in self.stiffness_factor.values()):
+            raise ValueError(f"{self.name}: hinge_stiffness_factor must be > 0, got {dict(self.stiffness_factor)}")
         if HALF_FOLD not in self.folds:
             raise ValueError(f"{self.name}: every pool shape must offer {HALF_FOLD!r}")
         total = sum(p.area for p in self.plates)
@@ -247,6 +255,14 @@ class FoldShape:
             return abs(float(c[0] * d[1] - c[1] * d[0]))
 
         return length / (across(h.child) + across(h.parent))
+
+    def hinge_stiffness_factor(self, child: str) -> float:
+        """Sheet material -> this hinge's STIFFNESS: the design's ``hinge_stiffness_factor`` for
+        ``child`` if it sets one (a hinge deliberately stiffer / softer than the cloth around it),
+        else ``hinge_material_factor``. Damping always uses ``hinge_material_factor``."""
+        if child in self.stiffness_factor:
+            return float(self.stiffness_factor[child])
+        return self.hinge_material_factor(child)
 
     # --- kinematics
 
@@ -482,7 +498,8 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
     Coordinates are in units of ``L = size / 2``; fold angles in degrees. ``plates`` and ``hinges`` are
     mappings (first plate = root; a hinge is keyed by its child: ``[parent, a, b]``), ``seams`` a list of
     ``[plate1, plate2, a, b]``, ``folds`` a mapping of name -> list of stages ``{hinge child: deg}``,
-    ``grasp`` ``{plate, xy, inset}`` = ``xy * L + inset * GRASP_INSET``. Mapping order is kept: the
+    ``grasp`` ``{plate, xy, inset}`` = ``xy * L + inset * GRASP_INSET``, optional
+    ``hinge_stiffness_factor`` ``{hinge child: factor}`` (see ``FoldShape.hinge_stiffness_factor``). Mapping order is kept: the
     plate order is the articulation's body order and the fold order names the folded starts.
     """
     d = yaml.safe_load(Path(path).read_text())
@@ -510,6 +527,7 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
         grasp=None if g is None else (
             g["plate"],
             tuple(x * L + k * GRASP_INSET for x, k in zip(g["xy"], g.get("inset", (0, 0))))),
+        stiffness_factor={k: float(v) for k, v in (d.get("hinge_stiffness_factor") or {}).items()},
     )
 
 

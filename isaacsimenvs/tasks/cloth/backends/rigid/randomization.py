@@ -11,6 +11,7 @@ import torch
 
 from isaacsimenvs.tasks.cloth.backends.rigid import assets as fsa
 from isaacsimenvs.tasks.cloth.backends.rigid import contacts
+from isaacsimenvs.tasks.cloth.mdp.geometry.fold_shapes import HALF_FOLD
 
 __all__ = ["PlateRandomization"]
 
@@ -34,28 +35,41 @@ class PlateRandomization:
             self.sample["robot_friction"] = b.friction_robot.to(b.device)
             self.sample["table_friction"] = b.friction_table.to(b.device)
         self.sample["hinge_stiffness"] = torch.zeros(n, device=b.device)
+        for k in ("centre_hinge_stiffness", "centre_hinge_damping", "other_hinge_damping"):
+            self.sample[k] = torch.ones(n, device=b.device)
         self.sample["contact_margin"] = torch.full((n,), self.contact_margin, device=b.device)
         rd = b.cfg.domain_randomization.cloth
         if rd.hinge_stiffness_log and min(float(v) for v in rd.hinge_stiffness) <= 0.0:
             raise ValueError(f"hinge_stiffness_log needs hinge_stiffness > 0 at both ends, got {tuple(rd.hinge_stiffness)}")
         # Per articulation, per joint: material -> hinge factor (1 unless hinge_from_material).
+        # Damping uses hinge_material_factor, stiffness hinge_stiffness_factor (= the same unless the
+        # design sets its own per-hinge stiffness).
         self.material = bool(rd.hinge_from_material)
-        self.hinge_factor = []
+        self.hinge_factor, self.hinge_stiff_factor, self.centre = [], [], []
         for sh, art in zip(b.shapes, b.arts):
-            factors = []
+            if sh.stiffness_factor and not self.material:
+                raise ValueError(
+                    f"[rigid_cloth] {sh.name} sets hinge_stiffness_factor (multiples of the bending rigidity): "
+                    "needs domain_randomization.cloth.hinge_from_material")
+            damp_f, stiff_f = [], []
             for name in art.joint_names:
                 if not name.startswith(fsa.JOINT_PREFIX):
                     raise ValueError(f"[rigid_cloth] {sh.name}: unexpected joint {name!r} on a pool articulation")
                 child = name[len(fsa.JOINT_PREFIX):]
-                factors.append(sh.hinge_material_factor(child) if self.material else 1.0)
-            self.hinge_factor.append(torch.tensor(factors, device=b.device, dtype=torch.float32))
+                damp_f.append(sh.hinge_material_factor(child) if self.material else 1.0)
+                stiff_f.append(sh.hinge_stiffness_factor(child) if self.material else 1.0)
+            half = set(sh.folds[HALF_FOLD][0])
+            self.centre.append(torch.tensor([n[len(fsa.JOINT_PREFIX):] in half for n in art.joint_names], device=b.device))
+            self.hinge_factor.append(torch.tensor(damp_f, device=b.device, dtype=torch.float32))
+            self.hinge_stiff_factor.append(torch.tensor(stiff_f, device=b.device, dtype=torch.float32))
         if self.material:
             print(
-                "[rigid_cloth] hinge_from_material: hinge = material x factor per hinge; "
+                "[rigid_cloth] hinge_from_material: hinge = material x factor per hinge (damping / stiffness); "
                 + "; ".join(
                     f"{sh.name} " + ", ".join(f"{n.removeprefix(fsa.JOINT_PREFIX)} x{float(f):.2f}"
-                                              for n, f in zip(art.joint_names, fac))
-                    for sh, art, fac in zip(b.shapes, b.arts, self.hinge_factor)
+                                              + (f"/x{float(k):.2f}" if float(k) != float(f) else "")
+                                              for n, f, k in zip(art.joint_names, fac, kfac))
+                    for sh, art, fac, kfac in zip(b.shapes, b.arts, self.hinge_factor, self.hinge_stiff_factor)
                 ),
                 flush=True,
             )
@@ -68,6 +82,10 @@ class PlateRandomization:
             name for name in ("hinge_damping_scale", "hinge_stiffness", "contact_margin_offset", "mass_scale")
             if float(getattr(rd, name)[0]) != float(getattr(rd, name)[1])
         ]
+        split = {k: tuple(getattr(rd, k + "_scale")) for k in ("centre_hinge_stiffness", "centre_hinge_damping", "other_hinge_damping")}
+        if any(v != (1.0, 1.0) for v in split.values()):
+            print("[rigid_cloth] per-episode hinge factors (log-uniform, on top of the draw): "
+                  + ", ".join(f"{k} x{v}" for k, v in split.items()), flush=True)
         if varies:
             print(
                 f"[rigid_cloth] physics DR per env at every reset"
@@ -135,24 +153,44 @@ class PlateRandomization:
             self.sample["contact_margin"][ids] = margin
         # With hinge_from_material every hinge is written even when a range is a point: its factor
         # still has to be applied.
-        if varies(rd.hinge_damping_scale) or self.material:
-            lo, hi = math.log(float(rd.hinge_damping_scale[0])), math.log(float(rd.hinge_damping_scale[1]))
-            damp = float(r.joint_damping) * torch.exp(torch.empty(n, device=b.device).uniform_(lo, hi))
-            for art, fac, (keep, local, _l) in zip(arts, self.hinge_factor, rows):
+        def log_uni(lo_hi) -> torch.Tensor:
+            lo, hi = math.log(float(lo_hi[0])), math.log(float(lo_hi[1]))
+            return torch.exp(torch.empty(n, device=b.device).uniform_(lo, hi))
+
+        # Per-episode factors on the half-fold hinge(s) vs the others (1 = off).
+        split = {k: tuple(float(v) for v in getattr(rd, k + "_scale"))
+                 for k in ("centre_hinge_stiffness", "centre_hinge_damping", "other_hinge_damping")}
+        split_on = {k: v != (1.0, 1.0) for k, v in split.items()}
+        draws = {k: log_uni(v) if split_on[k] else torch.ones(n, device=b.device) for k, v in split.items()}
+        for k, v in draws.items():
+            self.sample[k][ids] = v
+
+        def per_hinge(fac, centre, keep, c_key, o_key):
+            """(rows, J): the hinge factor x this episode's centre / other factor."""
+            c = sel(draws[c_key], keep).unsqueeze(1) if c_key else 1.0
+            o = sel(draws[o_key], keep).unsqueeze(1) if o_key else 1.0
+            return fac.unsqueeze(0) * torch.where(centre.unsqueeze(0), c, o)
+
+        if varies(rd.hinge_damping_scale) or self.material or split_on["centre_hinge_damping"] or split_on["other_hinge_damping"]:
+            damp = float(r.joint_damping) * log_uni(rd.hinge_damping_scale)
+            for art, fac, cen, (keep, local, _l) in zip(arts, self.hinge_factor, self.centre, rows):
                 if local.numel():
                     d = sel(damp, keep)
-                    art.write_joint_damping_to_sim(d.unsqueeze(1) * fac.unsqueeze(0), env_ids=local)
+                    f = per_hinge(fac, cen, keep, "centre_hinge_damping", "other_hinge_damping")
+                    art.write_joint_damping_to_sim(d.unsqueeze(1) * f, env_ids=local)
             self.sample["hinge_damping"][ids] = damp
-        if varies(rd.hinge_stiffness) or (self.material and float(rd.hinge_stiffness[1]) > 0.0):
+        if (varies(rd.hinge_stiffness) or (self.material and float(rd.hinge_stiffness[1]) > 0.0)
+                or split_on["centre_hinge_stiffness"]):
             if rd.hinge_stiffness_log:
                 log_lo, log_hi = (math.log(float(v)) for v in rd.hinge_stiffness)
                 stiff = torch.exp(torch.empty(n, device=b.device).uniform_(log_lo, log_hi))
             else:
                 stiff = uni(rd.hinge_stiffness)
-            for art, fac, (keep, local, _l) in zip(arts, self.hinge_factor, rows):
+            for art, fac, cen, (keep, local, _l) in zip(arts, self.hinge_stiff_factor, self.centre, rows):
                 if local.numel():
                     k_ = sel(stiff, keep)
-                    art.write_joint_stiffness_to_sim(k_.unsqueeze(1) * fac.unsqueeze(0), env_ids=local)
+                    f = per_hinge(fac, cen, keep, "centre_hinge_stiffness", None)
+                    art.write_joint_stiffness_to_sim(k_.unsqueeze(1) * f, env_ids=local)
             self.sample["hinge_stiffness"][ids] = stiff
         if varies(rd.mass_scale):
             scale = uni(rd.mass_scale)
