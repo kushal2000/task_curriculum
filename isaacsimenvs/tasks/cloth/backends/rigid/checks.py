@@ -122,6 +122,16 @@ def verify_placement(b, reset_table) -> None:
             raise RuntimeError(
                 f"[fold_pool] {sh.name} is not flat at reset: hinge {hinge:.2f} deg"
             )
+        # The hinge range the simulator holds is the design's (mid-plane hinges: -180 .. 180 deg).
+        limits = to_torch(art.data.joint_pos_limits)
+        lo, hi = (math.degrees(float(v)) for v in (limits[..., 0].max(), limits[..., 1].min()))
+        want_lo, want_hi = (math.degrees(v) for v in sh.joint_range())
+        if abs(lo - want_lo) > 0.5 or abs(hi - want_hi) > 0.5:
+            raise RuntimeError(
+                f"[fold_pool] {sh.name}: hinge limits {lo:.1f} .. {hi:.1f} deg in the simulator, "
+                f"the design's are {want_lo:.1f} .. {want_hi:.1f}"
+            )
+        print(f"[fold_pool] {sh.name}: hinge limits {lo:.1f} .. {hi:.1f} deg", flush=True)
 
         cloud = place(0.0)[ids]
         shape_err = float((centred(cloud)[..., :2] - ref[ids][..., :2]).norm(dim=-1).max())
