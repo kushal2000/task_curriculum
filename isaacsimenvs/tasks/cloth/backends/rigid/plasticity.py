@@ -41,6 +41,10 @@ class HingePlasticity:
         #: for that shape (the physics-test viewer sets it); None: one angle per env.
         self.joint_yield: list[torch.Tensor | None] = [None for _ in b.arts]
         self._members = [b.pool.members(s) for s in range(len(b.arts))]
+        #: With the pool's merged view: every env's rest angles as one (N, max hinges) tensor, and
+        #: ``rest`` / ``joint_yield`` (per shape) are not used.
+        self.merged = b.pool.mv is not None
+        self.rest_env = torch.zeros((b.num_envs, b.pool.mv.max_dofs), device=b.device) if self.merged else None
         if self.enabled:
             print(
                 "[rigid_cloth] hinge plasticity: yield angle "
@@ -58,6 +62,10 @@ class HingePlasticity:
         if self.varies:
             lo, hi = (math.radians(v) for v in self.range)
             self.yield_angle[ids] = torch.empty(ids.numel(), device=b.device).uniform_(lo, hi)
+        if self.merged:
+            self.rest_env[ids] = 0.0
+            self.step()
+            return
         for s in b.pool.shapes_in(ids):
             _keep, local = b.pool_rows(s, ids)
             if local.numel():
@@ -67,6 +75,14 @@ class HingePlasticity:
     def step(self) -> None:
         """Move every rest angle to within its yield angle of the hinge; write it as the target."""
         if not self.enabled:
+            return
+        if self.merged:
+            mv = self.b.pool.mv
+            q = mv.dof_positions()
+            y = self.yield_angle.unsqueeze(1)
+            rest = torch.where(y > 0.0, torch.maximum(torch.minimum(self.rest_env, q + y), q - y), torch.zeros_like(q))
+            self.rest_env = torch.where(mv.dof_mask, rest, 0.0)
+            mv.set_dof_position_targets(self.rest_env)
             return
         for s, art in enumerate(self.b.arts):
             q = to_torch(art.data.joint_pos)

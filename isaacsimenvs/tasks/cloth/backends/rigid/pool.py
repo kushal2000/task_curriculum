@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import torch
 
-__all__ = ["PlatePool", "to_torch"]
+__all__ = ["MergedView", "PlatePool", "to_torch"]
 
 
 def to_torch(value):
@@ -47,6 +47,101 @@ def _sim_quat_to_wxyz(q: torch.Tensor, layout: str) -> torch.Tensor:
     if layout != "xyzw":
         raise ValueError(f"unknown quaternion layout {layout!r}; expected 'xyzw' or 'wxyz'")
     return torch.cat((q[..., 3:4], q[..., 0:3]), dim=-1)
+
+
+
+class MergedView:
+    """ONE PhysX articulation view over every pool articulation, one shape per env: row = env.
+
+    PhysX's tensor API accepts a list of root prims of different articulations and pads links / dofs
+    to the widest (``max_links`` / ``max_dofs``); entries past an articulation's own count are
+    garbage on reads (masked here) and ignored on writes. It logs "Incorrect DofIdx ... Joint state
+    data will be incorrect" per instance when the view is built; measured (2026-12-01, 12 shapes of
+    2-8 plates, in motion) link transforms / velocities, dof positions / velocities and every write
+    agree exactly with the per-shape views, and :meth:`PlatePool.enable_merged` proves it again at
+    each startup.
+
+    All tensors here are in ENV order; quaternions are PhysX's xyzw.
+    """
+
+    def __init__(self, arts, members, num_envs: int, device) -> None:
+        import re
+
+        sim_view = arts[0]._physics_sim_view
+        paths = [p for a in arts for p in a.root_physx_view.prim_paths]
+        view = sim_view.create_articulation_view(paths)
+        if getattr(view, "_backend", None) is None or int(view.count) != int(num_envs):
+            raise RuntimeError(f"[fold_pool] merged view: {len(paths)} root prims, expected one per env ({num_envs})")
+        row_env = torch.tensor([int(re.search(r"/env_(\d+)/", p).group(1)) for p in view.prim_paths], device=device)
+        if sorted(row_env.tolist()) != list(range(num_envs)):
+            raise RuntimeError("[fold_pool] merged view: its rows are not one per env")
+        self.view, self.sim_view, self.num_envs, self.device = view, sim_view, int(num_envs), device
+        self.row_env = row_env                                   # (N,) env of each view row
+        self.env_row = torch.empty_like(row_env)
+        self.env_row[row_env] = torch.arange(num_envs, device=device)
+        self.identity = bool((row_env == torch.arange(num_envs, device=device)).all())
+        self.all_rows = torch.arange(num_envs, device=device, dtype=torch.int32)
+        self.max_links, self.max_dofs = int(view.max_links), int(view.max_dofs)
+        nj = torch.zeros(num_envs, device=device, dtype=torch.long)
+        for a, m in zip(arts, members):
+            nj[m] = int(a.num_joints)
+        nb = torch.zeros(num_envs, device=device, dtype=torch.long)
+        for a, m in zip(arts, members):
+            nb[m] = len(a.body_names)
+        #: (N, max_links) which links each env's shape has.
+        self.link_mask = torch.arange(self.max_links, device=device).unsqueeze(0) < nb.unsqueeze(1)
+        #: (N, max_dofs) which dofs each env's shape has.
+        self.dof_mask = torch.arange(self.max_dofs, device=device).unsqueeze(0) < nj.unsqueeze(1)
+
+    # rows <-> envs
+    def _env(self, t: torch.Tensor) -> torch.Tensor:
+        return t if self.identity else t[self.env_row]
+
+    def _rows(self, t: torch.Tensor) -> torch.Tensor:
+        return t if self.identity else t[self.row_env]
+
+    def _indices(self, env_ids) -> torch.Tensor:
+        if env_ids is None:
+            return self.all_rows
+        return (env_ids if self.identity else self.env_row[env_ids]).to(torch.int32)
+
+    def _full(self, values: torch.Tensor, env_ids, width: int) -> torch.Tensor:
+        """``values`` (one row per entry of ``env_ids``, or per env) as the view's full buffer."""
+        if env_ids is None:
+            return self._rows(values).contiguous()
+        buf = torch.zeros((self.num_envs, width), device=self.device, dtype=torch.float32)
+        buf[self._indices(env_ids).long()] = values.to(torch.float32)
+        return buf
+
+    # reads
+    def link_transforms(self) -> torch.Tensor:
+        """(N, max_links, 7) position + xyzw quaternion of every link's actor frame."""
+        self.sim_view.update_articulations_kinematic()
+        return self._env(self.view.get_link_transforms())
+
+    def link_velocities(self) -> torch.Tensor:
+        """(N, max_links, 6) linear + angular velocity of every link's centre of mass."""
+        return self._env(self.view.get_link_velocities())
+
+    def dof_positions(self) -> torch.Tensor:
+        return torch.where(self.dof_mask, self._env(self.view.get_dof_positions()), 0.0)
+
+    # writes (``env_ids`` None = every env; ``values`` one row per id)
+    def set_dof_position_targets(self, values: torch.Tensor, env_ids=None) -> None:
+        self.view.set_dof_position_targets(self._full(values, env_ids, self.max_dofs), self._indices(env_ids))
+
+    def set_dof_state(self, position: torch.Tensor, env_ids) -> None:
+        """Hinge angles ``position`` at rest (zero velocity)."""
+        idx = self._indices(env_ids)
+        self.view.set_dof_positions(self._full(position, env_ids, self.max_dofs), idx)
+        self.view.set_dof_velocities(torch.zeros((self.num_envs, self.max_dofs), device=self.device), idx)
+
+    def set_root_pose(self, pose_wxyz: torch.Tensor, env_ids) -> None:
+        """Root pose (position + wxyz quaternion), at rest."""
+        pose = torch.cat((pose_wxyz[:, :3], pose_wxyz[:, 4:7], pose_wxyz[:, 3:4]), dim=-1)
+        idx = self._indices(env_ids)
+        self.view.set_root_transforms(self._full(pose, env_ids, 7), idx)
+        self.view.set_root_velocities(torch.zeros((self.num_envs, 6), device=self.device), idx)
 
 
 
@@ -140,6 +235,9 @@ class PlatePool:
         self._carried_shape = self.carried.to(torch.int8).argmax(dim=0).to(device, torch.long)
         self._fast: dict | None = None
         self._fast_checked: set[str] = set()
+        #: The pool as one PhysX view (``fold_pool.merged_view``); set by :meth:`enable_merged`.
+        self.mv: MergedView | None = None
+        self._start_q_env: torch.Tensor | None = None
 
         self._spawn_z = float(spawn_z)
         #: ``env_origins`` may be a tensor or a zero-argument callable returning one -- the backend
@@ -290,10 +388,66 @@ class PlatePool:
             out[envs, :n] = block
         return out
 
+    def enable_merged(self) -> None:
+        """Switch the pool's reads and writes to ONE PhysX view (:class:`MergedView`), after proving on
+        the live simulation that it reads and writes what the per-shape articulations do: plate
+        poses and velocities (the first gathered reads, ``_checked``), hinge angles (random angles
+        written per shape, read merged) and hinge targets (written merged, read per shape). The
+        hinge angles and targets are put back as they were."""
+        if not self._one_hot:
+            raise ValueError("fold_pool.merged_view needs one_shape_per_env (one articulation per env)")
+        members = self._resolve_members()
+        mv = MergedView(self._arts, members, self._num_envs, self._device)
+        views = [art.root_physx_view for art in self._arts]
+        rows = [torch.arange(v.count, device=self._device, dtype=torch.int32) for v in views]
+        q0 = [v.get_dof_positions().clone() for v in views]
+        t0 = [v.get_dof_position_targets().clone() for v in views]
+        target = torch.rand((self._num_envs, mv.max_dofs), device=self._device) - 0.5
+        mv.set_dof_position_targets(target)
+        for s, v in enumerate(views):
+            v.set_dof_positions(torch.rand_like(q0[s]) - 0.5, rows[s])
+        got_all = mv.dof_positions()
+        err_q = err_t = 0.0
+        for s, v in enumerate(views):
+            j = q0[s].shape[1]
+            got = got_all[members[s]]
+            err_q = max(err_q, float((got[:, :j] - v.get_dof_positions()).abs().max()),
+                        float(got[:, j:].abs().max()) if j < mv.max_dofs else 0.0)
+            err_t = max(err_t, float((v.get_dof_position_targets() - target[members[s]][:, :j]).abs().max()))
+            v.set_dof_positions(q0[s], rows[s])          # the state as it was
+            v.set_dof_position_targets(t0[s], rows[s])
+        if not (err_q <= 1e-6 and err_t <= 1e-6):
+            raise RuntimeError(f"[fold_pool] merged view differs from the per-shape views: hinge angles {err_q:g}, targets {err_t:g}")
+        self._start_q_env = torch.zeros((self._num_envs, mv.max_dofs), device=self._device)
+        for s, q in self._start_q.items():
+            self._start_q_env[:, : q.shape[1]] = torch.where(self.carried[s].unsqueeze(1), q, self._start_q_env[:, : q.shape[1]])
+        self.mv = mv
+        self._fast_checked.clear()  # the gathered reads prove themselves again, now through the view
+        for art in self._arts:
+            art._pool_merged = True
+        print(f"[fold_pool] merged view: {self._num_envs} articulations of {len(self._arts)} shapes in one PhysX view "
+              f"(max {mv.max_links} plates, {mv.max_dofs} hinges); hinge angles and targets match the per-shape views "
+              f"(max diff {err_q:.1e} / {err_t:.1e})", flush=True)
+
+    def hinge_angles(self) -> torch.Tensor:
+        """``(N, max hinges)`` each env's hinge angles, zero past its shape's own (merged view only)."""
+        return self.mv.dof_positions()
+
+    def set_start_joints_env(self, env_ids: torch.Tensor, position: torch.Tensor) -> None:
+        """:meth:`set_start_joints` for envs of any shapes at once (merged view): ``position`` (n, J'),
+        each env's hinges first, zero past them."""
+        w = min(position.shape[1], self._start_q_env.shape[1])
+        self._start_q_env[env_ids] = 0.0
+        self._start_q_env[env_ids, :w] = position[:, :w].to(self._device, torch.float32)
+
     def _gathered_points(self, which: str) -> torch.Tensor:
         idx, local = self._fast_tables()[which]
-        pos = self._gather(lambda a: self._pose(a)[0])
-        quat = self._gather(lambda a: self._pose(a)[1])
+        if self.mv is not None:
+            lt = self.mv.link_transforms()
+            pos, quat = lt[..., 0:3], torch.cat((lt[..., 6:7], lt[..., 3:6]), dim=-1)
+        else:
+            pos = self._gather(lambda a: self._pose(a)[0])
+            quat = self._gather(lambda a: self._pose(a)[1])
         take = lambda x: torch.gather(x, 1, idx.unsqueeze(-1).expand(-1, -1, x.shape[-1]))  # noqa: E731
         return take(pos) + _quat_apply(take(quat), local)
 
@@ -309,6 +463,10 @@ class PlatePool:
             return a.data.body_com_ang_vel_w if v is None else v
 
         take = lambda x: torch.gather(x, 1, idx.unsqueeze(-1).expand(-1, -1, x.shape[-1]))  # noqa: E731
+        if self.mv is not None:
+            lt, lv = self.mv.link_transforms(), self.mv.link_velocities()
+            quat = take(torch.cat((lt[..., 6:7], lt[..., 3:6]), dim=-1))
+            return take(lv[..., 0:3]) + torch.cross(take(lv[..., 3:6]), _quat_apply(quat, local), dim=-1)
         quat = take(self._gather(lambda a: self._pose(a)[1]))
         return take(self._gather(lin)) + torch.cross(take(self._gather(ang)), _quat_apply(quat, local), dim=-1)
 
@@ -475,6 +633,8 @@ class PlatePool:
         if not bool(carried.all()) and not bool(carried[shape_ids, env_ids].all()):
             raise ValueError("select: an env was asked to run a pool shape it does not carry")
         self.active[env_ids] = shape_ids
+        if self.mv is not None:
+            return  # one shape per env: it is the env's own, nothing is ever parked
         parked = [
             ((self.active != s) & carried[s]).nonzero(as_tuple=True)[0]
             for s in range(self.num_shapes)
@@ -506,6 +666,13 @@ class PlatePool:
         centre = centre + self._centre_offset[env_ids]
         centre[:, 2] = self._spawn_z
         quat = _yaw_quat(yaw)  # wxyz
+        if self.mv is not None:
+            # One shape per env, one view: every env's own shape placed in one write each.
+            placed = centre + _quat_apply(quat, self._root_offset[self._carried_shape[env_ids]])
+            self.mv.set_root_pose(torch.cat((placed, quat), dim=-1), env_ids)
+            self.mv.set_dof_state(self._start_q_env[env_ids], env_ids)
+            self.mv.set_dof_position_targets(torch.zeros((n, self.mv.max_dofs), device=self._device), env_ids)
+            return
         active = self.active[env_ids]
         park_q = torch.zeros((n, 4), device=self._device)
         park_q[:, 0] = 1.0
@@ -530,6 +697,8 @@ class PlatePool:
         in free fall nothing loads them, and the reset that parked it left them flat. With one shape
         per env nothing is ever parked and this writes nothing.
         """
+        if self.mv is not None:
+            return
         if self._parked_local is None:
             self._parked_local = [self.local_rows(s, p)[1] for s, p in enumerate(self._parked)]
         for s, art in enumerate(self._arts):
@@ -568,6 +737,8 @@ class PlatePool:
         if shape not in self._start_q:
             self._start_q[shape] = torch.zeros((self._num_envs, art.num_joints), device=self._device)
         self._start_q[shape][env_ids] = position.to(self._device, torch.float32)
+        if self._start_q_env is not None:
+            self.set_start_joints_env(env_ids, position)
 
     def write_joint_positions(self, shape: int, position: torch.Tensor, env_ids=None) -> None:
         """Drive one shape's hinges, through the reset's own write path (the startup check uses it).

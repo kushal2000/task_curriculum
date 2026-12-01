@@ -80,6 +80,16 @@ def _articulation_cls(b):
         """
 
         _pool_dirty = True
+        #: Set by ``PlatePool.enable_merged``: the pool's one PhysX view owns the hinge targets and the
+        #: reads from then on, so this articulation neither re-sends its (stale) target buffer nor
+        #: refreshes its joint-acceleration buffer every physics step.
+        _pool_merged = False
+
+        def update(self, dt: float):
+            if self._pool_merged:
+                self._data._sim_timestamp += dt  # lazy buffers still go stale; nothing is read here
+            else:
+                super().update(dt)
 
         def reset(self, env_ids=None):
             if env_ids is None:
@@ -99,6 +109,8 @@ def _articulation_cls(b):
 
         def write_data_to_sim(self):
             wrench = self._instantaneous_wrench_composer.active or self._permanent_wrench_composer.active
+            if self._pool_merged and not wrench:
+                return
             if self._pool_dirty or wrench:
                 super().write_data_to_sim()
                 self._pool_dirty = False
@@ -196,6 +208,10 @@ def install_pool(b) -> None:
     for s, sh in enumerate(b.shapes):
         cfg = ArticulationCfg(
             prim_path=f"/World/envs/env_.*/FoldPool{s}",
+            # Named, not searched for: Isaac Lab's search walks the whole stage once per articulation
+            # (~1 s each at 12k envs: 520 s of a 500-shape startup). The root plate carries the
+            # ArticulationRootAPI (assets.write_shape_usd); a wrong name fails the view's creation.
+            articulation_root_prim_path=f"/{fsa.BODY_PREFIX}{sh.root}" if p.merged_view else None,
             spawn=None,                 # the prims exist (_spawn_shape)
             # Every shape starts parked; the first reset puts the drawn one on the table.
             init_state=ArticulationCfg.InitialStateCfg(pos=tuple(float(v) for v in park[s])),
@@ -406,6 +422,10 @@ def draw_goal_tasks(b, env_ids: torch.Tensor, draw: torch.Tensor) -> None:
         return
     task = gt.task[env_ids]
     shape = gt.task_shape[task]
+    if b.pool.mv is not None:
+        b.pool.set_start_joints_env(env_ids, gt.q_start[task])
+        b.start_folded[env_ids] = gt.q_start[task].abs().amax(dim=1) > 1e-6
+        return
     for s, art in enumerate(b.arts):
         on = shape == s
         if bool(on.any()):
@@ -426,6 +446,11 @@ def hinge_abs(b) -> torch.Tensor:
     """``(N, J)`` |hinge angle| of each env's active shape, zero-padded to the widest shape."""
     gt = b.goal_tasks
     q = torch.zeros((b.num_envs, gt.m_q.shape[-1]), device=b.device)
+    if b.pool.mv is not None:
+        jp = b.pool.hinge_angles().abs()
+        w = min(jp.shape[1], q.shape[1])
+        q[:, :w] = jp[:, :w].to(q.dtype)
+        return q
     active = b.pool.active.to(b.device)
     for s, art in enumerate(b.arts):
         ids = b.pool.members(s)

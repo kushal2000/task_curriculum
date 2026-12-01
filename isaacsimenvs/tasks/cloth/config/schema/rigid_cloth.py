@@ -265,6 +265,14 @@ class FoldPoolCfg:
     weights: list[float] | None = MISSING
     """Relative draw probabilities, one per shape. ``None`` is uniform."""
 
+    merged_view: bool = False
+    """One PhysX articulation view over the whole pool (needs ``one_shape_per_env``): the per-step reads
+    (plate poses, velocities, hinge angles) and writes (hinge targets, resets) are one call instead of one
+    per shape, and each pool articulation's root prim is named instead of searched for at startup. With
+    hundreds of shapes the per-shape calls are most of a step. Proven against the per-shape path at every
+    startup (``PlatePool.enable_merged``). Off: hinge plasticity keeps ``rest`` / ``joint_yield`` per shape
+    (the physics-test viewer writes them)."""
+
     per_shape_reasons: bool = True
     """Log ``shape_<name>`` / ``fold_<name>`` per pool shape as termination reasons (2 per shape, averaged
     by the logger and read by the evaluation's per-env results). Off for big pools in training: the

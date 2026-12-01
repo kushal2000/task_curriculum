@@ -46,6 +46,8 @@ held only by joint limits. The pool follows the same rule.
 
 from __future__ import annotations
 
+import copy
+import functools
 import itertools
 import math
 from collections.abc import Mapping, Sequence
@@ -500,6 +502,12 @@ DESIGN_DIR = CLOTH_CONFIG_DIR / "designs"
 GRASP_INSET = 0.006
 
 
+@functools.lru_cache(maxsize=None)
+def _design_yaml(path: str) -> dict:
+    """A design file, read and parsed once per process (a pool spawns each shape at many sizes)."""
+    return yaml.safe_load(Path(path).read_text())
+
+
 def load_design(path: str | Path, size: float | None = None, thickness: float | None = None) -> FoldShape:
     """A ``FoldShape`` from its YAML design, optionally at another ``size`` / ``thickness``.
 
@@ -511,7 +519,7 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
     (sheet height / width, default 1: every ``y`` -- plates, hinges, seams, grasp -- is scaled by it). Mapping order is kept: the
     plate order is the articulation's body order and the fold order names the folded starts.
     """
-    d = yaml.safe_load(Path(path).read_text())
+    d = copy.deepcopy(_design_yaml(str(path)))
     if size is not None:
         d["size"] = size
     if thickness is not None:

@@ -395,3 +395,102 @@ def test_one_shape_per_env_gathered_reads_match_the_per_shape_reads(pool_mod):
     assert pool.shapes_in(torch.tensor([2, 7, 3])) == [2, 3]
     _arts, full = _pool(pool_mod, n)
     assert full.shapes_in(torch.tensor([2])) == [0, 1, 2, 3, 4]
+
+
+class _PhysxView:
+    """A stand-in PhysX articulation view over articulations of different sizes: rows in its own
+    (shuffled) order, links / dofs padded to the widest with garbage, setters that take the view's
+    full buffer and apply the rows named by ``indices`` -- the tensor API's contract."""
+
+    def __init__(self, paths, max_links, max_dofs):
+        self.prim_paths = list(paths)
+        self.count, self.max_links, self.max_dofs = len(paths), max_links, max_dofs
+        self._backend = object()
+        g = torch.Generator().manual_seed(1)
+        self.link_transforms = torch.randn((self.count, max_links, 7), generator=g)
+        self.dof_pos = torch.randn((self.count, max_dofs), generator=g)
+        self.dof_vel = torch.ones((self.count, max_dofs))
+        self.dof_target = torch.full((self.count, max_dofs), 9.0)
+        self.root = torch.zeros((self.count, 7))
+        self.root_vel = torch.ones((self.count, 6))
+
+    def get_link_transforms(self):
+        return self.link_transforms
+
+    def get_dof_positions(self):
+        return self.dof_pos
+
+    def _set(self, name, data, indices):
+        assert data.shape == getattr(self, name).shape and indices.dtype == torch.int32
+        getattr(self, name)[indices.long()] = data[indices.long()]
+
+    def set_dof_position_targets(self, data, indices):
+        self._set("dof_target", data, indices)
+
+    def set_dof_positions(self, data, indices):
+        self._set("dof_pos", data, indices)
+
+    def set_dof_velocities(self, data, indices):
+        self._set("dof_vel", data, indices)
+
+    def set_root_transforms(self, data, indices):
+        self._set("root", data, indices)
+
+    def set_root_velocities(self, data, indices):
+        self._set("root_vel", data, indices)
+
+
+def test_merged_view_maps_envs_to_its_own_rows_and_masks_the_padding(pool_mod):
+    """One view over the whole pool: reads come back in env order with the padding zeroed, a write for
+    some envs lands on exactly their rows, root poses go in as xyzw."""
+    n = 6
+    shape_of = [0, 3, 0, 3, 0, 3]                              # box2-mid (1 hinge) and cross4-mid
+    order = [4, 1, 5, 0, 3, 2]                                 # the view's rows, as env ids
+    joints = {s: len(SHAPES[s].hinges) for s in (0, 3)}
+    max_dofs, max_links = max(joints.values()), max(len(SHAPES[s].plates) for s in (0, 3))
+    view = _PhysxView([f"/World/envs/env_{e}/FoldPool{shape_of[e]}/slat_root" for e in order], max_links, max_dofs)
+
+    class _SimView:
+        def create_articulation_view(self, paths):
+            assert sorted(paths) == sorted(view.prim_paths)
+            return view
+
+        def update_articulations_kinematic(self):
+            pass
+
+    sim_view = _SimView()
+    arts, members = [], []
+    for s in (0, 3):
+        envs = [e for e in range(n) if shape_of[e] == s]
+        art = type("A", (), {})()
+        art._physics_sim_view = sim_view
+        art.root_physx_view = _View([f"/World/envs/env_{e}/FoldPool{s}/slat_root" for e in envs])
+        art.num_joints, art.body_names = joints[s], ["slat_" + p.name for p in SHAPES[s].plates]
+        arts.append(art)
+        members.append(torch.tensor(envs))
+    mv = pool_mod.MergedView(arts, members, n, "cpu")
+
+    row_of = {e: r for r, e in enumerate(order)}
+    q = mv.dof_positions()
+    for e in range(n):
+        j = joints[shape_of[e]]
+        torch.testing.assert_close(q[e, :j], view.dof_pos[row_of[e], :j])
+        assert float(q[e, j:].abs().sum()) == 0.0              # the garbage past its own hinges
+        torch.testing.assert_close(mv.link_transforms()[e], view.link_transforms[row_of[e]])
+    assert mv.link_mask.sum(dim=1).tolist() == [len(SHAPES[s].plates) for s in shape_of]
+
+    ids = torch.tensor([5, 0])
+    mv.set_dof_position_targets(torch.tensor([[0.5] * max_dofs, [0.25] * max_dofs]), ids)
+    for e in range(n):
+        want = {5: 0.5, 0: 0.25}.get(e, 9.0)
+        assert view.dof_target[row_of[e]].tolist() == [want] * max_dofs
+    mv.set_dof_position_targets(torch.arange(n, dtype=torch.float32).unsqueeze(1).expand(n, max_dofs))
+    assert view.dof_target[:, 0].tolist() == [float(e) for e in order]
+
+    pose = torch.tensor([[1.0, 2.0, 3.0, 0.9, 0.1, 0.2, 0.3]])   # wxyz
+    mv.set_root_pose(pose, torch.tensor([3]))
+    assert view.root[row_of[3]].tolist() == pytest.approx([1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.9])
+    assert float(view.root_vel[row_of[3]].abs().sum()) == 0.0 and float(view.root_vel.sum()) == 6.0 * (n - 1)
+    mv.set_dof_state(torch.full((1, max_dofs), 0.7), torch.tensor([3]))
+    assert view.dof_pos[row_of[3]].tolist() == pytest.approx([0.7] * max_dofs)
+    assert float(view.dof_vel[row_of[3]].abs().sum()) == 0.0 and float(view.dof_vel.sum()) == max_dofs * (n - 1)

@@ -152,6 +152,8 @@ class RigidBackend(ClothBackend):
         else:
             print("[rigid_cloth] WARNING placement verification SKIPPED (RC_SKIP_VERIFY=1)", flush=True)
         self.physics_dr = PlateRandomization(self)
+        if self.cfg.fold_pool.merged_view:
+            self.pool.enable_merged()
         self.plasticity = HingePlasticity(self)
         if self._finger_link_names is not None:
             self.penetration = FingerPenetration(
