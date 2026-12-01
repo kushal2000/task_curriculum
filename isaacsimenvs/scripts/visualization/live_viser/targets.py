@@ -30,6 +30,20 @@ TARGETS = {
 #: target -> the evaluation world it is built from (eval.py --protocol) instead of a policy's recipe.
 PROTOCOL = {"vbd": str(CLOTH_CONFIG_DIR / "eval" / "vbd.yaml")}
 
+
+def protocol(target: str, fabric: str | None = None) -> str | None:
+    """The evaluation world of ``target``; with ``fabric``, that fabric's file (``eval/fabric/<name>.yaml``,
+    based on the vbd world), as ``experiments/eval.sh FABRIC=`` picks it."""
+    if fabric is None:
+        return PROTOCOL.get(target)
+    if target != "vbd":
+        raise SystemExit(f"[live] --fabric is for the vbd target, not {target}")
+    path = CLOTH_CONFIG_DIR / "eval" / "fabric" / f"{fabric}.yaml"
+    if not path.is_file():
+        names = sorted(f.stem for f in path.parent.glob("*.yaml"))
+        raise SystemExit(f"[live] unknown fabric {fabric!r} (one of {', '.join(names)})")
+    return str(path)
+
 #: The start each target is evaluated from (rand: all domain randomisation on; pinned: off). The
 #: evaluation has the rigid sheet at rand only; the viewer also allows pinned there.
 START = {"rigidbody_flat": "rand", "rigidbody_folded": "rand", "vbd": "pinned"}
@@ -40,10 +54,13 @@ COMMON = ("env.cloth.keypoint_tolerance=0.015", "env.cloth.nan_policy=reset", "e
           "env.termination.surface.skip_far=false")  # the overlay shows distances: measure every sheet
 
 
-def overrides(target: str, extra: list[str]) -> tuple[str, list[str]]:
+def overrides(target: str, extra: list[str], world: bool = False) -> tuple[str, list[str]]:
     """``(gym task, hydra overrides)`` of ``target``; for a key set twice the later value wins, so
-    ``extra`` (the command line's) overrides the target's."""
+    ``extra`` (the command line's) overrides the target's. ``world``: the env comes from a rigid
+    evaluation world (app ``--world``), which names its own shapes."""
     task, own = TARGETS[target]
+    if world:
+        own = [o for o in own if not o.startswith("env.fold_pool.shapes=")]
     by_key: dict[str, str] = {}
     for o in (*([] if target in PROTOCOL else COMMON), *own, *extra):
         by_key.pop(o.split("=", 1)[0], None)  # re-insert: the later value, in the later place

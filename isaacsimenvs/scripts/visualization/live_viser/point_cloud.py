@@ -130,7 +130,9 @@ class PointCloud(Feature):
             return
         pc, o, inner = self.cloud, self.v.origins[w], self.v.inner
         xyz = pc.last_xyz[w].detach().float().cpu().numpy()  # env frame
-        label = np.array(pc.labels or ("live",))[pc.last_label[w].cpu().numpy()]
+        # Without label channels (obs.pointcloud.labels false) the env still tags its groups: 0 the live
+        # points, 1 the goal cloud of goal_fixed / goal_any.
+        label = np.array(tuple(pc.labels) or ("live", "goal"))[pc.last_label[w].cpu().numpy()]
         cam = pc.last_cam[w].cpu().numpy()
         ok = pc.last_mask[w].cpu().numpy() & np.isfinite(xyz).all(axis=1)
         if self.g_colour.value == "label":

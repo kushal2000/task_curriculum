@@ -26,8 +26,14 @@ def _parser() -> argparse.ArgumentParser:
                    help="the env's run recipe; default for the rigid targets: the starting policy's training "
                         "recipe (its menu entry's, else run.json / args.json beside it), none for vbd (built "
                         "from its evaluation world, targets.PROTOCOL)")
+    p.add_argument("--world", default=None,
+                   help="rigid targets: build the env from this recipe for every policy (eval.py --protocol), "
+                        "its shapes included, instead of the starting policy's training recipe; a student brings "
+                        "its own cloud")
     p.add_argument("--start", choices=("pinned", "rand"), default=None,
                    help="rand: all domain randomisation on; pinned: off and the start pinned (default targets.START)")
+    p.add_argument("--fabric", default=None,
+                   help="vbd only: a measured fabric, tasks/cloth/config/eval/fabric/<name>.yaml (as eval.sh FABRIC=)")
     p.add_argument("--num_envs", type=int, default=6, help="rigid sheet: the sizes run evenly over the envs")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--seed", type=int, default=0)
@@ -42,6 +48,8 @@ def _recipe(args, checkpoint: str, menu_recipe: str | None) -> tuple[str | dict 
 
     if args.experiment is not None:
         return args.experiment, []
+    if args.world is not None:
+        return None, []
     if args.target == "vbd":
         return None, []
     if menu_recipe is not None:
@@ -84,9 +92,9 @@ def _student_cloud(env_cfg, checkpoint: str, recipe: str | None, randomize: bool
         return
     if recipe is None:
         apply_student_env(env_cfg, student["env"], with_dr=randomize)
+        _goal_student_success(env_cfg)
     else:
         _check_student_cloud(env_cfg, student["env"])
-        _goal_student_success(env_cfg)
 
 
 def main() -> None:
@@ -97,6 +105,8 @@ def main() -> None:
     parser = _parser()
     AppLauncher.add_app_launcher_args(parser)
     args, extra = parser.parse_known_args()
+    if args.world is not None and (args.experiment is not None or not args.target.startswith("rigidbody")):
+        parser.error("--world is for the rigid targets and replaces --experiment")
     menu = load_menu(args.policies)
     policy = args.policy or next(iter(menu))
     if policy not in menu:
@@ -107,7 +117,7 @@ def main() -> None:
     checkpoint = menu[policy][0]
     start = args.start or targets.START[args.target]
     recipe, trained = _recipe(args, checkpoint, menu[policy][1])
-    task, overrides = targets.overrides(args.target, extra)
+    task, overrides = targets.overrides(args.target, extra, world=args.world is not None)
     overrides = without_keys(trained, overrides) + overrides  # the training's, unless the target sets the key
     sys.argv = [sys.argv[0], *overrides]
     rigid = task == targets.RIGID_TASK
@@ -130,7 +140,10 @@ def main() -> None:
     from .policies import Players
     from .viewer import LiveViewer
 
-    protocol = targets.PROTOCOL.get(args.target) if recipe is None else None
+    protocol = (args.world or targets.protocol(args.target, args.fabric)) if recipe is None else None
+    shown = f"{args.target}-{args.fabric}" if args.fabric else args.target
+    if args.world:
+        shown = f"{args.target} in {Path(args.world).stem}"
     label = recipe["files"][0] if isinstance(recipe, dict) else recipe
     print(f"[live] {args.target} ({start}), recipe {label}, protocol {protocol}: {task} {' '.join(overrides)}",
           flush=True)
@@ -159,7 +172,7 @@ def main() -> None:
             env = gym.make(task, cfg=env_cfg)
         status.remove()
         players = Players(menu, env.unwrapped, args.policy_config)
-        LiveViewer(server, env, target=f"{args.target} ({start})", players=players, policy=policy,
+        LiveViewer(server, env, target=f"{shown} ({start})", players=players, policy=policy,
                    reset_starts=reset_starts).run()
 
     run()

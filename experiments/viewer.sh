@@ -2,6 +2,7 @@
 # Live policy viewer (isaacsimenvs/scripts/visualization/live_viser/) on a GPU machine: one target per viewer.
 #
 #   experiments/viewer.sh vbd [--policy <name or .pth>] [--policies <menu.yaml>] [--start pinned|rand] [--port 8080]
+#   experiments/viewer.sh vbd --fabric towel                 # a measured fabric (eval/fabric/)
 #   experiments/viewer.sh rigidbody_flat --policy outputs/distill/<run>/student_last.pth     # port 8081
 #   experiments/viewer.sh rigidbody_folded --policy <pth> --experiment <its training recipe>
 #
