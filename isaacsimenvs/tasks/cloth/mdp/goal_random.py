@@ -87,6 +87,11 @@ class GoalRandom:
         # (sampler.sync, every 16 steps; each GPU keeps its own last sgs_history, stamped with the step).
         self.sampler = SuccessGuidedSampler(G, self.K, history=int(g.sgs_history), target=g.sgs_target, kappa=g.sgs_kappa,
                                             eps=g.sgs_eps, temperature=g.sgs_temperature, device=dev)
+        fl = float(getattr(g, "sgs_min_fold_share", 0.0) or 0.0)
+        if fl > 0.0:   # fold-in-place buckets get at least this share of the draws together (see the config)
+            self.sampler.floor_mask = torch.arange(self.K, device=dev) < self.F
+            self.sampler.floor = fl
+            print(f"[goal_random] SGS: fold-in-place buckets get at least {fl:.0%} of the draws", flush=True)
         # No prior: all K buckets weigh the same until their success estimates differ (96 fold + 12 move: moves start at
         # 12 / 108 of the draws); SGS decides the fold / move mix from there.
         self.bucket = torch.full((n,), -1, dtype=torch.long, device=dev)   # global bucket index this episode

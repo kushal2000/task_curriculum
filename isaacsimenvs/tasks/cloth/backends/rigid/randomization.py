@@ -54,6 +54,36 @@ class PlateRandomization:
                 child = name[len(fsa.JOINT_PREFIX):]
                 factors.append(sh.hinge_material_factor(child) if self.material else 1.0)
             self.hinge_factor.append(torch.tensor(factors, device=b.device, dtype=torch.float32))
+        # rigid_cloth.hinge_{centre,flap}_{stiffness,damping}_scale: the centre crease (a hinge on the sheet's x = 0 line,
+        # both ends) vs every other ("flap") crease, multiplying the material values. Per articulation, per joint.
+        r_ = b.cfg.rigid_cloth
+        sc = {k: float(getattr(r_, f"hinge_{k}_scale", 1.0) or 1.0)
+              for k in ("centre_stiffness", "flap_stiffness", "centre_damping", "flap_damping")}
+        self.hinge_k_scale, self.hinge_d_scale = [], []
+        for sh, art in zip(b.shapes, b.arts):
+            centre = []
+            for name in art.joint_names:
+                h = sh.hinge_of(name[len(fsa.JOINT_PREFIX):])
+                centre.append(abs(float(h.a[0])) < 1e-6 and abs(float(h.b[0])) < 1e-6)
+            c = torch.tensor(centre, device=b.device)
+            self.hinge_k_scale.append(torch.where(c, sc["centre_stiffness"], sc["flap_stiffness"]).float())
+            self.hinge_d_scale.append(torch.where(c, sc["centre_damping"], sc["flap_damping"]).float())
+        self.hinge_is_centre = []
+        for sh, art in zip(b.shapes, b.arts):
+            self.hinge_is_centre.append(torch.tensor(
+                [abs(float(sh.hinge_of(nm[len(fsa.JOINT_PREFIX):]).a[0])) < 1e-6 and abs(float(sh.hinge_of(nm[len(fsa.JOINT_PREFIX):]).b[0])) < 1e-6
+                 for nm in art.joint_names], device=b.device))
+        rng_ = {k: getattr(r_, f"hinge_{k}_scale_range", None)
+                for k in ("centre_stiffness", "flap_stiffness", "centre_damping", "flap_damping")}
+        self.hinge_rand = {k: (float(v[0]), float(v[1])) for k, v in rng_.items() if v}
+        for k in ("centre_stiffness", "flap_stiffness", "centre_damping", "flap_damping"):
+            self.sample[f"hinge_{k}_scale"] = torch.ones(b.num_envs, device=b.device)
+        if self.hinge_rand:
+            print(f"[dr] per-env hinge scales (log-uniform): {self.hinge_rand}", flush=True)
+        if any(v != 1.0 for v in sc.values()):
+            print(f"[dr] hinge scales {sc}; centre creases per shape: "
+                  f"{[int((k == sc['centre_stiffness']).sum()) if sc['centre_stiffness'] != sc['flap_stiffness'] else '-' for k in self.hinge_k_scale]}",
+                  flush=True)
         # A rectangular sheet (fold_pool.width_range) scales x and y differently, which changes every hinge's
         # factor (crease length / distance across it): x ||S d||^2 / (sx sy) for a hinge along unit d.
         # Per env (N, J); 1 for square sheets.
@@ -124,6 +154,19 @@ class PlateRandomization:
                 f"{'per env at startup, see the cloth_min line' if b.cfg.physx_chain.friction_model == 'cloth_min' else 'fixed'})",
                 flush=True,
             )
+
+
+    def hinge_rand_draw(self, ids):
+        """Draw (and record in ``sample``) each env's centre / flap stiffness / damping scale for this reset; ``{name:
+        (N,)}`` over all envs (only ``ids`` redrawn). Unranged names stay 1."""
+        out = {}
+        for k in ("centre_stiffness", "flap_stiffness", "centre_damping", "flap_damping"):
+            v = self.sample[f"hinge_{k}_scale"]
+            if k in self.hinge_rand:
+                lo, hi = (math.log(x) for x in self.hinge_rand[k])
+                v[ids] = torch.exp(torch.empty(ids.numel(), device=v.device).uniform_(lo, hi))
+            out[k] = v
+        return out
 
     def draw(self, env_ids) -> None:
         """Re-draw the plates' physics for ``env_ids``: only the ranges that are not a point."""
@@ -221,6 +264,7 @@ class PlateRandomization:
             if tau is not None and mf is not None:
                 tau = mf["tau"][ids]
             corr = __import__("isaacsimenvs.tasks.cloth.mdp.geometry.fold_shapes", fromlist=["x"]).bending_corrections(rd.design_bending_correction)
+            hr_all = self.hinge_rand_draw(ids) if self.hinge_rand else None   # ONE draw per reset, all articulations
             for ai, (sh, art, fac, ratio, (keep, local, _l)) in enumerate(zip(b.shapes, arts, self.hinge_factor, self.hinge_ratio, rows)):
                 if not local.numel():
                     continue
@@ -234,9 +278,24 @@ class PlateRandomization:
                         k_hinge = k_hinge * sel(pa["scale_env"][ids, emu["design"][ids]], keep)
                     else:
                         k_hinge = k_hinge * sel(pa["scale"][emu["design"][ids]], keep)
-                art.write_joint_stiffness_to_sim(k_hinge, env_ids=local)
+                # per-env random centre / flap scales (rigid_cloth.hinge_*_scale_range, log-uniform): drawn this reset
+                ks, ds_ = self.hinge_k_scale[ai].unsqueeze(0), self.hinge_d_scale[ai].unsqueeze(0)
+                if self.hinge_rand:
+                    isc = self.hinge_is_centre[ai].unsqueeze(0)
+                    rs = {k: sel(v[ids], keep).unsqueeze(1) for k, v in hr_all.items()}
+                    fk, fd = rs["flap_stiffness"], rs["flap_damping"]
+                    if bool(getattr(b.cfg.rigid_cloth, "hinge_flap_scale_per_joint", False)):
+                        # every flap crease its OWN draw (the per-env value is then only logged): differential flaps
+                        J = isc.shape[1]
+                        def _lu(k):
+                            lo, hi = (math.log(x) for x in self.hinge_rand.get(k, (1.0, 1.0)))
+                            return torch.exp(torch.empty(fk.shape[0], J, device=fk.device).uniform_(lo, hi))
+                        fk, fd = _lu("flap_stiffness"), _lu("flap_damping")
+                    ks = ks * torch.where(isc, rs["centre_stiffness"], fk)
+                    ds_ = ds_ * torch.where(isc, rs["centre_damping"], fd)
+                art.write_joint_stiffness_to_sim(k_hinge * ks, env_ids=local)
                 if tau is not None:
-                    art.write_joint_damping_to_sim(sel(tau, keep).unsqueeze(1) * k_hinge, env_ids=local)
+                    art.write_joint_damping_to_sim(sel(tau, keep).unsqueeze(1) * k_hinge * ds_, env_ids=local)
             self.sample["hinge_stiffness"][ids] = bend
             self.sample["bending_length"][ids] = c_len
             if tau is not None:

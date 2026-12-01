@@ -170,12 +170,15 @@ class Renderer:
         halves = grid_faces_split(W.shape[0], (res // 2) * SMOOTH) if sim == "physx" else None
         plates = None
         if "plate_q" in ep.files:  # draw the plates themselves, one colour each
-            polys = [np.asarray(pp, np.float64) for pp in ep["plate_polys"]]
-            # The polygons span the sheet: scale them to the recorded sheet's own half-side at the first step
-            # (robust to how the recorder scaled them; early recordings stored them at a wrong scale).
-            half = 0.5 * float(np.ptp(np.asarray(cloth[0])[:, :2], axis=0).max())
-            span = max(float(np.abs(pp).max()) for pp in polys)
-            polys = [pp * (half / span) for pp in polys]
+            if "plate_polys_m" in ep.files:   # the env's own plates [m] (length x width): drawn as they are
+                polys = [np.asarray(pp, np.float64) for pp in ep["plate_polys_m"]]
+            else:
+                polys = [np.asarray(pp, np.float64) for pp in ep["plate_polys"]]
+                # Older recordings: nominal polygons, scaled to the recorded sheet's half-side at the first step --
+                # right for square sheets only (a rectangular one is drawn as a square).
+                half = 0.5 * float(np.ptp(np.asarray(cloth[0])[:, :2], axis=0).max())
+                span = max(float(np.abs(pp).max()) for pp in polys)
+                polys = [pp * (half / span) for pp in polys]
             order = np.argsort([float(np.mean(np.asarray(pp)[:, 0])) for pp in polys])
             colour = {int(k): PLATE_PALETTE[r % len(PLATE_PALETTE)] for r, k in enumerate(order)}
             plates = []

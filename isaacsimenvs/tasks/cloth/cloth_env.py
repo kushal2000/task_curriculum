@@ -185,6 +185,9 @@ class ClothEnv(DirectRLEnv):
         spring = self.controller.spring_effort(to_torch(self.robot.data.joint_pos))
         if spring is not None:
             self.robot.set_joint_effort_target(spring)
+        substep = getattr(self.backend, "physics_substep", None)
+        if substep is not None:
+            substep()
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         # The physics state of this step, read once for the dones and the reward that follows.

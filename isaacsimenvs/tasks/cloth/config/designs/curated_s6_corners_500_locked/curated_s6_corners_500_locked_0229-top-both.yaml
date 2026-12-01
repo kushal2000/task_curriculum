@@ -1,0 +1,40 @@
+# curated_s6_corners_500_locked_0229-top-both: curated subproblem s6_corners, design 229 locked to sheet 229 of the 500 shared by the nine curated sets
+# s6_corners_229-top-both: curated subproblem s6_corners (make_curated.py). Units of L = size / 2; the right half folds over the left.
+name: curated_s6_corners_500_locked_0229-top-both
+label: s6_corners 229
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [0, -1], [0, 1], [-1, 1]]
+  r0: [[0.99942, -1], [1, -1], [1, 1], [0.999762, 1], [0, 0.062859], [0, -0.183008]]
+  r1: [[0.999762, 1], [0, 1], [0, 0.062859]]
+  r2: [[0, -1], [0.99942, -1], [0, -0.183008]]
+hinges:  # child: [parent, line start, line end]
+  r0: [l0, [0, -0.183008], [0, 0.062859]]
+  r1: [r0, [0.999762, 1], [0, 0.062859]]
+  r2: [r0, [0, -0.183008], [0.99942, -1]]
+seams:  # CUTS (seams_are_cuts): [plate1, plate2, line start, line end]
+  - [l0, r1, [0, 0.062859], [0, 1]]
+  - [l0, r2, [0, -1], [0, -0.183008]]
+seams_are_cuts: true
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}
+# --- locked instance (experiments/nov29_cloth_model_unification/lock_designs.py). Metres, sheet frame
+# centred on the sheet (x: fold direction, +z up). Hinge stiffness = bending rigidity B = w g c^3 [N m] x
+# factor x correction (damping: B tau x the same); hold limits measured in the training simulator.
+locked:
+  geometry: {length: 0.147703, width: 0.159252, thickness: 0.0034928}   # [m] x, y, plate slab
+  plates_area_m2: {l0: 0.011761, r0: 0.00660546, r1: 0.00275477, r2: 0.00240077}
+  hinges:   # at this size; welded_in_simple: locked at 0 when this sheet emulates the simple hinge
+    r0: {parent: l0, a: [0, -0.0145722], b: [0, 0.00500521], length: 0.0195774, angle_from_y_deg: 0, factor: 0.234556, correction: 2.3, range_deg: [-180, 180], welded_in_simple: false}
+    r1: {parent: r0, a: [0.0738339, 0.079626], b: [0, 0.00500521], length: 0.104975, angle_from_y_deg: 44.6963, factor: 1.89668, correction: 2.3, range_deg: [-180, 180], welded_in_simple: true}
+    r2: {parent: r0, a: [0, -0.0145722], b: [0.0738087, -0.079626], length: 0.0983856, angle_from_y_deg: 131.392, factor: 1.737, correction: 2.3, range_deg: [-180, 180], welded_in_simple: true}
+  simple_hinge: {free: r0, factor: 2.15638, correction: 3.9}   # box2-top-both's centre crease on this sheet
+  allowed:   # what training may draw on THIS sheet (a mode with no held length: never drawn)
+    own: null   # hold check not run yet
+    simple: null   # hold check not run yet
+  # Density and bending time do not change whether a fold holds (gravity torque and stiffness both scale
+  # with w; tau only damps): their whole training ranges are allowed wherever a bending length is.

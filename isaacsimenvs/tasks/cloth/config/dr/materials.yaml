@@ -38,6 +38,15 @@ domain_randomization:
       - ["nflaps4_*", 1.8]     # n-flaps: as strips with as many plates across (strips6 1.8); 8 / 16 extrapolated
       - ["nflaps8_*", 1.45]    #   from strips4 2.3 / strips6 1.8 / strips8 1.55 -- placeholders, not fitted
       - ["nflaps16_*", 1.25]
+      - ["curated_s0_*", 3.9]   # 2026-12-01 curated set, by plates across the sheet (placeholders, not fitted):
+      - ["curated_s1_*", 2.3]   #   2 plates (box2) 3.9; 3 plates ~3.0 (between box2 and strips4); 4 plates (strips4) 2.3
+      - ["curated_s2_*", 3.0]
+      - ["curated_s3_*", 3.0]
+      - ["curated_s4_*", 2.3]
+      - ["curated_s5_*", 3.0]
+      - ["curated_s6_*", 2.3]
+      - ["curated_s7_*", 2.3]
+      - ["curated_s8_*", 2.3]
       - ["nmesh*", 1.0]        # creases on a full grid: no coarse-chain correction (not fitted)
 
     # w = 0.2 kg/m^2 x this = 0.06 - 0.5. Silk 0.06, handkerchief 0.1, shirting 0.13, towels 0.3 - 0.5.

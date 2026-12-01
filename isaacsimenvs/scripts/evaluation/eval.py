@@ -169,6 +169,35 @@ def _goal_student_success(env_cfg) -> None:
     )
 
 
+def _env_params(inner) -> dict | None:
+    """Rigid plates: each env's design, geometry and this episode's drawn physics (per-env lists), so ONE startup with
+    ranges can be binned afterwards instead of one startup per setting. None for other envs."""
+    b = getattr(inner, "backend", None)
+    if b is None or not hasattr(b, "env_size_np"):
+        return None
+    import numpy as np
+    import torch
+
+    out = {}
+    try:
+        names = ([b.designs[int(d)].name for d in np.asarray(b.env_design_np)] if getattr(b, "variant_names", None) is not None
+                 else [b.shapes[int(k)].name for k in np.asarray(b.env_shape_np)])
+        out["design"] = names
+        for k, a in (("length", b.env_size_np), ("width", b.env_width_np), ("slab", b.env_slab_np)):
+            out[k] = [round(float(v), 5) for v in np.asarray(a)]
+        mf = getattr(b, "material_fixed", None) or {}
+        for k in ("c", "mass", "tau"):
+            if k in mf:
+                out[f"mat_{k}"] = [round(float(v), 6) for v in mf[k].cpu()]
+        dr = getattr(b, "physics_dr", None)
+        for k, v in (getattr(dr, "sample", None) or {}).items():
+            if torch.is_tensor(v) and v.dim() == 1:
+                out[k] = [round(float(x), 6) for x in v.cpu()]
+    except Exception as e:  # noqa: BLE001 - logging only
+        out["error"] = str(e)
+    return out
+
+
 def main() -> None:
     from isaaclab.app import AppLauncher
 
@@ -378,6 +407,21 @@ def main() -> None:
         steps_alive = torch.zeros(num_envs, dtype=torch.long, device=device)
         lifted = torch.zeros(num_envs, dtype=torch.bool, device=device)
         max_obj_z = torch.full((num_envs,), -1e9, device=device)
+        # EVAL_STABILITY=1 (rigid plates): per env, the sheet grid's peak point speed and the steps above
+        # STAB_POP_MPS (1.5 m/s: a plate flicked far faster than the hand moves) -- contact pops, on the scored episode.
+        stab = os.environ.get("EVAL_STABILITY", "0") == "1" and hasattr(getattr(inner, "backend", None), "read_points")
+        pop_mps = float(os.environ.get("STAB_POP_MPS", "1.5"))
+        peak_speed = torch.zeros(num_envs, device=device)
+        env_params = None
+        # EVAL_SIGNATURE=1 (pinned single-episode evals): the failure's shape on the scored episode, from the sheet grid (world): how far its centroid
+        # was dragged (xy, max and last), its footprint (sqrt det of the xy covariance) relative to the start (min and
+        # last: a half fold ~0.5, bunching or crumpling also shrinks it), and its highest point above where it lay.
+        sig = os.environ.get("EVAL_SIGNATURE", "0") == "1" and hasattr(getattr(inner, "backend", None), "read_points")
+        sig_p0 = None
+        sig_drag_max = torch.zeros(num_envs, device=device); sig_drag_last = torch.zeros(num_envs, device=device)
+        sig_area_min = torch.ones(num_envs, device=device); sig_area_last = torch.ones(num_envs, device=device)
+        sig_lift_max = torch.zeros(num_envs, device=device)
+        pop_steps = torch.zeros(num_envs, dtype=torch.long, device=device)
         contributed = torch.zeros(num_envs, dtype=torch.bool, device=device)
         # --skip_episodes: episodes each env has finished; an env is scored once this reaches K.
         ep_done = torch.zeros(num_envs, dtype=torch.long, device=device)
@@ -496,6 +540,30 @@ def main() -> None:
               obj_pos_w = inner.object_pos_w() if hasattr(inner, "object_pos_w") else inner.object.data.root_pos_w
               obj_z = (obj_pos_w - inner.scene.env_origins)[:, 2]
               max_obj_z = torch.where(scoring, torch.maximum(max_obj_z, obj_z), max_obj_z)
+              if step == 1 and env_params is None:   # each env's drawn physics for its scored episode (sweeps: bin by these)
+                  env_params = _env_params(inner)
+              if sig:
+                  _p = torch.nan_to_num(inner.backend.read_points()[0].float(), nan=0.0)   # (N, P, 3) world
+                  if sig_p0 is None or step <= 12:   # the rest pose: once the sheet has landed (step ~12)
+                      sig_p0 = _p.clone()
+                  def _area(q):
+                      d = q[..., :2] - q[..., :2].mean(dim=1, keepdim=True)
+                      c = torch.einsum("npi,npj->nij", d, d) / q.shape[1]
+                      return (c[:, 0, 0] * c[:, 1, 1] - c[:, 0, 1] ** 2).clamp(min=0).sqrt()
+                  _drag = (_p[..., :2].mean(1) - sig_p0[..., :2].mean(1)).norm(dim=-1)
+                  _ar = _area(_p) / _area(sig_p0).clamp(min=1e-12)
+                  _lift = (_p[..., 2].amax(1) - sig_p0[..., 2].mean(1))
+                  sig_drag_max = torch.where(scoring, torch.maximum(sig_drag_max, _drag), sig_drag_max)
+                  _live = scoring & ~(terminated | truncated).to(scoring.device).bool()   # not the auto-reset sheet
+                  sig_drag_last = torch.where(_live, _drag, sig_drag_last)
+                  sig_area_min = torch.where(scoring, torch.minimum(sig_area_min, _ar), sig_area_min)
+                  sig_area_last = torch.where(_live, _ar, sig_area_last)
+                  sig_lift_max = torch.where(scoring, torch.maximum(sig_lift_max, _lift), sig_lift_max)
+              if stab:
+                  _sp = inner.backend.read_points()[1].norm(dim=-1).amax(dim=-1)   # (N,) peak grid-point speed
+                  _sp = torch.nan_to_num(_sp, nan=1e3, posinf=1e3)
+                  peak_speed = torch.where(scoring, torch.maximum(peak_speed, _sp), peak_speed)
+                  pop_steps += (scoring & (_sp > pop_mps)).long()
               steps_alive += scoring.long()
 
               # How CLOSE did it get? A pass/fail goal count cannot tell "nowhere near" from "just
@@ -632,6 +700,15 @@ def main() -> None:
             "lift_fraction_unguarded": round(float(lifted.float().mean()), 4),
             "ejected": int(ejected.sum()),
             "max_obj_z": [round(float(v), 3) for v in max_obj_z.cpu()],
+            **({"env_params": env_params} if env_params else {}),
+            **({"signature": {k: [round(float(x), 4) for x in v.cpu()] for k, v in (
+                ("drag_max_m", sig_drag_max), ("drag_last_m", sig_drag_last), ("area_min", sig_area_min),
+                ("area_last", sig_area_last), ("lift_max_m", sig_lift_max))}} if sig else {}),
+            **({"stability": {"pop_mps": pop_mps,
+                              "peak_speed": [round(float(v), 3) for v in peak_speed.cpu()],
+                              "pop_steps": pop_steps.cpu().tolist(),
+                              "envs_with_pop": int((pop_steps > 0).sum()),
+                              "pop_steps_total": int(pop_steps.sum())}} if stab else {}),
             # Flags are not mutually exclusive -- an env can trip several on its final step,
             # so these count reasons, not episodes, and may sum above n.
             "termination_reasons": {

@@ -233,6 +233,46 @@ class RigidClothCfg:
     """[deg] Every hinge's lower limit: no hinge bends back past -this (None: the design's own range). Hinged plates
     never collide (PhysX does not collide a link with its parent), so this is what stops a strip swinging back
     through its neighbour."""
+    hinge_centre_stiffness_scale: float = 1.0
+    """Multiplies the material stiffness of the centre crease (a hinge on the sheet's x = 0 line)."""
+    hinge_flap_stiffness_scale: float = 1.0
+    """Multiplies the material stiffness of every other crease (flaps, strips)."""
+    hinge_centre_damping_scale: float = 1.0
+    """Multiplies the material damping of the centre crease."""
+    hinge_flap_damping_scale: float = 1.0
+    """Multiplies the material damping of every other crease."""
+    hinge_flap_scale_per_joint: bool = False
+    """With the flap ``*_scale_range``s: every flap crease draws its own scale (differential flaps), not one per env."""
+    hinge_centre_stiffness_scale_range: list | None = None
+    """[lo, hi] per env per reset, log-uniform, on top of ``hinge_centre_stiffness_scale``; None: off."""
+    hinge_flap_stiffness_scale_range: list | None = None
+    """[lo, hi] per env per reset, log-uniform, on top of ``hinge_flap_stiffness_scale``; None: off."""
+    hinge_centre_damping_scale_range: list | None = None
+    """[lo, hi] per env per reset, log-uniform, on top of ``hinge_centre_damping_scale``; None: off."""
+    hinge_flap_damping_scale_range: list | None = None
+    """[lo, hi] per env per reset, log-uniform, on top of ``hinge_flap_damping_scale``; None: off."""
+    air_drag_cd: float = 0.0
+    """Air drag on every plate, every physics substep (PhysX has no air): F = -1/2 rho Cd A (v.n)|v.n| n along the
+    plate normal at its centre of mass, and the matching flapping torque. 1.2: a flat plate face-on (a 10 g 23 x 23 cm
+    sheet then falls flat at ~1.6 m/s, as denim does). 0: off."""
+    air_density: float = 1.2
+    """[kg/m^3] Air density for ``air_drag_cd``."""
+    plate_linear_damping: float | None = None
+    """[1/s] Every plate's PhysX linear damping (velocity decay), a crude air drag (PhysX has none): a plate falling
+    under gravity alone reaches g / this (6: 1.6 m/s, a 10 g 23 x 23 cm denim sheet falling flat). Isotropic and
+    linear in speed, unlike real drag on a sheet. None: PhysX's default (0)."""
+    plate_angular_damping: float | None = None
+    """[1/s] Every plate's PhysX angular damping. None: PhysX's default (0.05)."""
+    cut_seams: bool = False
+    soft_seam_stiffness: float = 0.0
+    """[1/s^2] > 0: every seam (loop-closing crease) is two SOFT point joints at its ends -- acceleration springs on the
+    three translations, every rotation free -- instead of a rigid revolute loop: the crease bends freely and the plates
+    may part / slide a little (in-plane give: bunching), which a rigid loop forbids (and fights: the 16-triangle mesh
+    locked at crossings and popped). 0: rigid seams (or cuts)."""
+    soft_seam_damping: float = 0.0
+    """[1/s] Damping of the soft seam springs."""
+    """Seamed designs (n-mesh, cross4, ...): no joint at the seams -- the sheet is CUT there, its plates free to part
+    and slide over each other (no in-plane stiffness across a seam). For evals of cloth bunching under a palm."""
     filter_hinged: bool = True
     """With contact radius 0 (plates collide with each other): switch contact off between plates joined by a hinge
     or seam. False: hinged plates collide too (``hinge_collider_gap`` then decides how far a hinge can turn)."""
@@ -319,6 +359,16 @@ class GoalTaskCfg:
     """SGS: floor that keeps every configuration's probability nonzero."""
     sgs_temperature: float = 2.0
     """SGS: softmax temperature over the log weights."""
+    partial_lock_prob: float = 0.5
+    """design_buckets name ``partial``: every hinge off the centre line is locked (welded) with this probability,
+    drawn per env per reset -- the sheet becomes random coarse rigid pieces (``own``: all free; ``simple``: all
+    welded). For the expressive sheet (usheet), 2026-12-01."""
+    sgs_min_fold_share: float = 0.0
+    """SGS: the least share of draws that go to fold-in-place buckets (0: none, SGS alone sets the fold / move mix).
+    When SGS gives folds less, the fold buckets are scaled up together (and the moves down) to this share, each
+    keeping its SGS weight within its case. For runs whose fold-in-place stays at 0% while moves succeed: SGS
+    starves the 0% folds (v19 2+4 runs, 2026-11-30: fold share 15-18% for 8 h, vs 55% once simple's folds rose).
+"""
     hold_limit_table: str | None = None
     """goal_random: a CSV (design, length, width, slab, c_max) of MEASURED fold-hold limits per geometry
     (tests/fold_hold_check.py, experiments/nov28_fold_hold/build_hold_table.py), relative to the repo root. Set: it

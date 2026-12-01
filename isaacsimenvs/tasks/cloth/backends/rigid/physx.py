@@ -55,14 +55,18 @@ def _apply_physx_api(prim, schema: str, attrs: dict) -> None:
 
 
 def prepare_collider_asset(
-    usd_path: str, *, rest_offset: float, contact_offset: float, max_depenetration_velocity: float = 0.0
+    usd_path: str, *, rest_offset: float, contact_offset: float, max_depenetration_velocity: float = 0.0,
+    linear_damping: float | None = None, angular_damping: float | None = None,
 ) -> int:
     """De-instance a USD file's colliders and set their PhysX rest / contact offsets, in place.
 
     Returns the number of colliders. Offsets live in the asset, so every env that references it
     carries them; friction does NOT -- see ``contacts.bind_contact_materials`` for why materials are bound
     per env to ONE scene-level material instead. ``max_depenetration_velocity > 0`` also caps how
-    fast PhysX may push each rigid body of the asset out of a penetration [m/s].
+    fast PhysX may push each rigid body of the asset out of a penetration [m/s]. ``linear_damping`` /
+    ``angular_damping`` (None: PhysX's defaults, 0 / 0.05): each body's velocity decay [1/s] -- a crude stand-in
+    for air drag on the light plates (PhysX has no aerodynamics); a body falling under gravity alone then
+    reaches g / linear_damping.
     """
     from pxr import Sdf, Usd, UsdPhysics
 
@@ -88,6 +92,13 @@ def prepare_collider_asset(
                 "physxRigidBody:maxDepenetrationVelocity": (
                     Sdf.ValueTypeNames.Float, float(max_depenetration_velocity)
                 ),
+            })
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI) and (linear_damping is not None or angular_damping is not None):
+            _apply_physx_api(prim, "PhysxRigidBodyAPI", {
+                **({"physxRigidBody:linearDamping": (Sdf.ValueTypeNames.Float, float(linear_damping))}
+                   if linear_damping is not None else {}),
+                **({"physxRigidBody:angularDamping": (Sdf.ValueTypeNames.Float, float(angular_damping))}
+                   if angular_damping is not None else {}),
             })
         if not prim.HasAPI(UsdPhysics.CollisionAPI):
             continue

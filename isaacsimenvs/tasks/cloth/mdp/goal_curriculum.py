@@ -34,6 +34,10 @@ class SuccessGuidedSampler:
         self.total = torch.zeros(n, dtype=torch.long, device=self.device)             # episodes ever
         #: ``(M,)`` added to every group's logits: a fixed prior share per bucket (e.g. balance two cases).
         self.prior_logit = torch.zeros(self.M, device=self.device)
+        #: ``(M,)`` bool and share: the buckets of ``floor_mask`` get at least ``floor`` of each group's draws together
+        #: (scaled up as a block, the others scaled down; see :meth:`probs`). None / 0: off.
+        self.floor_mask: torch.Tensor | None = None
+        self.floor = 0.0
         #: Pooled across processes by :meth:`sync` (multi-GPU training): ``(3, G * M)`` successes among, and the count
         #: of, each bucket's H most recent outcomes over ALL ranks' envs, and its episodes ever. None: this rank alone.
         self.pooled: torch.Tensor | None = None
@@ -79,7 +83,15 @@ class SuccessGuidedSampler:
         """``(G, M)`` sampling probabilities within each group."""
         p = self.p().view(self.G, self.M)
         w = (p + self.eps) ** (self.kappa * self.t) * (1.0 - p + self.eps) ** (self.kappa * (1.0 - self.t))
-        return torch.softmax(torch.log(w + self.eps) / self.T + self.prior_logit, dim=1)
+        pr = torch.softmax(torch.log(w + self.eps) / self.T + self.prior_logit, dim=1)
+        if self.floor_mask is not None and self.floor > 0.0:
+            m = self.floor_mask.to(pr.device)
+            share = pr[:, m].sum(dim=1, keepdim=True)                        # (G, 1) the block's share now
+            low = share < self.floor
+            up = torch.where(low, self.floor / share.clamp(min=1e-12), torch.ones_like(share))
+            down = torch.where(low, (1.0 - self.floor) / (1.0 - share).clamp(min=1e-12), torch.ones_like(share))
+            pr = torch.where(m.unsqueeze(0), pr * up, pr * down)
+        return pr
 
     def draw(self, groups: torch.Tensor, allowed: torch.Tensor | None = None) -> torch.Tensor:
         """``(n,)`` a bucket (global index) for each of ``groups`` ``(n,)``; ``allowed`` ``(n, M)`` bool: buckets an

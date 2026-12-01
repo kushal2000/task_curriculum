@@ -286,6 +286,22 @@ class RigidBackend(ClothBackend):
             return
         corr = fs.bending_corrections(self.cfg.domain_randomization.cloth.design_bending_correction)
 
+        def on_centre(h) -> bool:
+            return abs(float(h.a[0])) < 1e-9 and abs(float(h.b[0])) < 1e-9
+
+        box2 = fs.shape("box2-top-both")
+        F_box2 = box2.hinge_material_factor(box2.hinges[0].child) * corr.get(box2.name, 1.0)
+
+        def simple_row(shape_, hs, corr_name):
+            """``simple``: emulate the simple hinge FROM the design itself -- every hinge off the centre line locked,
+            the centre hinge(s) scaled so their TOTAL stiffness is box2's centre crease (a crease split into several
+            hinges, or shortened by a cut, still bends like the one box2 crease)."""
+            centre = [on_centre(h) for h in hs]
+            if not any(centre):
+                raise ValueError(f"design simple on {shape_.name}: no hinge on the centre line")
+            tot = sum(shape_.hinge_material_factor(h.child) for h, c in zip(hs, centre) if c) * corr.get(corr_name, 1.0)
+            return [not c for c in centre], [F_box2 / tot if c else 1.0 for c in centre]
+
         def same_line(h, g) -> bool:
             ends = lambda x: (np.asarray(x.a, float)[:2], np.asarray(x.b, float)[:2])  # noqa: E731
             (a1, b1), (a2, b2) = ends(h), ends(g)
@@ -301,6 +317,18 @@ class RigidBackend(ClothBackend):
                 if str(d) == "own":
                     locks.append([False] * len(hinges))
                     scales.append([1.0] * len(hinges))
+                    continue
+                if str(d) == "partial":   # candidates: every hinge off the centre line; each locked at random per reset
+                    lk, _sc = simple_row(base, hinges, base.name)
+                    locks.append(lk); scales.append([1.0] * len(hinges))
+                    continue
+                if str(d) == "simple":
+                    lk, sc = simple_row(base, hinges, base.name)
+                    locks.append(lk); scales.append(sc)
+                    if a < 4:
+                        print(f"[fold_pool] design simple on {sh.name}: locked "
+                              f"{[n for n, l_ in zip(art.joint_names, lk) if l_]}, centre hinges at x "
+                              f"{[round(x, 3) for x, l_ in zip(sc, lk) if not l_]} the shape's stiffness", flush=True)
                     continue
                 emu = fs.shape(str(d))
                 if abs(float(base.size) - float(emu.size)) > 1e-9:
@@ -337,6 +365,12 @@ class RigidBackend(ClothBackend):
                         if str(d) == "own":
                             row.append([1.0] * len(vh))
                             continue
+                        if str(d) == "simple":
+                            row.append(simple_row(var, vh, sh.name)[1])
+                            continue
+                        if str(d) == "partial":
+                            row.append([1.0] * len(vh))
+                            continue
                         emu = fs.shape(str(d))
                         match = [next((g for g in emu.hinges if same_line(h, g)), None) for h in vh]
                         row.append([(emu.hinge_material_factor(m.child) * corr.get(emu.name, 1.0))
@@ -371,7 +405,18 @@ class RigidBackend(ClothBackend):
             on = row >= 0
             if not bool(on.any()):
                 continue
-            lock = pa["lock"][design[on]]                                # (n, J)
+            lock = pa["lock"][design[on]].clone()                        # (n, J)
+            if "partial" in emu["names"]:
+                # partial: each candidate (off-centre) hinge locked with goal_task.partial_lock_prob, drawn per reset --
+                # the sheet becomes random coarse rigid pieces (flaps, strips, chunks); own = all free, simple = all locked
+                pm = design[on] == emu["names"].index("partial")
+                if bool(pm.any()):
+                    pl = float(getattr(self.cfg.fold_pool.goal_task, "partial_lock_prob", 0.5))
+                    lock[pm] &= torch.rand(lock[pm].shape, device=lock.device) < pl
+            if "lock_rows" not in pa:
+                pa["lock_rows"] = torch.zeros(pa["lim_free"].shape[0] * 0 + int(pa["rows"].numel()), lock.shape[1],
+                                              dtype=torch.bool, device=lock.device)
+            pa["lock_rows"][row[on]] = lock
             lim = pa["lim_free"].unsqueeze(0).expand(int(on.sum()), -1, -1).clone()
             lim[lock] = 0.0
             self.arts[a].write_joint_position_limit_to_sim(lim, env_ids=row[on])
@@ -384,7 +429,7 @@ class RigidBackend(ClothBackend):
             for a, pa in enumerate(emu["per_art"]):
                 if not pa["rows"].numel():
                     continue
-                lock = pa["lock"][emu["design"][pa["rows"]]]             # (rows, J)
+                lock = pa["lock_rows"] if "lock_rows" in pa else pa["lock"][emu["design"][pa["rows"]]]   # (rows, J)
                 q = (to_torch(self.arts[a].data.joint_pos).abs() * lock).max()
                 emu["max_excursion"] = torch.maximum(emu["max_excursion"], q)
         return self.pool.points()  # one read of the body states, one compiled grid pass
@@ -498,6 +543,73 @@ class RigidBackend(ClothBackend):
         self.pool.park()
         if self.plasticity is not None:
             self.plasticity.step()
+
+    def physics_substep(self) -> None:
+        """Every physics substep (``ClothEnv._apply_action``): the plates' air drag, when on."""
+        if float(getattr(self.cfg.rigid_cloth, "air_drag_cd", 0.0) or 0.0) > 0.0:
+            self._apply_air_drag()
+
+    def _init_air_drag(self) -> None:
+        """Per pool articulation: its plate bodies (by name) and each instance's plate areas [m^2] (its env's design
+        at its size / width / slab), once the simulator runs."""
+        from isaacsimenvs.tasks.cloth.backends.rigid import assets as fsa
+        from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
+
+        def poly_area(pts) -> float:
+            p = np.asarray(pts, dtype=float)[:, :2]
+            return 0.5 * abs(float(np.dot(p[:, 0], np.roll(p[:, 1], -1)) - np.dot(p[:, 1], np.roll(p[:, 0], -1))))
+
+        cache, self._drag = {}, []
+        for a, (sh, art) in enumerate(zip(self.shapes, self.arts)):
+            names = list(art.body_names)
+            idx = [i for i, n in enumerate(names) if n.startswith(fsa.BODY_PREFIX) and not n.startswith(fsa.SELF_BODY_PREFIX)]
+            plates = [names[i][len(fsa.BODY_PREFIX):] for i in idx]
+            rows = self.pool.members(a).cpu().numpy()
+            area = np.zeros((len(rows), len(idx)))
+            for r, e in enumerate(rows):
+                dn = self.designs[int(self.env_design_np[e])].name if self.variant_names is not None else sh.name
+                key = (dn, round(float(self.env_size_np[e]), 6), round(float(self.env_width_np[e]), 6),
+                       round(float(self.env_slab_np[e]), 7))
+                if key not in cache:
+                    sz = fs.sized(dn, key[1], key[3], width=key[2])
+                    cache[key] = {pl.name: poly_area(pl.polygon) for pl in sz.plates}
+                area[r] = [cache[key].get(pl, 0.0) for pl in plates]
+            self._drag.append({"idx": torch.tensor(idx, device=self.device, dtype=torch.long),
+                               "area": torch.as_tensor(area, device=self.device, dtype=torch.float32)})
+        tot = sum(float(d["area"].sum()) for d in self._drag)
+        print(f"[air_drag] Cd {float(self.cfg.rigid_cloth.air_drag_cd):g}, rho {float(self.cfg.rigid_cloth.air_density):g} "
+              f"kg/m^3: {sum(int(d['idx'].numel()) for d in self._drag)} plate bodies over {len(self._drag)} "
+              f"articulations, {tot:.3f} m^2 of plate in all", flush=True)
+
+    def _apply_air_drag(self) -> None:
+        """Quadratic air drag on every plate, along its normal: F = -1/2 rho Cd A (v.n)|v.n| n at its centre of mass
+        (a flat plate moving edge-on feels ~none), and a flapping torque -1/2 rho Cd (A^2.5 / 32) |w_t| w_t from its
+        spin about its in-plane axes (a square plate turning about a centre line: integral of the local pressure)."""
+        from isaacsimenvs.tasks.cloth.backends.rigid.pool import _sim_quat_to_wxyz, to_torch
+
+        if not hasattr(self, "_drag"):
+            self._init_air_drag()
+        rc = self.cfg.rigid_cloth
+        k = 0.5 * float(rc.air_density) * float(rc.air_drag_cd)
+        layout = getattr(self.pool, "_quat_layout", "wxyz")
+        for art, d in zip(self.arts, self._drag):
+            i = d["idx"]
+            # the LINK frame: the sheet frame, z = the plate normal (the COM frame is the inertia's principal axes)
+            q = _sim_quat_to_wxyz(to_torch(art.data.body_link_quat_w)[:, i], layout)           # (R, B, 4) wxyz
+            w, x, y, z = q.unbind(-1)
+            n = torch.stack((2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)), dim=-1)   # R ez
+            v = to_torch(art.data.body_com_lin_vel_w)[:, i]
+            om = to_torch(art.data.body_com_ang_vel_w)[:, i]
+            vn = (v * n).sum(-1, keepdim=True)
+            A = d["area"].unsqueeze(-1)
+            force = -k * A * vn * vn.abs() * n
+            om_t = om - (om * n).sum(-1, keepdim=True) * n                                  # spin about in-plane axes
+            torque = -k * A.pow(2.5) / 32.0 * om_t.norm(dim=-1, keepdim=True) * om_t
+            force, torque = torch.nan_to_num(force), torch.nan_to_num(torque)
+            # the per-step composer (cleared after every write, so its link poses are this substep's); at each COM
+            art.instantaneous_wrench_composer.add_forces_and_torques(
+                forces=force.float().contiguous(), torques=torque.float().contiguous(),
+                positions=to_torch(art.data.body_com_pos_w)[:, i].float().contiguous(), body_ids=i, is_global=True)
 
     measures_finger_penetration = True
     #: Robot, table and goal marker as per-env USD references in one layer, not Isaac Lab's spawner (setup_scene).

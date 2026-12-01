@@ -1,0 +1,24 @@
+# probe1_p90_dm075-top-both: the centre crease + 1 random edge-to-edge creases (they may cross it and each other)
+#
+# make_nlines_any.py: lines (1, -0.75) -> (-1, -0.75). 4 plates, 4 creases = 3 hinges (a spanning
+# tree, one on the centre crease) + 1 seams (loop closures, no drive). Units of L = size / 2.
+name: probe1_p90_dm075-top-both
+label: centre + 1 random lines (4 plates, 1 seams)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[0, -0.75], [0, 1], [-1, 1], [-1, -0.75]]
+  l1: [[-1, -1], [0, -1], [0, -0.75], [-1, -0.75]]
+  r0: [[0, -1], [1, -1], [1, -0.75], [0, -0.75]]
+  r1: [[1, -0.75], [1, 1], [0, 1], [0, -0.75]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [0, -0.75], [-1, -0.75]]
+  r0: [r1, [1, -0.75], [0, -0.75]]
+  r1: [l0, [0, -0.75], [0, 1]]
+seams:  # [plate1, plate2, line start, line end]
+  - [l1, r0, [0, -1], [0, -0.75]]
+folds:
+  "half: right over left": [{r1: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}

@@ -149,6 +149,9 @@ class FoldShape:
     """Surface hinges: also bend the other way (-pi..pi; default 0..pi). Mid-plane hinges always are."""
     #: Default pinch point for a viewer: (plate, sheet-frame xy).
     grasp: tuple[str, Point] | None = None
+    #: The seams are CUTS: no joint at all (the plates either side part freely; still filtered from each other's
+    #: contact). The sheet stays fully tiled, so the grid and goals are unchanged (curated designs, 2026-12-01).
+    seams_are_cuts: bool = False
 
     def __post_init__(self) -> None:
         if self.hinge not in HINGE_MODES:
@@ -510,6 +513,7 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
         width=None if width is None else float(width),
         hinge=d["hinge"],
         bidirectional=bool(d.get("bidirectional", False)),
+        seams_are_cuts=bool(d.get("seams_are_cuts", False)),
         grasp=None if g is None else (
             g["plate"],
             tuple(x * L + k * GRASP_INSET for x, k in zip(g["xy"], g.get("inset", (0, 0))))),

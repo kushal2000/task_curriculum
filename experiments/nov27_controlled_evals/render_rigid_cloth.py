@@ -130,6 +130,14 @@ def main() -> None:
         # The polygons in sheet units (L = half the side); render_recording scales them to the recorded sheet.
         plate_polys = [np.asarray(pl.polygon, np.float32) for pl in shape.plates]
         plate_thickness = float(shape.thickness)
+        # ...and the plates as env 0 actually has them [m]: its own design (variant groups), length, width and slab --
+        # a rectangular sheet scaled uniformly from the nominal square would be drawn too wide (2026-12-01).
+        from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as _fs
+        _dn = (b.designs[int(b.env_design_np[0])].name if getattr(b, "variant_names", None) is not None else shape.name)
+        _sz = _fs.sized(_dn, float(b.env_size_np[0]), float(b.env_slab_np[0]), width=float(b.env_width_np[0]))
+        _by = {pl.name: np.asarray(pl.polygon, np.float32) for pl in _sz.plates}
+        plate_polys_m = [_by[n] for n in plate_names]
+        plate_thickness = float(b.env_slab_np[0])
 
         def record(dist_mm: float) -> None:
             """Env 0's bodies (position, quaternion xyzw) and the sheet's 7 x 7 grid, env-relative, plus the table."""
@@ -161,7 +169,7 @@ def main() -> None:
                 body_label=np.array([f"/World/envs/env_0/Robot/{b}" for b in names] + ["/World/envs/env_0/Table/box"]),
                 body_q=np.stack(rec["body_q"]), cloth=np.stack(rec["cloth"]), haus_mm=np.array(rec["haus"]),
                 fold_err_mm=np.array(rec["err"]), tri_moving=np.zeros((0, 3), np.int32), tri_stationary=np.zeros((0, 3), np.int32),
-                plate_names=np.array(plate_names), plate_polys=np.array(plate_polys, dtype=object),
+                plate_names=np.array(plate_names), plate_polys=np.array(plate_polys, dtype=object), plate_polys_m=np.array(plate_polys_m, dtype=object),
                 plate_q=np.stack(rec["plate_q"]), plate_thickness=float(b.env_slab_np[0]))
             for k in rec:
                 rec[k] = []

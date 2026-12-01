@@ -1,0 +1,26 @@
+# 2lines_any_09-top-both: the centre crease + 2 random edge-to-edge creases (they may cross it and each other)
+#
+# make_nlines_any.py: lines (0.86344, -1) -> (-0.853172, 1); (1, 0.744908) -> (0.042935, 1). 5 plates, 5 creases = 4 hinges (a spanning
+# tree, one on the centre crease) + 1 seams (loop closures, no drive). Units of L = size / 2.
+name: 2lines_any_09-top-both
+label: centre + 2 random lines (5 plates, 1 seams)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [0, -1], [0, 0.005981], [-0.853172, 1], [-1, 1]]
+  l1: [[0, 0.005981], [0, 1], [-0.853172, 1]]
+  r0: [[0, -1], [0.86344, -1], [0, 0.005981]]
+  r1: [[0.86344, -1], [1, -1], [1, 0.744908], [0.042935, 1], [0, 1], [0, 0.005981]]
+  r2: [[1, 0.744908], [1, 1], [0.042935, 1]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [0, 0.005981], [-0.853172, 1]]
+  r1: [r0, [0.86344, -1], [0, 0.005981]]
+  r2: [r1, [1, 0.744908], [0.042935, 1]]
+  r0: [l0, [0, -1], [0, 0.005981]]
+seams:  # [plate1, plate2, line start, line end]
+  - [l1, r1, [0, 0.005981], [0, 1]]
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r1, xy: [1, -1], inset: [-1, 1]}

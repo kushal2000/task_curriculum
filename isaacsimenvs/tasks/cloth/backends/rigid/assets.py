@@ -198,6 +198,30 @@ def _revolute(stage, path: str, body0: str, body1: str, a, b, z: float, limits=N
     return j
 
 
+def _soft_point_joint(stage, path: str, body0: str, body1: str, p, z: float, k: float, d: float):
+    """A SOFT point connection: a free (6-DOF) joint at sheet point ``p`` whose three translations are pulled back to
+    coincidence by acceleration springs (``k`` [1/s^2], ``d`` [1/s]); every rotation is free. Two of these at the ends
+    of a crease make a soft seam: it bends freely about the crease line, and the plates may part / slide a little
+    (in-plane give) instead of locking the loop rigidly."""
+    from pxr import Gf, UsdPhysics
+
+    j = UsdPhysics.Joint.Define(stage, path)
+    j.CreateBody0Rel().SetTargets([body0])
+    j.CreateBody1Rel().SetTargets([body1])
+    pos = Gf.Vec3f(float(p[0]), float(p[1]), float(z))
+    j.CreateLocalPos0Attr(pos)
+    j.CreateLocalPos1Attr(pos)
+    j.CreateLocalRot0Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+    j.CreateLocalRot1Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+    for ax in ("transX", "transY", "transZ"):
+        dr = UsdPhysics.DriveAPI.Apply(j.GetPrim(), ax)
+        dr.CreateTypeAttr("acceleration")
+        dr.CreateTargetPositionAttr(0.0)
+        dr.CreateStiffnessAttr(float(k))
+        dr.CreateDampingAttr(float(d))
+    return j
+
+
 def _ccw(poly):
     area2 = sum(poly[k][0] * poly[(k + 1) % len(poly)][1] - poly[(k + 1) % len(poly)][0] * poly[k][1]
                 for k in range(len(poly)))
@@ -226,8 +250,15 @@ def _hinge_edge_insets(shape, plate, d: float) -> list[float]:
 def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0, self_inset: float | None = None,
                     hinge_edge_inset: float = 0.0, filter_joined: bool = False, hinged_collide: bool = False,
                     self_adjacent: bool = False, self_hinge_buffer: float = 0.0,
-                    backward_limit: float | None = None) -> Path:
+                    backward_limit: float | None = None, cut_seams: bool = False,
+                    soft_seams: tuple[float, float] | None = None) -> Path:
     """Write ``shape`` as a floating-base USD articulation at ``out_path``.
+
+    ``soft_seams`` (k [1/s^2], d [1/s]): each seam is two soft point joints at its ends (``_soft_point_joint``)
+    instead of a rigid revolute loop -- free bending about the crease, a little in-plane give.
+
+    ``cut_seams``: the design's seams (loop-closing creases) get NO joint -- the plates on either side are free to
+    part and slide past each other (still filtered from each other's contact): a sheet that is cut along them.
 
     ``density`` is per AREA [kg/m^2], as ``VbdClothCfg.density`` -- every pool sheet weighs 20 g.
     ``self_inset`` (``rigid_cloth.self_collision``): also give every plate a ``SELF_COLLIDER`` -- its slab
@@ -358,6 +389,13 @@ def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0, self_i
         for sm in shape.seams:
             rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{BODY_PREFIX}{sm.plate1}")).CreateFilteredPairsRel()
             rel.AddTarget(f"{root}/{BODY_PREFIX}{sm.plate2}")
+    if cut_seams and self_inset is None and not filter_joined:
+        # CUTS: the two plates of a cut share an edge but no joint, so PhysX would collide them (it only skips
+        # parent-child links) -- flush along the cut, inside each other's contact shell, they push apart at rest
+        # (2026-12-01: curated cut strips, 10 sheets 1-4 deg apart at reset). Filtered like hinged neighbours.
+        for sm in shape.seams:
+            rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{BODY_PREFIX}{sm.plate1}")).CreateFilteredPairsRel()
+            rel.AddTarget(f"{root}/{BODY_PREFIX}{sm.plate2}")
     if shape.seams:
         # Loop-closed designs (n-mesh): plates that touch only at a corner and share no hinge or seam would overlap
         # there by the slab and push apart from the first step -- filter those pairs (designs without seams unchanged).
@@ -371,7 +409,14 @@ def write_shape_usd(shape, out_path: str | Path, *, density: float = 2.0, self_i
                 rel = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(f"{root}/{BODY_PREFIX}{a_}")).CreateFilteredPairsRel()
                 for b_ in touch:
                     rel.AddTarget(f"{root}/{BODY_PREFIX}{b_}")
-    for k, s in enumerate(shape.seams):
+    if soft_seams is not None and not cut_seams:
+        ks, ds = soft_seams
+        for k, sm in enumerate(shape.seams):
+            for e, pt in enumerate((sm.a, sm.b)):
+                jj = _soft_point_joint(stage, f"{root}/joints/{SEAM_PREFIX}{k}_{e}", f"{root}/{BODY_PREFIX}{sm.plate1}",
+                                       f"{root}/{BODY_PREFIX}{sm.plate2}", pt, shape.hinge_z, ks, ds)
+                jj.CreateExcludeFromArticulationAttr(True)
+    for k, s in enumerate([] if (cut_seams or soft_seams is not None) else shape.seams):
         j = _revolute(
             stage,
             f"{root}/joints/{SEAM_PREFIX}{k}",

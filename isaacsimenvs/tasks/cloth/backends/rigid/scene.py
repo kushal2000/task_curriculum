@@ -211,10 +211,14 @@ def _spawn_shape(b, s: int, shape, usd_dir: Path, park_local, layer):
                                             if getattr(r, "hinge_backward_limit_deg", None) is not None else None),
                             self_hinge_buffer=(float(getattr(r, "self_collision_hinge_buffer", 0.0))
                                                + float(getattr(r, "self_collision_hinge_buffer_slabs", 0.0)) * float(slab))
-                            if self_on else 0.0)
+                            if self_on else 0.0,
+                            cut_seams=bool(getattr(r, "cut_seams", False)) or bool(getattr(sized, "seams_are_cuts", False)),
+                            soft_seams=((float(r.soft_seam_stiffness), float(r.soft_seam_damping))
+                                        if float(getattr(r, "soft_seam_stiffness", 0.0) or 0.0) > 0.0 else None))
         prepare_collider_asset(
             str(path), rest_offset=m, contact_offset=contacts.contact_offset(b),
             max_depenetration_velocity=pc.slat_max_depenetration_velocity,
+            linear_damping=getattr(r, "plate_linear_damping", None), angular_damping=getattr(r, "plate_angular_damping", None),
         )
         if self_on:  # the thin plate-plate colliders keep their own (small) offsets
             from isaacsimenvs.tasks.cloth.backends.rigid.physx import set_collider_offsets

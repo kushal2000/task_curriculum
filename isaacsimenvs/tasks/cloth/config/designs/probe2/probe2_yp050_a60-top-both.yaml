@@ -1,0 +1,22 @@
+# probe2_yp050_a60-top-both: the centre crease + 1 random edge-to-edge creases (they may cross it and each other)
+#
+# make_nlines_any.py: lines (0, 0.5) -> (1, -0.07735). 3 plates, 3 creases = 2 hinges (a spanning
+# tree, one on the centre crease) + 1 seams (loop closures, no drive). Units of L = size / 2.
+name: probe2_yp050_a60-top-both
+label: centre + 1 random lines (3 plates, 1 seams)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [0, -1], [0, 1], [-1, 1]]
+  r0: [[1, -0.07735], [1, 1], [0, 1], [0, 0.5]]
+  r1: [[0, -1], [1, -1], [1, -0.07735], [0, 0.5]]
+hinges:  # child: [parent, line start, line end]
+  r0: [r1, [0, 0.5], [1, -0.07735]]
+  r1: [l0, [0, -1], [0, 0.5]]
+seams:  # [plate1, plate2, line start, line end]
+  - [l0, r0, [0, 0.5], [0, 1]]
+folds:
+  "half: right over left": [{r1: 180}]
+grasp: {plate: r1, xy: [1, -1], inset: [-1, 1]}

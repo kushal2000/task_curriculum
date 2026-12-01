@@ -27,6 +27,24 @@ def _plate_mass(b) -> torch.Tensor:
 
 
 def verify_placement(b, reset_table) -> None:
+    """``_verify_placement`` with every pool hinge held by a temporary spring (1 N m/rad), restored after. Recipes that
+    set the hinge stiffness per episode (material_finetune: 0 until the first DR draw) would otherwise check sheets
+    whose pieces hang on FREE hinges: a large piece on a short hinge sags several degrees within the proof's steps
+    (2026-12-01: curated cut strips, 19 of 1497 hinges over 1 deg) -- a state no episode runs in. A gram-scale plate's
+    gravity torque (~5e-3 N m) then bends a hinge < 0.3 deg."""
+    from isaacsimenvs.tasks.cloth.backends.rigid.pool import to_torch as _tt
+
+    saved = [_tt(a.data.joint_stiffness).clone() for a in b.arts]
+    for a in b.arts:
+        a.write_joint_stiffness_to_sim(torch.ones_like(_tt(a.data.joint_stiffness)))
+    try:
+        _verify_placement(b, reset_table)
+    finally:
+        for a, k in zip(b.arts, saved):
+            a.write_joint_stiffness_to_sim(k)
+
+
+def _verify_placement(b, reset_table) -> None:
     """Placement / shape / yaw / joint-write proofs, once per pool shape.
 
     Each shape in turn is made active in every env that CARRIES it -- every env, unless one shape
@@ -101,6 +119,11 @@ def verify_placement(b, reset_table) -> None:
                 f"{sc['xyzw'] * 1e3:.2f} mm, wxyz {sc['wxyz'] * 1e3:.2f} mm)",
                 flush=True,
             )
+        # This shape's hinges flat and at rest first: before the first DR draw the hinges have NO stiffness, and the
+        # checks of the shapes before this one stepped the whole scene, so its free pieces had been sagging all along
+        # (2026-12-01: 9 curated groups, the 9th -- cut strips on short hinges -- read 5.8 deg; alone it reads 0).
+        _jz = torch.zeros_like(to_torch(b.arts[s].data.joint_pos))
+        b.arts[s].write_joint_state_to_sim(_jz, _jz)
         residual = None
         for _attempt in range(3):
             cloud = place(0.0)
@@ -115,10 +138,21 @@ def verify_placement(b, reset_table) -> None:
             )
 
         art = b.arts[s]
-        hinge = math.degrees(float(to_torch(art.data.joint_pos).abs().max()))
+        jp = to_torch(art.data.joint_pos).abs()
+        hinge = math.degrees(float(jp.max()))
         if hinge > 1.0:
+            row, j = divmod(int(jp.argmax()), jp.shape[1])
+            bad = (jp > math.radians(1.0)).any(dim=1).nonzero(as_tuple=True)[0].tolist()
+            mem = b.pool.members(s).tolist()
+            for r_ in bad[:30]:
+                e_ = mem[r_]
+                dn = (b.designs[int(b.env_design_np[e_])].name if getattr(b, "variant_names", None) is not None else sh.name)
+                print(f"[fold_pool] not flat: instance {r_} env {e_} {dn} sheet {float(b.env_size_np[e_]) * 1e3:.1f} x "
+                      f"{float(b.env_width_np[e_]) * 1e3:.1f} mm slab {float(b.env_slab_np[e_]) * 1e3:.2f} mm: "
+                      f"{[round(math.degrees(float(x)), 2) for x in to_torch(art.data.joint_pos)[r_]]} deg", flush=True)
             raise RuntimeError(
-                f"[fold_pool] {sh.name} is not flat at reset: hinge {hinge:.2f} deg"
+                f"[fold_pool] {sh.name} is not flat at reset: hinge {hinge:.2f} deg (joint {art.joint_names[j]}, "
+                f"instance {row}; joints over 1 deg: {int((jp > math.radians(1.0)).sum())} of {jp.numel()})"
             )
 
         cloud = place(0.0)[ids]
@@ -212,6 +246,11 @@ def _verify_pool_joint_writes(b, s: int) -> None:
     nj = int(art.num_joints)
     half = ids[: m // 2]
     test = 0.3
+    # Free hinges for this proof: verify_placement holds them with a temporary spring (for the flatness checks),
+    # which in one step pulls a written angle on a light plate most of the way back (2026-12-01: 6.3 of 17.2 deg on
+    # a 10 g denim sheet) -- a false failure. The write itself is what is proved here.
+    k_saved = to_torch(art.data.joint_stiffness).clone()
+    art.write_joint_stiffness_to_sim(torch.zeros_like(k_saved))
     q = torch.full((half.shape[0], nj), test, device=b.device, dtype=torch.float32)
     b.pool.write_joint_positions(s, q, env_ids=half)
     b.sim.step(render=False)
@@ -222,6 +261,7 @@ def _verify_pool_joint_writes(b, s: int) -> None:
     b.pool.write_joint_positions(s, torch.zeros((m, nj), device=b.device), env_ids=ids)
     b.sim.step(render=False)
     b.scene.update(float(b.cfg.sim.dt))
+    art.write_joint_stiffness_to_sim(k_saved)
     if moved < 0.5 * test:
         raise RuntimeError(
             f"[fold_pool] {b.shapes[s].name}: partial joint write did not reach the solver "
