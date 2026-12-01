@@ -42,6 +42,46 @@ def write_student_env(run_dir, env: dict, layout: dict, teacher: str | None) -> 
     (Path(run_dir) / "student_env.json").write_text(json.dumps({"env": env, "layout": layout, "teacher": teacher}, indent=1))
 
 
+def param_average() -> bool:
+    """``PC_PARAM_AVERAGE=1`` (multi-node runs, ``cluster/multinode_train.sh``): every rank takes its own
+    optimizer steps on its own rollouts and the ranks' networks are AVERAGED once per epoch
+    (``_average_ranks``), instead of rl_games' gradient all-reduce at every minibatch. Over ethernet
+    (one GPU per node) the per-minibatch all-reduce made an epoch 25-60x slower (2026-12-01)."""
+    import os
+
+    return os.environ.get("PC_PARAM_AVERAGE", "0") == "1"
+
+
+def _average_ranks(agent) -> float:
+    """Replace every rank's actor and central-value weights (and float buffers: the input / value
+    normalisers) by their mean over the ranks. The optimizers' moments stay per rank. Returns seconds."""
+    import time
+
+    import torch.distributed as dist
+
+    t0 = time.perf_counter()
+    mods = [agent.model]
+    cv = getattr(agent, "central_value_net", None)
+    if getattr(agent, "has_central_value", False) and cv is not None:
+        mods.append(cv.model)
+    params = [p.data for m in mods for p in m.parameters()]
+    buffers = [b for m in mods for b in m.buffers() if b.dtype.is_floating_point]
+    # Two vectors: the weights in their own float32 (the bulk of the bytes on the wire), the
+    # normalisers' statistics in float64 (rl_games keeps them so).
+    for tensors, dtype in ((params, torch.float32), (buffers, torch.float64)):
+        if not tensors:
+            continue
+        flat = torch.cat([t.reshape(-1).to("cpu", dtype) for t in tensors])
+        dist.all_reduce(flat, op=dist.ReduceOp.SUM)
+        flat /= float(agent.world_size)
+        offset = 0
+        for t in tensors:
+            n = t.numel()
+            t.copy_(flat[offset : offset + n].view_as(t).to(t.device, t.dtype))
+            offset += n
+    return time.perf_counter() - t0
+
+
 def patch_gradient_step() -> None:
     """rl_games' SAPG returns every minibatch's flat gradient from the optimizer step and keeps a
     host copy of it (and of a zero vector the same size) for one TensorBoard scalar: a few seconds
@@ -55,7 +95,7 @@ def patch_gradient_step() -> None:
         return
 
     def step(self):
-        if self.multi_gpu and int(getattr(self, "world_size", 1)) > 1:
+        if self.multi_gpu and int(getattr(self, "world_size", 1)) > 1 and not param_average():
             return original(self)[:1]
         if self.truncate_grads:
             self.scaler.unscale_(self.optimizer)
@@ -120,8 +160,37 @@ def patch_epoch_summary() -> None:
         self._last_cval_loss = train_cv0(self)
         return self._last_cval_loss
 
+    if param_average():
+        # rl_games gathers EVERY rank's full state (weights, optimizer, buffers) on rank 0 after every
+        # epoch, for the checkpoint; torch pads each rank's pickle to the largest one, so even an empty
+        # state costs a full-size transfer (~7 s per epoch over ethernet with 4 ranks). With averaged
+        # ranks the weights are rank 0's: no gather, the other ranks' entries are empty (their
+        # optimizer moments are not saved).
+        import types
+
+        from rl_games.common import a2c_common
+
+        real = a2c_common.dist
+
+        def gather_object(obj, object_gather_list=None, dst=0, group=None):
+            if object_gather_list is not None:
+                object_gather_list[:] = [obj] + [{} for _ in range(len(object_gather_list) - 1)]
+
+        shim = types.SimpleNamespace(**{k: getattr(real, k) for k in dir(real) if not k.startswith("__")})
+        shim.gather_object = gather_object
+        a2c_common.dist = shim
+
     def train_epoch(self):
+        averaging = param_average() and self.multi_gpu and int(getattr(self, "world_size", 1)) > 1
+        cv = getattr(self, "central_value_net", None)
+        if averaging and cv is not None and cv.multi_gpu:
+            cv.multi_gpu = False  # its own steps too: no gradient all-reduce per minibatch
+            print(f"[pc_rl] rank {self.global_rank}/{self.world_size}: local optimizer steps, networks averaged once per epoch", flush=True)
         out = train_epoch0(self)
+        if averaging:
+            sync_s = _average_ranks(self)
+            if self.global_rank == 0:
+                print(f"[pc_rl] ranks averaged in {sync_s:.2f} s", flush=True)
         if isinstance(out, tuple) and len(out) >= 9:
             a_losses, kls = out[4], out[8]
             mean = lambda xs: float(torch.stack([torch.as_tensor(x, dtype=torch.float32).mean() for x in xs]).mean()) if xs else float("nan")  # noqa: E731
