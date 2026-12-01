@@ -107,11 +107,12 @@ class ClothBackend:
     def pre_physics_step(self) -> None:
         """Once per policy step, after the action is processed."""
 
-    #: Whether :meth:`finger_penetration` is implemented (``termination.max_finger_penetration``).
+    #: Whether :meth:`finger_penetration_steps` is implemented (``termination.max_finger_penetration``).
     measures_finger_penetration = False
 
-    def finger_penetration(self) -> torch.Tensor:
-        """(N,) how deep the deepest finger link is inside the sheet this step [m]."""
+    def finger_penetration_steps(self) -> torch.Tensor:
+        """(N,) for how many policy steps in a row, up to this one, a finger link has been deeper
+        than ``termination.max_finger_penetration`` inside the sheet. Called once per policy step."""
         raise NotImplementedError
 
     #: Whether :meth:`sheet_off_table` is implemented (``termination.sheet_off_table``).

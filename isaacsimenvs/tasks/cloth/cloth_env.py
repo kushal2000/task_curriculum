@@ -183,7 +183,7 @@ class ClothEnv(DirectRLEnv):
         term = self.cfg.termination
         failures = {}
         if float(term.max_finger_penetration) > 0.0:
-            failures["finger_penetration"] = self.backend.finger_penetration() > float(term.max_finger_penetration)
+            failures["finger_penetration"] = self.backend.finger_penetration_steps() >= int(term.finger_penetration_steps)
         if term.sheet_off_table:
             failures["off_table"] = self.backend.sheet_off_table(self.task.off_table_overhang())
         return failures

@@ -135,7 +135,9 @@ class RigidBackend(ClothBackend):
         self.physics_dr = PlateRandomization(self)
         self.plasticity = HingePlasticity(self)
         if self._finger_link_names is not None:
-            self.penetration = FingerPenetration(self, self._finger_link_names)
+            self.penetration = FingerPenetration(
+                self, self._finger_link_names, self.cfg.termination.max_finger_penetration
+            )
         self.shape_weights = self.shape_weights.to(self.device)
         pool_scene.init_start_folds(self)
         if self.goal_tasks is not None:
@@ -287,8 +289,9 @@ class RigidBackend(ClothBackend):
 
     measures_finger_penetration = True
 
-    def finger_penetration(self) -> torch.Tensor:
-        return self.penetration.read()
+    def finger_penetration_steps(self) -> torch.Tensor:
+        self.penetration.read()
+        return self.penetration.deep_steps
 
     measures_off_table = True
 

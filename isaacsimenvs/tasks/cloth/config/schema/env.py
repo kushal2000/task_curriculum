@@ -290,10 +290,12 @@ class TerminationCfg:
     yaw (logged) and the slide penalty start there."""
     gate_curriculum: GateCurriculumCfg = GateCurriculumCfg()
     max_finger_penetration: float = MISSING
-    """End the episode as a failure once a finger link is deeper than this inside a plate [m]
-    (reason ``finger_penetration``; a fold entered on that step does not count); 0 = off. Measured
-    past the plate's contact shell, into the slab itself (``backends/rigid/penetration.py``). Rigid
-    backend only."""
+    """End the episode as a failure once a finger link has been deeper than this inside a plate [m]
+    for ``finger_penetration_steps`` policy steps in a row (reason ``finger_penetration``; a fold
+    entered on that step does not count); 0 = off. Measured past the plate's contact shell, into the
+    slab itself (``backends/rigid/penetration.py``). Rigid backend only."""
+    finger_penetration_steps: int = MISSING
+    """Policy steps in a row deeper than ``max_finger_penetration`` that end the episode (>= 1)."""
     sheet_off_table: bool = MISSING
     """End the episode as a failure once any point of the sheet is outside the table top in xy, at
     any height (reason ``off_table``; a fold entered on that step does not count). Tested on every
@@ -303,6 +305,8 @@ class TerminationCfg:
     def check(self) -> None:
         if float(self.max_finger_penetration) < 0.0:
             raise ValueError(f"termination.max_finger_penetration must be >= 0, got {self.max_finger_penetration}")
+        if int(self.finger_penetration_steps) < 1:
+            raise ValueError(f"termination.finger_penetration_steps must be >= 1, got {self.finger_penetration_steps}")
         if self.success not in ("fold_error", "surface"):
             raise ValueError(f"termination.success must be fold_error or surface, got {self.success!r}")
         if float(self.surface.tolerance_m) < 0.0:

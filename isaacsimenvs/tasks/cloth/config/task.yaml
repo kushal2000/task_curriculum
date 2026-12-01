@@ -103,7 +103,8 @@ common:
   termination:
     success_steps: 1
     success: fold_error                  # fold_error | surface (mdp/surface_match.py)
-    max_finger_penetration: 0.0          # > 0: a finger deeper than this inside a plate ends the episode as a failure (rigid only)
+    max_finger_penetration: 0.0          # > 0: a finger deeper than this inside a plate [m] ...
+    finger_penetration_steps: 10         # ... for this many policy steps in a row ends the episode as a failure (rigid only)
     sheet_off_table: false               # true: any point of the sheet off the table top ends the episode as a failure (rigid only)
     off_table_curriculum:                # empty list: off
       overhang: []                       # per stage, m past the table's edges allowed (.inf: no end)

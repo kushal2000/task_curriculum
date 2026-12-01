@@ -24,7 +24,8 @@ env:
     park_spacing: 0.5                  # > sqrt(2) x 0.30 (fold_pool.check)
     thickness_range: [0.001, 0.001]
   termination:
-    max_finger_penetration: 0.0005     # a finger 0.5 mm into the slab ends the episode as a failure
+    max_finger_penetration: 0.005      # a finger 5 mm into a plate for 10 policy steps in a row ends the episode as a failure
+    finger_penetration_steps: 10
   domain_randomization:
     cloth:
       mass_scale: [1.0, 10.0]

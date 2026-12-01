@@ -1,8 +1,9 @@
 """How deep the fingers are inside the plates: PhysX's own robot-link / plate contacts, read back.
 
-``termination.max_finger_penetration`` ends an episode as a failure once any finger link is deeper
-than that inside a plate (termination reason ``finger_penetration``; a fold entered on that step does
-not count, ``ClothTask.compute_dones``).
+``termination.max_finger_penetration`` ends an episode as a failure once a finger link has been deeper
+than that inside a plate for ``termination.finger_penetration_steps`` policy steps in a row
+(termination reason ``finger_penetration``; a fold entered on that step does not count,
+``ClothTask.compute_dones``). The depth is read once per policy step, at its last physics step.
 
 Penetration depth = ``-separation`` of the link's contacts with the plates, clamped at 0. PhysX
 reports the separation between the colliders themselves, without the rest offsets: a fingertip
@@ -75,12 +76,15 @@ def author_contact_report(b, link_names: list[str]) -> None:
 
 
 class FingerPenetration:
-    """``read()``: (N,) the deepest finger-in-plate penetration this physics step [m];
-    ``episode_max``: its running maximum since the env's last reset."""
+    """``read()``: (N,) the deepest finger-in-plate penetration this physics step [m], called once
+    per policy step; ``episode_max``: its running maximum since the env's last reset;
+    ``deep_steps``: how many reads in a row, up to the latest, were deeper than ``threshold``."""
 
-    def __init__(self, b, link_names: list[str]) -> None:
+    def __init__(self, b, link_names: list[str], threshold: float) -> None:
         self.b = b
         self.link_names = link_names
+        self.threshold = float(threshold)
+        self.deep_steps = torch.zeros(b.num_envs, device=b.device, dtype=torch.long)
         #: Per pool shape: (its contact view, the env of each sensor row); built on the first read.
         self.views: list[tuple[object, torch.Tensor]] | None = None
         self.episode_max = torch.zeros(b.num_envs, device=b.device)
@@ -146,7 +150,9 @@ class FingerPenetration:
             contact_env = sensor_env[pair_of_contact // pair_counts.shape[1]]
             depth.scatter_reduce_(0, contact_env, contact_depth, "amax")
         self.episode_max = torch.maximum(self.episode_max, depth)
+        self.deep_steps = torch.where(depth > self.threshold, self.deep_steps + 1, torch.zeros_like(self.deep_steps))
         return depth
 
     def reset(self, env_ids: torch.Tensor) -> None:
         self.episode_max[env_ids] = 0.0
+        self.deep_steps[env_ids] = 0
