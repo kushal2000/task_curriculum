@@ -265,3 +265,26 @@ def test_config_rejects_bad_off_table_curriculum(cfg):
     c.termination.off_table_curriculum.overhang = [0.05, 0.0]
     with pytest.raises(ValueError):
         c.termination.check()
+
+
+def test_absolute_tolerance_replaces_the_fraction(cfg):
+    goal = _lifted_fold(_flat())
+    assert float(cfg.termination.surface.tolerance_m) == 0.01    # the default: 1 cm at every size
+    c = copy.deepcopy(cfg)
+    c.termination.surface.tolerance_m = 0.0                      # 0: the fraction of the side
+    task = _task(c, goal)
+    assert torch.allclose(task.surface_tolerance(), torch.full((N,), float(c.termination.surface.tolerance_frac) * SIZE))
+    c.termination.surface.tolerance_m = 0.004
+    task = _task(c, goal)
+    assert torch.allclose(task.surface_tolerance(), torch.full((N,), 0.004))
+    bunched = _top_ply_bunched(goal)                              # layered distance 2.7 cm
+    ref = int(c.termination.surface.ref_step)
+    c.termination.surface.tolerance_m = 0.03
+    task = _task(c, goal)
+    task._update_surface(_view(goal), _steps(ref))               # freezes the goal
+    task._update_surface(_view(bunched), _steps(ref + 1))
+    assert torch.all(task.layered_dist > 0.1 * SIZE)              # fails 0.1 x side ...
+    assert bool(task.is_folded(_view(bunched)).all())             # ... passes a 3 cm absolute one
+    c.termination.surface.tolerance_m = -0.01
+    with pytest.raises(ValueError):
+        c.termination.check()

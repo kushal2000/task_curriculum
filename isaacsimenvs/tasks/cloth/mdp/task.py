@@ -17,7 +17,8 @@ Reward::
 **The fold criterion** (``termination.success``). ``fold_error``: the moved particles within
 ``cloth.keypoint_tolerance`` of the designated goal and the footprint halved (look-alikes with
 ``accept_lookalike``). ``surface``: the goal sheet is frozen where it is at ``surface.ref_step``;
-the sheet is folded when its surface is within ``surface.tolerance_frac`` x its side of the frozen goal's,
+the sheet is folded when its surface is within ``surface.tolerance_m`` (if > 0, else
+``surface.tolerance_frac`` x its side) of the frozen goal's,
 both ways, after the best placement in the table plane (``mdp/surface_match.py``): any fold that
 looks like the goal counts, wherever it was made. With ``surface.layered`` (the default) each ply is
 compared only with the goal's same ply under that placement (``mdp/surface_layered.py``), so a top ply
@@ -72,6 +73,9 @@ REWARD_SANITY_LIMIT = 1.0e4
 #: Steps the fold criterion must hold to count as a held fold. Independent of
 #: ``termination.success_steps``, which a finetune recipe may set to 1 so the bonus pays on first entry.
 HELD_FOLD_STEPS = 10
+#: ``surface.skip_far``: a sheet is skipped only when its distance lower bound exceeds the tolerance by
+#: this much [m] (float rounding is ~1e-6 m; the margin costs nothing).
+SKIP_FAR_MARGIN = 1.0e-3
 
 
 def apply_local_offset(pos_w, rot_wxyz, offset, batch_shape: tuple[int, ...]) -> torch.Tensor:
@@ -154,6 +158,8 @@ class ClothTask:
         n_particles = int(self.geometry.layout.resolution) ** 2
         self.frozen_goal_w = torch.zeros(n, n_particles, 3, device=dev)
         self.goal_is_frozen = torch.zeros(n, dtype=torch.bool, device=dev)
+        #: ``surface_match.cloud_extent`` of the frozen goal (``surface.skip_far``).
+        self.frozen_goal_extent = torch.zeros(n, 3, device=dev)
         self.aligned_dist = torch.full((n,), float("inf"), device=dev)
         self.layered_dist = torch.full((n,), float("inf"), device=dev)
         self.in_place_dist = torch.full((n,), float("inf"), device=dev)
@@ -228,8 +234,12 @@ class ClothTask:
         return self.layered_dist if self.surface_layered else self.aligned_dist
 
     def surface_tolerance(self) -> torch.Tensor:
-        """``(N,)`` the surface criterion's tolerance [m]: ``surface.tolerance_frac`` x each sheet's side."""
-        return float(self.cfg.termination.surface.tolerance_frac) * self.sheet_size()
+        """``(N,)`` the surface criterion's tolerance [m]: ``surface.tolerance_m`` at every size when
+        it is > 0, else ``surface.tolerance_frac`` x each sheet's side."""
+        surface = self.cfg.termination.surface
+        if float(surface.tolerance_m) > 0.0:
+            return torch.full((self.num_envs,), float(surface.tolerance_m), device=self.device)
+        return float(surface.tolerance_frac) * self.sheet_size()
 
     def is_folded(self, view: FoldView) -> torch.Tensor:
         """The fold criterion (``termination.success``, module doc); the surface one reads the
@@ -402,6 +412,9 @@ class ClothTask:
         freeze_now = ~self.goal_is_frozen & (episode_length_buf >= int(surface_cfg.ref_step))
         self.frozen_goal_w = torch.where(freeze_now.view(-1, 1, 1), self.goal_now_w(view), self.frozen_goal_w)
         self.goal_is_frozen |= freeze_now
+        rows = freeze_now.nonzero(as_tuple=False).squeeze(1)
+        if rows.numel() > 0:                                       # the frozen goal's extent, once an episode
+            self.frozen_goal_extent[rows] = surface_match.cloud_extent(self.frozen_goal_w[rows])
 
         resolution = int(self.geometry.layout.resolution)
         sheet = torch.nan_to_num(view.points_w, nan=0.0, posinf=0.0, neginf=0.0)
@@ -409,26 +422,54 @@ class ClothTask:
             fine_side=int(surface_cfg.fine_side), n_uniform_starts=int(surface_cfg.uniform_start_yaws),
             icp_iters=int(surface_cfg.icp_iters),
         )
-        if self.surface_layered:
-            # The goal's top ply is the half the stage-1 / half_fold goal folds over, the sheet's moving
-            # half (``FoldGeometry.goal_sheet``): the rows above the middle one for ``fold_axis`` x (row
-            # i is x_i), the columns right of it for y.
-            goal_top = ("row" if self.geometry.layout.fold_axis == "x" else "col", "upper")
-            layered = surface_layered.layered_aligned_distance(
-                sheet, self.frozen_goal_w, resolution, goal_top=goal_top, **match_args,
-            )
-            aligned = {"max": layered["aligned_max"], "yaw": layered["yaw"]}
-        else:
-            aligned = surface_match.aligned_distance(sheet, self.frozen_goal_w, resolution, **match_args)
-        in_place = surface_match.in_place_distance(sheet, self.frozen_goal_w, resolution, fine_side=int(surface_cfg.fine_side))
         # No distance before the goal is frozen, nor for a diverged sheet (reset this step anyway).
         no_distance = ~torch.isfinite(view.points_w).all(dim=-1).all(dim=-1) | ~self.goal_is_frozen
-        inf = torch.full_like(in_place, float("inf"))
-        self.aligned_dist = torch.where(no_distance, inf, aligned["max"])
+        inf = torch.full((self.num_envs,), float("inf"), device=self.device, dtype=sheet.dtype)
+
+        # ``surface.skip_far``: the alignment (most of this function's time) only where the sheet can
+        # be within the tolerance. ``far``: no placement brings it there (``distance_lower_bound`` above
+        # the tolerance + SKIP_FAR_MARGIN), so it is not folded whatever the alignment would find; its
+        # logged distances are that lower bound.
+        skip = bool(surface_cfg.skip_far) and surface_match.samples_nest(resolution, int(surface_cfg.fine_side))
+        if skip:
+            bound = surface_match.distance_lower_bound(surface_match.cloud_extent(sheet), self.frozen_goal_extent)
+            far = bound > self.surface_tolerance() + SKIP_FAR_MARGIN
+            rows = (~no_distance & ~far).nonzero(as_tuple=False).squeeze(1)
+            aligned_max = torch.where(no_distance, inf, bound)
+            layered_max = aligned_max.clone()
+            aligned_yaw = torch.zeros_like(inf)
+            sheet_rows, goal_rows = sheet[rows], self.frozen_goal_w[rows]
+        else:
+            rows = None
+            sheet_rows, goal_rows = sheet, self.frozen_goal_w
+
+        if rows is None or rows.numel() > 0:
+            if self.surface_layered:
+                # The goal's top ply is the half the stage-1 / half_fold goal folds over, the sheet's
+                # moving half (``FoldGeometry.goal_sheet``): the rows above the middle one for
+                # ``fold_axis`` x (row i is x_i), the columns right of it for y.
+                goal_top = ("row" if self.geometry.layout.fold_axis == "x" else "col", "upper")
+                layered = surface_layered.layered_aligned_distance(
+                    sheet_rows, goal_rows, resolution, goal_top=goal_top, **match_args,
+                )
+                aligned = {"max": layered["aligned_max"], "yaw": layered["yaw"]}
+            else:
+                aligned = surface_match.aligned_distance(sheet_rows, goal_rows, resolution, **match_args)
+            if rows is None:
+                aligned_max = torch.where(no_distance, inf, aligned["max"])
+                layered_max = torch.where(no_distance, inf, layered["max"]) if self.surface_layered else aligned_max
+                aligned_yaw = aligned["yaw"]
+            else:
+                aligned_max[rows] = aligned["max"]
+                layered_max[rows] = layered["max"] if self.surface_layered else aligned["max"]
+                aligned_yaw[rows] = aligned["yaw"]
+
+        in_place = surface_match.in_place_distance(sheet, self.frozen_goal_w, resolution, fine_side=int(surface_cfg.fine_side))
+        self.aligned_dist = aligned_max
         if self.surface_layered:
-            self.layered_dist = torch.where(no_distance, inf, layered["max"])
+            self.layered_dist = layered_max
         self.in_place_dist = torch.where(no_distance, inf, in_place)
-        self.aligned_yaw = aligned["yaw"]
+        self.aligned_yaw = aligned_yaw
 
     def compute_dones(
         self, state: SimState, view: FoldView, episode_length_buf, max_episode_length,

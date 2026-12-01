@@ -31,6 +31,9 @@ neighbour a fraction of a millimetre farther than the nearest, never a nearer on
 never underestimated. (``torch.cdist`` without its matmul shortcut is exact but 30x slower: 360 ms
 for 7680 envs.)
 
+``distance_lower_bound``: a cheap number no in-plane placement can get below, to skip the alignment
+of sheets that cannot be folded (``termination.surface.skip_far``).
+
 Torch only, any backend: inputs are ``(N, resolution**2, 3)`` grids in one frame.
 """
 
@@ -40,7 +43,7 @@ import math
 
 import torch
 
-__all__ = ["aligned_distance", "dense_grid", "in_place_distance", "two_sided_distance"]
+__all__ = ["aligned_distance", "cloud_extent", "dense_grid", "distance_lower_bound", "in_place_distance", "samples_nest", "two_sided_distance"]
 
 
 def dense_grid(grid_points: torch.Tensor, resolution: int, side: int) -> torch.Tensor:
@@ -58,6 +61,49 @@ def dense_grid(grid_points: torch.Tensor, resolution: int, side: int) -> torch.T
     w_col = frac.view(1, 1, side, 1)
     samples = rows[:, :, lower] * (1 - w_col) + rows[:, :, lower + 1] * w_col             # (N, side, side, 3)
     return samples.reshape(num_envs, side * side, 3)
+
+
+def samples_nest(resolution: int, fine_side: int) -> bool:
+    """True when the fine samples contain every particle (``fine_side - 1`` a multiple of
+    ``resolution - 1``). They always lie in the particles' convex hull (bilinear weights), so then the
+    fine cloud and the particle grid have the same diameter and the same lowest and highest point --
+    what ``distance_lower_bound`` needs. The same holds for the half-sheet samples of
+    ``surface_layered`` (an odd resolution: the crease row is a grid row)."""
+    return (int(fine_side) - 1) % (int(resolution) - 1) == 0
+
+
+def cloud_extent(points: torch.Tensor, env_chunk: int = 2048) -> torch.Tensor:
+    """``(N, 3)``: each cloud's diameter (its two farthest points' distance), highest z and lowest z;
+    ``points`` ``(N, M, 3)``. What ``distance_lower_bound`` compares. Exact differences (no matmul
+    shortcut): ``M**2`` pairs an env, so for the particle grid, not the fine samples."""
+    parts = []
+    for start in range(0, points.shape[0], env_chunk):
+        p = points[start:start + env_chunk]
+        diff = p.unsqueeze(2) - p.unsqueeze(1)
+        diameter = (diff * diff).sum(dim=-1).flatten(1).amax(dim=1).sqrt()
+        parts.append(torch.stack((diameter, p[..., 2].amax(dim=1), p[..., 2].amin(dim=1)), dim=1))
+    return torch.cat(parts) if parts else points.new_zeros((0, 3))
+
+
+def distance_lower_bound(sheet_extent: torch.Tensor, goal_extent: torch.Tensor) -> torch.Tensor:
+    """``(N,)`` a lower bound of the two-sided max distance between the sheet and the goal after ANY
+    placement in the table plane (a turn about z, a shift in x, y): of ``aligned_distance``'s ``max``
+    and of the layered distance, when ``samples_nest``. From the two clouds' ``cloud_extent``.
+
+    With H the two-sided max distance of two clouds A, B (every point of one within H of the other):
+
+    * the two farthest points of A have points of B within H of each, so ``diam(B) >= diam(A) - 2 H``,
+      and the same with A and B swapped: ``H >= |diam(A) - diam(B)| / 2``;
+    * the highest point of A has a point of B within H, which is no higher than B's highest, and the
+      same swapped: ``H >= |max z(A) - max z(B)|``; likewise for the lowest points.
+
+    A placement in the table plane changes neither a cloud's diameter nor its heights, so the bounds
+    hold at the best one. The layered distance compares ply with ply: it is at least the two-sided
+    distance of the whole clouds (the union of the plies), so the bound holds for it too.
+
+    A flat sheet (diagonal 1.41 x its side) against a half-fold goal (1.12 x): 0.148 x the side."""
+    gap = (sheet_extent - goal_extent).abs()
+    return torch.maximum(0.5 * gap[:, 0], torch.maximum(gap[:, 1], gap[:, 2]))
 
 
 def _nearest(a: torch.Tensor, b: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

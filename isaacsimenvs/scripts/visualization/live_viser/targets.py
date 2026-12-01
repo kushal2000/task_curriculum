@@ -36,7 +36,8 @@ START = {"rigidbody_flat": "rand", "rigidbody_folded": "rand", "vbd": "pinned"}
 
 #: The rigid targets, as the evaluation runs them: a fold HELD 10 steps within 1.5 cm, NaN -> reset
 #: (the vbd target: in its PROTOCOL file).
-COMMON = ("env.cloth.keypoint_tolerance=0.015", "env.cloth.nan_policy=reset", "env.termination.success_steps=10")
+COMMON = ("env.cloth.keypoint_tolerance=0.015", "env.cloth.nan_policy=reset", "env.termination.success_steps=10",
+          "env.termination.surface.skip_far=false")  # the overlay shows distances: measure every sheet
 
 
 def overrides(target: str, extra: list[str]) -> tuple[str, list[str]]:

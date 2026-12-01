@@ -143,7 +143,8 @@ def _check_student_cloud(env_cfg, saved: dict) -> None:
 def _goal_student_success(env_cfg) -> None:
     """In an evaluation world (``--protocol``) a goal point-cloud student is scored as it was trained
     to reach its goal: ``termination.success: surface`` -- the sheet and the goal sheet frozen with its
-    goal cloud (``ref_step``) within ``surface.tolerance_frac`` x the side of each other, both ways,
+    goal cloud (``ref_step``) within the surface tolerance (``tolerance_m``, or ``tolerance_frac`` x
+    the side) of each other, both ways,
     after the best in-plane placement; the keypoint criterion is recorded (``fold_designated``).
     Every other policy keeps the world's criterion. Without goal tasks (VBD) the goal sheet is the
     stage-1 half fold (``FoldGeometry.goal_sheet``)."""
@@ -155,7 +156,9 @@ def _goal_student_success(env_cfg) -> None:
     term.surface.ref_step = int(obs.pointcloud.ref_step)
     print(
         f"[episodes] goal point-cloud student ({obs.pointcloud.goal}): success surface, "
-        f"tolerance {float(term.surface.tolerance_frac)} x side, goal frozen at step {term.surface.ref_step}, "
+        + (f"tolerance {float(term.surface.tolerance_m)} m, " if float(term.surface.tolerance_m) > 0
+           else f"tolerance {float(term.surface.tolerance_frac)} x side, ")
+        + f"goal frozen at step {term.surface.ref_step}, "
         f"in-place gate {float(term.max_in_place_dist)}",
         flush=True,
     )
@@ -314,6 +317,10 @@ def main() -> None:
         # Play task only (the cloth task has no tool pool and no goal tolerance).
         set_present(env_cfg.assets, num_assets_per_type=args_cli.num_assets_per_type)
         set_present(env_cfg.termination, eval_success_tolerance=args_cli.success_tolerance)
+        # The surface distances are recorded per episode (their best): measure every sheet, also one
+        # too far to be folded (training skips those, ``termination.surface.skip_far``).
+        if getattr(env_cfg.termination, "surface", None) is not None:
+            env_cfg.termination.surface.skip_far = False
         if not args_cli.randomize:
             disable_randomization(env_cfg)
         if args_cli.single_variant:
@@ -595,6 +602,7 @@ def main() -> None:
             criterion_dist = best_layered_dist.cpu() if surface_layered else aligned_dist
             result["surface"] = {
                 "tolerance_frac": float(surface_cfg.tolerance_frac),
+                "tolerance_abs_m": float(surface_cfg.tolerance_m),
                 "ref_step": int(surface_cfg.ref_step),
                 "layered": surface_layered,
                 "max_in_place_dist": float(inner.cfg.termination.max_in_place_dist),

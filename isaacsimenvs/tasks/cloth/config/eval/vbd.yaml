@@ -127,11 +127,13 @@ env:
     success: fold_error                  # 1.5 cm keypoints; eval.py: surface for a goal point-cloud student
     surface:                             # the surface criterion (mdp/surface_match.py)
       ref_step: 12                       # goal sheet frozen here; eval.py sets the student's cloud ref_step
-      tolerance_frac: 0.1                # aligned two-sided max < 0.1 x side (1.0 cm on this sheet)
+      tolerance_frac: 0.1                # unused: tolerance_m is set
+      tolerance_m: 0.01                  # aligned two-sided max < 1 cm (= 0.1 x this 10 cm sheet)
       fine_side: 13                      # particle grid interpolated to 13 x 13
       uniform_start_yaws: 4              # alignment start yaws besides the two major-axis ones
       icp_iters: 3                       # ICP rounds per start yaw
       layered: true                      # each ply vs the goal's same ply (mdp/surface_layered.py)
+      skip_far: false                    # every sheet measured (the recorded distances are exact)
     max_in_place_dist: .inf              # no in-place gate (in_place_dist only recorded)
     gate_curriculum:                     # off
       max_in_place_dist: []

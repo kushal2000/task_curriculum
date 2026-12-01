@@ -211,7 +211,11 @@ class SurfaceSuccessCfg:
     """The goal sheet is frozen where it is at this episode step (the sheet spawns above the table
     and lands by step ~12): the same step as the policy's ``goal_fixed`` cloud."""
     tolerance_frac: float = MISSING
-    """Folded when the aligned two-sided max distance is below this fraction of the sheet's side."""
+    """Folded when the aligned two-sided max distance is below this fraction of the sheet's side
+    (unless ``tolerance_m`` is set)."""
+    tolerance_m: float = MISSING
+    """> 0: folded when that distance is below this many metres at every sheet size, in place of
+    ``tolerance_frac``; 0: ``tolerance_frac`` x the side."""
     fine_side: int = MISSING
     """The distance is measured on the particle grid interpolated to ``fine_side x fine_side`` points."""
     uniform_start_yaws: int = MISSING
@@ -224,6 +228,11 @@ class SurfaceSuccessCfg:
     Without it a top ply misaligned inside the bottom ply's outline still passes (its uncovered goal
     points match the bottom ply a ply gap below). Needs a half-fold goal (the stage-1 fold or
     ``fold_pool.goal_task.mode: half_fold``) and an odd ``cloth.resolution``."""
+    skip_far: bool = MISSING
+    """Skip the alignment of a sheet that no placement in the table plane can bring within the
+    tolerance (``surface_match.distance_lower_bound``: its diameter or its heights differ too much from
+    the goal's). The folds counted are the same; the aligned / layered distance reported for a skipped
+    sheet is that lower bound, not the distance (the evaluation and the viewer switch this off)."""
 
 
 @configclass
@@ -296,6 +305,8 @@ class TerminationCfg:
             raise ValueError(f"termination.max_finger_penetration must be >= 0, got {self.max_finger_penetration}")
         if self.success not in ("fold_error", "surface"):
             raise ValueError(f"termination.success must be fold_error or surface, got {self.success!r}")
+        if float(self.surface.tolerance_m) < 0.0:
+            raise ValueError(f"termination.surface.tolerance_m must be >= 0, got {self.surface.tolerance_m}")
         gc = self.gate_curriculum
         if len(gc.max_in_place_dist) != len(gc.slide_penalty_scale):
             raise ValueError("termination.gate_curriculum: max_in_place_dist and slide_penalty_scale need one length")
