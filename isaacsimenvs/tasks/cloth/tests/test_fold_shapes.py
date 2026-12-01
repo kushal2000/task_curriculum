@@ -47,7 +47,7 @@ def _path(shape, stages, n=41):
 
 def test_pool_names(pool):
     assert set(pool) == {
-        "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2"
+        "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2", "plate2_rect"
     } | VERT | FLAPS
 
 
@@ -229,7 +229,7 @@ def test_start_pose_counts(pool):
     counts = {n: len(sh.start_poses()) for n, sh in pool.items()}
     assert counts == {
         "box2-mid": 0, "box2diag4-mid": 3, "box2x8-mid": 8, "cross4-mid": 1,
-        "corners8-mid": 19, "box4-mid": 3, "star8-mid": 3, "plate2": 0,
+        "corners8-mid": 19, "box4-mid": 3, "star8-mid": 3, "plate2": 0, "plate2_rect": 0,
     } | {n: 0 for n in VERT} | {n: 3 for n in FLAPS}  # left flap, right flap, both
     assert "half: bottom up + corner sw" not in pool["corners8-mid"].start_poses()
 
@@ -239,7 +239,7 @@ def test_designs_are_the_pool(fold_shapes):
     paths = sorted(fold_shapes.DESIGN_DIR.rglob("*.yaml"))
     assert {p.stem for p in paths} == set(fold_shapes.POOL)
     assert set(fold_shapes.POOL) == {
-        "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2",
+        "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2", "plate2_rect",
     } | VERT | FLAPS
     for p in paths:
         if p.parent != fold_shapes.DESIGN_DIR:  # a group folder: one diagram named after the folder

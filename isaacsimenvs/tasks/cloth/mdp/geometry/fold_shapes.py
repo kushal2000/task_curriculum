@@ -11,7 +11,10 @@ so geometry and folds are testable without booting Kit.
 
 **Conventions.**
 
-* Sheet frame: square ``[-L, L]^2`` with ``L = size / 2``, mid-plane at ``z = 0``, ``+z`` up.
+* Sheet frame: ``[-L, L] x [-a L, a L]`` with ``L = size / 2`` and ``a = aspect`` (1 = square, the
+  default; a design's YAML coordinates stay in ``[-1, 1]^2`` and its ``y`` is scaled by ``a``),
+  mid-plane at ``z = 0``, ``+z`` up. The cloth grid keeps its ``resolution x resolution`` points and
+  is stretched the same way, so every index set on it is unchanged.
 * Every plate's body frame COINCIDES with the sheet frame at rest, so a plate's polygon is both its
   rest position and its body-local geometry. A child's hinge pose relative to its parent is then
   just a point and an axis in the sheet frame, with no per-link offsets to carry around.
@@ -149,6 +152,9 @@ class FoldShape:
     #: Per-hinge stiffness factor that replaces ``hinge_material_factor`` for the hinge STIFFNESS only
     #: (``{child: factor}``; hinges not listed keep the geometric factor; damping always keeps it).
     stiffness_factor: Mapping[str, float] = field(default_factory=dict)
+    #: Sheet height / width: the sheet is ``size`` along x (the half fold's axis) and ``aspect * size``
+    #: along y. In (0, 1], so ``size`` stays the sheet's largest side.
+    aspect: float = 1.0
 
     def __post_init__(self) -> None:
         if self.hinge not in HINGE_MODES:
@@ -179,9 +185,11 @@ class FoldShape:
             raise ValueError(f"{self.name}: hinge_stiffness_factor must be > 0, got {dict(self.stiffness_factor)}")
         if HALF_FOLD not in self.folds:
             raise ValueError(f"{self.name}: every pool shape must offer {HALF_FOLD!r}")
+        if not 0.0 < float(self.aspect) <= 1.0:
+            raise ValueError(f"{self.name}: aspect must be in (0, 1], got {self.aspect}")
         total = sum(p.area for p in self.plates)
-        if abs(total - self.size**2) > 1e-9:
-            raise ValueError(f"{self.name}: plates cover {total:.6f} m^2, sheet is {self.size**2}")
+        if abs(total - self.aspect * self.size**2) > 1e-9:
+            raise ValueError(f"{self.name}: plates cover {total:.6f} m^2, sheet is {self.aspect * self.size**2}")
 
     # --- structure
 
@@ -415,7 +423,7 @@ def grid_plate_map(
     out = []
     for i in range(resolution):
         for j in range(resolution):
-            xy = (i * step - L, j * step - L)
+            xy = (i * step - L, (j * step - L) * shape.aspect)
             owner = next(
                 (p.name for p in shape.plates if _point_in_polygon(xy, p.polygon, tol)), None
             )
@@ -499,7 +507,8 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
     mappings (first plate = root; a hinge is keyed by its child: ``[parent, a, b]``), ``seams`` a list of
     ``[plate1, plate2, a, b]``, ``folds`` a mapping of name -> list of stages ``{hinge child: deg}``,
     ``grasp`` ``{plate, xy, inset}`` = ``xy * L + inset * GRASP_INSET``, optional
-    ``hinge_stiffness_factor`` ``{hinge child: factor}`` (see ``FoldShape.hinge_stiffness_factor``). Mapping order is kept: the
+    ``hinge_stiffness_factor`` ``{hinge child: factor}`` (see ``FoldShape.hinge_stiffness_factor``), optional ``aspect``
+    (sheet height / width, default 1: every ``y`` -- plates, hinges, seams, grasp -- is scaled by it). Mapping order is kept: the
     plate order is the articulation's body order and the fold order names the folded starts.
     """
     d = yaml.safe_load(Path(path).read_text())
@@ -508,9 +517,10 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
     if thickness is not None:
         d["thickness"] = thickness
     L = float(d["size"]) / 2.0
+    aspect = float(d.get("aspect", 1.0))
 
     def pt(v) -> Point:
-        return (v[0] * L, v[1] * L)
+        return (v[0] * L, v[1] * L * aspect)
 
     g = d.get("grasp")
     return FoldShape(
@@ -526,8 +536,9 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
         hinge=d["hinge"],
         grasp=None if g is None else (
             g["plate"],
-            tuple(x * L + k * GRASP_INSET for x, k in zip(g["xy"], g.get("inset", (0, 0))))),
+            tuple(x * L * a + k * GRASP_INSET for x, a, k in zip(g["xy"], (1.0, aspect), g.get("inset", (0, 0))))),
         stiffness_factor={k: float(v) for k, v in (d.get("hinge_stiffness_factor") or {}).items()},
+        aspect=aspect,
     )
 
 

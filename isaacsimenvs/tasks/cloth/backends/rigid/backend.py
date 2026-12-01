@@ -175,6 +175,7 @@ class RigidBackend(ClothBackend):
             xy_scale=self.xy_scale,
             env_size=self.env_size,
             goal_tasks=self.goal_tasks,
+            y_aspect=self.y_aspect if self.shape_aspect is not None else None,
         )
 
     def read_points(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -245,10 +246,17 @@ class RigidBackend(ClothBackend):
         # Isaac Lab 2.3's helper is wxyz; hand the task the (x, y, z, w) relabelling Newton does.
         return quat_from_matrix(rot)[..., [1, 2, 3, 0]]
 
+    def y_aspect(self) -> torch.Tensor:
+        """``(N,)``: each env's sheet height / width, from the shape its episode runs."""
+        if self.shape_aspect is None:
+            return torch.ones_like(self.xy_scale)
+        return self.shape_aspect[self.pool.active]
+
     def scale3(self) -> torch.Tensor:
-        """``(N, 1, 3)``: each env's in-plane size factor on x and y, 1 on z."""
+        """``(N, 1, 3)``: each env's factor from the nominal square grid (``rest_local``) to its sheet
+        now: size on x, size x aspect on y, 1 on z."""
         s = self.xy_scale
-        return torch.stack((s, s, torch.ones_like(s)), dim=-1).unsqueeze(1)
+        return torch.stack((s, s * self.y_aspect(), torch.ones_like(s)), dim=-1).unsqueeze(1)
 
     # ------------------------------------------------------------------ per reset / per step
 

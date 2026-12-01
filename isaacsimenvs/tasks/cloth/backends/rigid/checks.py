@@ -52,7 +52,8 @@ def verify_placement(b, reset_table) -> None:
     # checked against.
     mass = _plate_mass(b)
     carried = b.pool.carried
-    want_mass = carried.sum(dim=0).float() * float(b.cfg.rigid_cloth.density) * b.env_size**2
+    aspect = torch.tensor([float(sh.aspect) for sh in b.shapes], device=b.device).unsqueeze(1)
+    want_mass = (carried.float() * aspect).sum(dim=0) * float(b.cfg.rigid_cloth.density) * b.env_size**2
     mass_err = float(((mass - want_mass).abs() / want_mass).max())
     if mass_err > 1e-3:
         raise RuntimeError(
@@ -90,6 +91,8 @@ def verify_placement(b, reset_table) -> None:
         ids = carried[s].nonzero(as_tuple=True)[0]  # the envs this shape is checked in
         if not one_shape:
             pool.select(all_ids, torch.full((n,), s, device=b.device, dtype=torch.long))
+        # Each env's own flat sheet for the shape it now runs (its aspect, with non-square shapes).
+        ref = (want - want.mean(dim=0, keepdim=True)).unsqueeze(0) * b.scale3()
         cloud = place(0.0)
         if s == 0:
             # Env 0's OWN sheet: with size DR it is not the nominal grid.

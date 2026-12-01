@@ -190,6 +190,11 @@ def install_pool(b) -> None:
     # keeps a large sheet's far side within the arm's reach.
     b.xy_scale = torch.tensor(b.env_size_np / float(c.size), device=b.device, dtype=torch.float32)
     b.env_size = torch.tensor(b.env_size_np, device=b.device, dtype=torch.float32)
+    # Sheet height / width per shape; None while every shape is square (the task keeps its old path).
+    aspects = [float(sh.aspect) for sh in b.shapes]
+    b.shape_aspect = (
+        None if all(a == 1.0 for a in aspects) else torch.tensor(aspects, device=b.device, dtype=torch.float32)
+    )
     reach = torch.tensor([*p.reach_shift, 0.0], device=b.device, dtype=torch.float32)
     growth = (b.env_size - float(c.size)).clamp(min=0.0) * (0.5 * math.sqrt(2.0))
     centre_offset = growth.unsqueeze(1) * reach.unsqueeze(0)

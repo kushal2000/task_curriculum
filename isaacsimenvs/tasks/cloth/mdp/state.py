@@ -48,6 +48,9 @@ class SheetLayout:
     xy_scale: torch.Tensor | None = None  # (N,) per-env in-plane size factor
     env_size: torch.Tensor | None = None  # (N,) per-env side length [m]
     goal_tasks: object | None = None  # one-fold goal tasks (``goal_tasks.GoalTasks``), rigid pool only
+    #: ``() -> (N,)`` each env's sheet height / width NOW (its episode's shape; ``FoldShape.aspect``), or
+    #: ``None`` = every sheet is square. Scales ``rest_local``'s y on top of ``xy_scale``.
+    y_aspect: object | None = None
 
 
 @dataclass

@@ -124,6 +124,12 @@ def kabsch_quat_wxyz(rest: torch.Tensor, cur: torch.Tensor) -> torch.Tensor:
     return quat
 
 
+#: Rest-geometry attributes of :class:`Fold` that a pool with a non-square sheet computes on read.
+_REST_NAMES = {
+    "_keypoint_offsets": "corner_offsets", "mv_folded_rest": "mv", "kp_folded_rest": "kp",
+    "sheet_folded_rest": "sheet", "st_rest_centroid": "st_centroid", "st_rest_centred": "st_centred",
+}
+
 class FoldGeometry:
     """Rest-frame fold quantities, and their live counterparts from the sheet's points."""
 
@@ -176,6 +182,16 @@ class FoldGeometry:
             s = layout.xy_scale
             s3 = torch.stack((s, s, torch.ones_like(s)), dim=-1).unsqueeze(1)  # (N, 1, 3)
             self.scale3 = s3
+        #: A pool with a non-square sheet (``layout.y_aspect``): the env's sheet changes with its
+        #: episode's shape, so the rest geometry below is kept nominal and scaled on every read.
+        self._aspect_fn = layout.y_aspect if self.per_env else None
+        if self._aspect_fn is not None:
+            self._nominal = dict(
+                corner_offsets=corner_rest_offsets, mv=mv_folded_rest, kp=kp_folded_rest,
+                sheet=sheet_folded_rest, st_centroid=st_rest_centroid, st_centred=st_rest_centred,
+            )
+            return
+        if self.per_env:
             corner_rest_offsets = corner_rest_offsets.unsqueeze(0) * s3
             mv_folded_rest = mv_folded_rest.unsqueeze(0) * s3
             kp_folded_rest = kp_folded_rest.unsqueeze(0) * s3
@@ -195,6 +211,23 @@ class FoldGeometry:
             self._keypoint_offsets[:] = corner_rest_offsets
         else:
             self._keypoint_offsets[:] = corner_rest_offsets.unsqueeze(0).expand(num_envs, -1, -1)
+
+    def _rest3(self) -> torch.Tensor:
+        """``(N, 1, 3)``: nominal square rest grid -> each env's sheet now (size, and aspect on y)."""
+        a = self._aspect_fn().to(self.device)
+        return self.scale3 * torch.stack((torch.ones_like(a), a, torch.ones_like(a)), dim=-1).unsqueeze(1)
+
+    def __getattr__(self, name: str):
+        # Only reached for the rest-geometry names when they are not plain attributes (a pool with a
+        # non-square sheet): scale the nominal tensor to each env's sheet now.
+        nominal = self.__dict__.get("_nominal")
+        key = _REST_NAMES.get(name)
+        if nominal is None or key is None:
+            raise AttributeError(name)
+        r3 = self._rest3()
+        if key == "st_centroid":
+            return nominal[key].unsqueeze(0) * r3[:, 0]
+        return nominal[key].unsqueeze(0) * r3
 
     @property
     def keypoint_offsets(self) -> torch.Tensor:
