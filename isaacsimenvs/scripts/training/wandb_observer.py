@@ -7,6 +7,7 @@ no cross-package imports.
 from __future__ import annotations
 
 import os
+import re
 import time
 from datetime import datetime
 
@@ -53,8 +54,10 @@ class WandbAlgoObserver(AlgoObserver):
         # if set so per-run sub-file `EXPERIMENT_NAME`s actually show up in wandb.
         chosen = getattr(self.cfg, "wandb_name", "") or experiment_name
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        wandb_unique_id = f"{chosen}_{timestamp}"
-        display_name = f"{chosen}_{timestamp}"
+        wandb_unique_id = f"{chosen}_{timestamp}"  # unique per launch; the timestamp stays in the id only
+        # Shown in the UI: the checkpoint name without train.sh's "0_<kind>_" prefix and "_s<seed>_<job>"
+        # suffix, i.e. the RUN_TAG (seed and job stay in the tags s<seed> / job:<id>).
+        display_name = re.sub(r"_s\d+_\d+$", "", re.sub(r"^0_[a-z]+_", "", chosen))
         print(f"[Wandb] unique id: {wandb_unique_id}")
 
         cfg = self.cfg

@@ -41,6 +41,15 @@ import math
 import os
 import sys
 
+# wandb.log checks every value for a pandas DataFrame, which imports pandas the first time. A first
+# import inside the running Kit process (the epoch-0 viewer rollout of a resumed run) failed in
+# pandas' C extensions (SystemError, structseq.c "bad argument to internal function") and then hung
+# the process at exit; imported here, before Kit, it is only a sys.modules lookup later.
+try:
+    import pandas  # noqa: F401
+except ImportError:
+    pass
+
 # Which wandb-viewer wrapper a task needs. Both render into the same three.js page
 # (scripts/visualization/wandb_viewer/index.template.html) and log it with wandb.Html; they differ
 # only in what geometry they hand the browser.
