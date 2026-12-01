@@ -114,6 +114,16 @@ class ClothBackend:
         """(N,) how deep the deepest finger link is inside the sheet this step [m]."""
         raise NotImplementedError
 
+    #: Whether :meth:`sheet_off_table` is implemented (``termination.sheet_off_table``).
+    measures_off_table = False
+
+    def sheet_off_table(self, overhang: float = 0.0) -> torch.Tensor:
+        """(N,) bool: any point of the sheet more than ``overhang`` [m] outside the table top (xy) this step."""
+        raise NotImplementedError
+
+    #: Whether :meth:`write_sheet` honours ``reset.init_sheet_on_table``.
+    places_sheet_on_table = False
+
     # ------------------------------------------------------------------ logging
 
     def add_termination_reasons(self, reasons: dict[str, torch.Tensor]) -> None:

@@ -35,13 +35,16 @@ can sense, not the accumulated drift, which it cannot.
 **Gate curriculum.** ``termination.gate_curriculum.max_in_place_dist`` (a list; empty = off) replaces
 ``max_in_place_dist`` and ``slide_penalty_scale`` by stages, stage ``k`` using entry ``k`` of each list.
 The stage advances when the gated fold rate over a window of ``window_episodes`` finished episodes
-reaches ``advance_rate``; ``start_stage`` restarts a resumed run where it stood.
+reaches ``advance_rate``; ``start_stage`` restarts a resumed run where it stood (``mdp/curriculum.py``).
+``termination.off_table_curriculum.overhang`` steps the ``off_table`` end the same way, on its own
+stages: stage ``k`` lets the sheet reach ``overhang[k]`` past the table's edges (``.inf``: no end).
 
 A non-finite or implausibly large reward (a diverging env) is zeroed and the env flagged for reset.
 
 Terminated on ``fold`` (the criterion held ``termination.success_steps`` steps; the step the bonus
 pays on), ``fall`` (the sheet's centre below 0.1 m), ``hand_far`` (a fingertip more than 1.5 m from
-the sheet), ``nonfinite`` (the env diverged this step); truncated on ``timeout``. ``fold_held``
+the sheet), ``nonfinite`` (the env diverged this step), and the backend's own checks when switched on
+(``finger_penetration``, ``off_table``); truncated on ``timeout``. ``fold_held``
 (the criterion held ``HELD_FOLD_STEPS``) is reported, not acted on.
 
 The goal is a pose -- the fold targets' centre and the folded half's orientation -- kept as STATE:
@@ -54,6 +57,7 @@ from __future__ import annotations
 import torch
 
 from . import surface_layered, surface_match
+from .curriculum import StagedCurriculum
 from .fold import FoldGeometry
 from .geometry import quat
 from .robot import NUM_FINGERTIPS, RobotLayout
@@ -156,43 +160,54 @@ class ClothTask:
         self.aligned_yaw = torch.zeros(n, device=dev)
         #: The old criterion (``fold_error``), reported for comparison when ``surface`` decides.
         self.designated_folded = torch.zeros(n, dtype=torch.bool, device=dev)
-        # The gate curriculum (module doc): stage, and the current window's finished / folded episodes.
-        curriculum = self.cfg.termination.gate_curriculum
-        self.gate_stages = len(curriculum.max_in_place_dist)
-        self.gate_stage = min(int(curriculum.start_stage), max(self.gate_stages - 1, 0))
-        self.gate_window_episodes = 0
-        self.gate_window_folds = 0
-        self.gate_last_rate = 0.0
+        # The two curricula (module doc), each stepped by the fold rate.
+        gate = self.cfg.termination.gate_curriculum
+        self.gate_curriculum = StagedCurriculum(
+            len(gate.max_in_place_dist), gate.start_stage, gate.advance_rate, gate.window_episodes
+        )
+        table = self.cfg.termination.off_table_curriculum
+        self.off_table_curriculum = StagedCurriculum(
+            len(table.overhang), table.start_stage, table.advance_rate, table.window_episodes
+        )
 
-    # ------------------------------------------------------------------ the in-place gate
+    # ------------------------------------------------------------------ the curricula
 
     def gate(self) -> tuple[float, float]:
         """``(max_in_place_dist m, slide_penalty_scale)`` in force now."""
-        if self.gate_stages:
-            curriculum, stage = self.cfg.termination.gate_curriculum, self.gate_stage
+        if self.gate_curriculum.on:
+            curriculum, stage = self.cfg.termination.gate_curriculum, self.gate_curriculum.stage
             return float(curriculum.max_in_place_dist[stage]), float(curriculum.slide_penalty_scale[stage])
         return float(self.cfg.termination.max_in_place_dist), float(self.cfg.reward.slide_penalty_scale)
 
-    def _advance_gate(self, done: torch.Tensor, fold: torch.Tensor) -> None:
-        """Count this step's finished episodes; at a full window, advance the stage if folds reached the rate."""
-        if not self.gate_stages:
-            return
-        curriculum = self.cfg.termination.gate_curriculum
-        self.gate_window_episodes += int(done.sum())
-        self.gate_window_folds += int((done & fold).sum())
-        if self.gate_window_episodes >= int(curriculum.window_episodes):
-            self.gate_last_rate = self.gate_window_folds / self.gate_window_episodes
-            if self.gate_last_rate >= float(curriculum.advance_rate) and self.gate_stage < self.gate_stages - 1:
-                self.gate_stage += 1
-                max_in_place, slide_scale = self.gate()
-                print(f"[cloth] gate curriculum -> stage {self.gate_stage}: fold rate {self.gate_last_rate:.3f}; "
-                      f"in place < {max_in_place * 100:.1f} cm, slide {slide_scale:.0f}/m", flush=True)
-            self.gate_window_episodes = self.gate_window_folds = 0
-        max_in_place, slide_scale = self.gate()
-        self.extras["gate_stage"] = float(self.gate_stage)
-        self.extras["gate_max_in_place_dist"] = max_in_place
-        self.extras["gate_slide_penalty"] = slide_scale
-        self.extras["gate_window_rate"] = self.gate_last_rate
+    def off_table_overhang(self) -> float:
+        """How far [m] the sheet may reach past the table's edges now before ``off_table`` ends the
+        episode (``.inf``: not at all)."""
+        if self.off_table_curriculum.on:
+            return float(self.cfg.termination.off_table_curriculum.overhang[self.off_table_curriculum.stage])
+        return 0.0
+
+    def _advance_curricula(self, done: torch.Tensor, fold: torch.Tensor) -> None:
+        """Count this step's finished episodes in both curricula; log the values in force."""
+        if self.gate_curriculum.count(done, fold):
+            max_in_place, slide_scale = self.gate()
+            print(f"[cloth] gate curriculum -> stage {self.gate_curriculum.stage}: fold rate "
+                  f"{self.gate_curriculum.last_rate:.3f}; in place < {max_in_place * 100:.1f} cm, "
+                  f"slide {slide_scale:.0f}/m", flush=True)
+        if self.gate_curriculum.on:
+            max_in_place, slide_scale = self.gate()
+            self.extras["gate_stage"] = float(self.gate_curriculum.stage)
+            self.extras["gate_max_in_place_dist"] = max_in_place
+            self.extras["gate_slide_penalty"] = slide_scale
+            self.extras["gate_window_rate"] = self.gate_curriculum.last_rate
+
+        if self.off_table_curriculum.count(done, fold):
+            print(f"[cloth] off_table curriculum -> stage {self.off_table_curriculum.stage}: fold rate "
+                  f"{self.off_table_curriculum.last_rate:.3f}; overhang <= {self.off_table_overhang() * 100:.1f} cm",
+                  flush=True)
+        if self.off_table_curriculum.on:
+            self.extras["off_table_stage"] = float(self.off_table_curriculum.stage)
+            self.extras["off_table_overhang"] = min(self.off_table_overhang(), 1.0)  # .inf logged as 1 m
+            self.extras["off_table_window_rate"] = self.off_table_curriculum.last_rate
 
     # ------------------------------------------------------------------ geometry queries
 
@@ -416,12 +431,14 @@ class ClothTask:
         self.aligned_yaw = aligned["yaw"]
 
     def compute_dones(
-        self, state: SimState, view: FoldView, episode_length_buf, max_episode_length, finger_penetrated=None
+        self, state: SimState, view: FoldView, episode_length_buf, max_episode_length,
+        failures: dict[str, torch.Tensor] | None = None,
     ):
         """``(terminated, truncated)``; sets ``termination_reasons``, ``fold_bonus_mask`` and ``successes``.
-        ``finger_penetrated`` (N,) bool or None: envs with a finger too deep inside the sheet
-        (``termination.max_finger_penetration``); they end this step as a failure, and no fold counts
-        for them, even one entered on this step."""
+        ``failures``: the backend's own failure checks this step, reason -> (N,) bool
+        (``finger_penetration``, ``off_table``). A flagged env ends this step as a failure, and no
+        fold counts for it, even one entered on this step."""
+        failures = failures or {}
         self._update_hand_and_goal_metrics(state, view)
         self._update_drift(view, episode_length_buf)
         if self.surface:
@@ -430,14 +447,16 @@ class ClothTask:
         sheet_z = view.object_pos_w[:, 2] - self.env_origins[:, 2]
         fall = sheet_z < 0.1
         hand_far = self.curr_fingertip_distances.max(dim=-1).values > 1.5
+        flagged = torch.zeros_like(fall)
+        for hit in failures.values():
+            flagged = flagged | hit
 
         folded = self.is_folded(view)
         self.fold_hold = torch.where(folded, self.fold_hold + 1, torch.zeros_like(self.fold_hold))
         fold = self.fold_hold >= int(self.cfg.termination.success_steps)
         fold_held = self.fold_hold >= HELD_FOLD_STEPS
-        if finger_penetrated is not None:
-            fold = fold & ~finger_penetrated
-            fold_held = fold_held & ~finger_penetrated
+        fold = fold & ~flagged
+        fold_held = fold_held & ~flagged
         self.fold_bonus_mask.copy_(fold)
         self.successes += fold.long()
 
@@ -446,10 +465,8 @@ class ClothTask:
         self.nonfinite_envs.zero_()
 
         truncated = episode_length_buf >= max_episode_length
-        failed = fall | hand_far | nonfinite
-        if finger_penetrated is not None:
-            failed = failed | finger_penetrated
-        self._advance_gate(failed | fold | truncated, fold)
+        failed = fall | hand_far | nonfinite | flagged
+        self._advance_curricula(failed | fold | truncated, fold)
         self.termination_reasons = {
             "fall": fall,
             "hand_far": hand_far,
@@ -457,9 +474,8 @@ class ClothTask:
             "fold": fold,
             "fold_held": fold_held,
             "nonfinite": nonfinite,
+            **failures,
         }
-        if finger_penetrated is not None:
-            self.termination_reasons["finger_penetration"] = finger_penetrated
         if self.surface:
             # The old criterion, reported for comparison (not acted on).
             self.designated_folded = self.is_folded_designated(view)

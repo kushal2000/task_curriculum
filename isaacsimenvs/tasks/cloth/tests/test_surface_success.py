@@ -134,15 +134,15 @@ def test_gate_curriculum_advances_on_the_window_rate(cfg):
     task = _task(c, _flat())
     assert task.gate() == (0.12, 0.0)
     done = torch.ones(N, dtype=torch.bool)
-    task._advance_gate(done, torch.tensor([True, False, False]))
-    task._advance_gate(done, torch.tensor([True, False, False]))
-    assert task.gate_stage == 0 and abs(task.gate_last_rate - 2 / 6) < 1e-9
-    task._advance_gate(done, torch.tensor([True, True, False]))
-    task._advance_gate(done, torch.tensor([True, True, False]))
-    assert task.gate_stage == 1 and task.gate() == (0.06, 500.0)
+    task._advance_curricula(done, torch.tensor([True, False, False]))
+    task._advance_curricula(done, torch.tensor([True, False, False]))
+    assert task.gate_curriculum.stage == 0 and abs(task.gate_curriculum.last_rate - 2 / 6) < 1e-9
+    task._advance_curricula(done, torch.tensor([True, True, False]))
+    task._advance_curricula(done, torch.tensor([True, True, False]))
+    assert task.gate_curriculum.stage == 1 and task.gate() == (0.06, 500.0)
     for _ in range(6):
-        task._advance_gate(done, torch.ones(N, dtype=torch.bool))
-    assert task.gate_stage == 2 and task.extras["gate_max_in_place_dist"] == 0.02
+        task._advance_curricula(done, torch.ones(N, dtype=torch.bool))
+    assert task.gate_curriculum.stage == 2 and task.extras["gate_max_in_place_dist"] == 0.02
 
 
 def test_config_rejects_bad_gate(cfg):
@@ -229,3 +229,39 @@ def test_layered_fold_axis_y(cfg):
     task._update_surface(_view(goal), _steps(ref))
     assert torch.all(task.layered_dist < 1e-3)
 
+
+def test_off_table_curriculum_tightens_on_its_own_stages(cfg):
+    c = copy.deepcopy(cfg)
+    c.termination.sheet_off_table = True
+    tc = c.termination.off_table_curriculum
+    tc.overhang, tc.advance_rate, tc.window_episodes, tc.start_stage = [float("inf"), 0.05, 0.0], 0.5, 6, 0
+    task = _task(c, _flat())
+    assert task.off_table_overhang() == float("inf")
+    done = torch.ones(N, dtype=torch.bool)
+    for _ in range(2):
+        task._advance_curricula(done, torch.tensor([True, True, False]))
+    assert task.off_table_overhang() == 0.05 and task.extras["off_table_stage"] == 1.0
+    assert not task.gate_curriculum.on and "gate_stage" not in task.extras
+    for _ in range(2):
+        task._advance_curricula(done, torch.ones(N, dtype=torch.bool))
+    assert task.off_table_overhang() == 0.0
+    for _ in range(2):
+        task._advance_curricula(done, torch.ones(N, dtype=torch.bool))
+    assert task.off_table_curriculum.stage == 2  # the last stage holds
+
+
+def test_off_table_curriculum_off_means_no_overhang(cfg):
+    assert _task(copy.deepcopy(cfg), _flat()).off_table_overhang() == 0.0
+
+
+def test_config_rejects_bad_off_table_curriculum(cfg):
+    c = copy.deepcopy(cfg)
+    c.termination.sheet_off_table = True
+    c.termination.off_table_curriculum.overhang = [0.02, 0.05]  # loosens
+    with pytest.raises(ValueError):
+        c.termination.check()
+    c = copy.deepcopy(cfg)
+    c.termination.sheet_off_table = False
+    c.termination.off_table_curriculum.overhang = [0.05, 0.0]
+    with pytest.raises(ValueError):
+        c.termination.check()

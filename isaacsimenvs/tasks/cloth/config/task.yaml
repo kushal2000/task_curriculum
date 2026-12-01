@@ -97,11 +97,19 @@ common:
     table_reset_z: 0.38
     table_reset_z_range: 0.01
     table_object_z_offset: 0.25
+    init_sheet_on_table: false           # true: the whole sheet starts on the table (rigid only; on in `rigid`)
+    sheet_table_margin: 0.01             # that far inside the table's edges
 
   termination:
     success_steps: 1
     success: fold_error                  # fold_error | surface (mdp/surface_match.py)
     max_finger_penetration: 0.0          # > 0: a finger deeper than this inside a plate ends the episode as a failure (rigid only)
+    sheet_off_table: false               # true: any point of the sheet off the table top ends the episode as a failure (rigid only)
+    off_table_curriculum:                # empty list: off
+      overhang: []                       # per stage, m past the table's edges allowed (.inf: no end)
+      advance_rate: 0.5
+      window_episodes: 50000
+      start_stage: 0
     surface:
       ref_step: 12                       # the goal sheet frozen here (as the goal_fixed cloud)
       tolerance_frac: 0.1                # aligned two-sided max < 0.1 x the sheet's side
@@ -124,6 +132,10 @@ rigid:
     table_urdf: assets/urdf/table_fold_pool.urdf   # 0.6 x 0.4 m, wider in x only
   cloth:
     keypoint_tolerance: 0.015            # 1.5 cm at every sheet size
+  reset:
+    init_sheet_on_table: true
+  termination:
+    sheet_off_table: true                # any point of the sheet off the table top: failure
 
   # --- PhysX
   sim:

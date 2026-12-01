@@ -62,6 +62,10 @@ class ClothEnv(DirectRLEnv):
         self.backend = backend(cfg, self.robot_spec)
         if float(cfg.termination.max_finger_penetration) > 0.0 and not self.backend.measures_finger_penetration:
             raise ValueError(f"termination.max_finger_penetration: {backend.__name__} cannot measure finger penetration")
+        if cfg.termination.sheet_off_table and not self.backend.measures_off_table:
+            raise ValueError(f"termination.sheet_off_table: {backend.__name__} cannot test the sheet against the table")
+        if cfg.reset.init_sheet_on_table and not self.backend.places_sheet_on_table:
+            raise ValueError(f"reset.init_sheet_on_table: {backend.__name__} cannot fit the start onto the table")
         with self.backend.construction_context():
             super().__init__(cfg, render_mode, **kwargs)  # builds the scene (_setup_scene)
         self._check_env_order()
@@ -168,13 +172,21 @@ class ClothEnv(DirectRLEnv):
         state = self.sim_state()
         view = self.task.derive(state)
         self._step_state = (state, view)
-        max_penetration = float(self.cfg.termination.max_finger_penetration)
-        finger_penetrated = self.backend.finger_penetration() > max_penetration if max_penetration > 0.0 else None
         dones = self.task.compute_dones(
-            state, view, self.episode_length_buf, self.max_episode_length, finger_penetrated=finger_penetrated
+            state, view, self.episode_length_buf, self.max_episode_length, failures=self._backend_failures()
         )
         self.backend.add_termination_reasons(self.task.termination_reasons)
         return dones
+
+    def _backend_failures(self) -> dict[str, torch.Tensor]:
+        """The switched-on failure checks only the backend can make, reason -> (N,) bool."""
+        term = self.cfg.termination
+        failures = {}
+        if float(term.max_finger_penetration) > 0.0:
+            failures["finger_penetration"] = self.backend.finger_penetration() > float(term.max_finger_penetration)
+        if term.sheet_off_table:
+            failures["off_table"] = self.backend.sheet_off_table(self.task.off_table_overhang())
+        return failures
 
     def _get_rewards(self) -> torch.Tensor:
         state, view = self._step_state

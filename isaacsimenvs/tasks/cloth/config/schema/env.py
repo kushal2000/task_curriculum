@@ -188,6 +188,20 @@ class ResetCfg:
     table_reset_z_range: float = MISSING
     table_object_z_offset: float = MISSING
 
+    init_sheet_on_table: bool = MISSING
+    """Start the whole sheet on the table top, ``sheet_table_margin`` inside its edges
+    (``mdp/geometry/table_fit.py``): a heading at which the sheet cannot fit is redrawn among those at
+    which it can, and the centre is drawn in the part of its noise window (reach shift included)
+    where it fits. Without it a 30 cm sheet starts with about a third of its area off the 40 cm
+    table. Rigid backend only."""
+    sheet_table_margin: float = MISSING
+    """[m] how far inside the table's edges the sheet starts (``init_sheet_on_table``): room for the
+    landing, so ``termination.sheet_off_table`` does not end the episode before the robot acts."""
+
+    def check(self) -> None:
+        if float(self.sheet_table_margin) < 0.0:
+            raise ValueError(f"reset.sheet_table_margin must be >= 0, got {self.sheet_table_margin}")
+
 
 @configclass
 class SurfaceSuccessCfg:
@@ -231,6 +245,22 @@ class GateCurriculumCfg:
 
 
 @configclass
+class OffTableCurriculumCfg:
+    """``termination.sheet_off_table`` relaxed by stages (``ClothTask`` module doc): at stage ``k`` the
+    episode ends only once the sheet reaches more than ``overhang[k]`` past the table's edges. Empty
+    list: off (the sheet may not reach past them at all)."""
+
+    overhang: list[float] = MISSING
+    """Per stage [m], non-increasing; ``.inf``: no ``off_table`` end at that stage."""
+    advance_rate: float = MISSING
+    """Next stage once this share of a window's finished episodes ended on a fold."""
+    window_episodes: int = MISSING
+    """Finished episodes per window (over all envs)."""
+    start_stage: int = MISSING
+    """Stage at startup: a resumed run passes the stage it reached (logged as ``off_table_stage``)."""
+
+
+@configclass
 class TerminationCfg:
     """See ``ClothTask.compute_dones``. The episode length is ``episode_length_s``."""
 
@@ -255,6 +285,11 @@ class TerminationCfg:
     (reason ``finger_penetration``; a fold entered on that step does not count); 0 = off. Measured
     past the plate's contact shell, into the slab itself (``backends/rigid/penetration.py``). Rigid
     backend only."""
+    sheet_off_table: bool = MISSING
+    """End the episode as a failure once any point of the sheet is outside the table top in xy, at
+    any height (reason ``off_table``; a fold entered on that step does not count). Tested on every
+    plate's polygon vertices, the sheet's exact outline at its mid-plane. Rigid backend only."""
+    off_table_curriculum: OffTableCurriculumCfg = OffTableCurriculumCfg()
 
     def check(self) -> None:
         if float(self.max_finger_penetration) < 0.0:
@@ -266,6 +301,11 @@ class TerminationCfg:
             raise ValueError("termination.gate_curriculum: max_in_place_dist and slide_penalty_scale need one length")
         if (len(gc.max_in_place_dist) or float(self.max_in_place_dist) < float("inf")) and self.success != "surface":
             raise ValueError("termination.max_in_place_dist / gate_curriculum need success: surface")
+        overhang = [float(v) for v in self.off_table_curriculum.overhang]
+        if overhang and not self.sheet_off_table:
+            raise ValueError("termination.off_table_curriculum needs sheet_off_table: true")
+        if any(v < 0.0 for v in overhang) or any(b > a for a, b in zip(overhang, overhang[1:])):
+            raise ValueError(f"termination.off_table_curriculum.overhang must be >= 0 and non-increasing, got {overhang}")
 
 
 @configclass
@@ -462,6 +502,7 @@ class ClothEnvCfg(DirectRLEnvCfg):
         """The config as a whole, after every override (a configclass's ``__post_init__`` runs on the
         defaults, before task.yaml, recipes or the command line). ``ClothEnv`` calls it."""
         self.cloth.check()
+        self.reset.check()
         self.termination.check()
         if self.termination.success == "surface" and self.termination.surface.layered and self.cloth.resolution % 2 != 1:
             raise ValueError(f"termination.surface.layered needs an odd cloth.resolution (a crease row), got {self.cloth.resolution}")

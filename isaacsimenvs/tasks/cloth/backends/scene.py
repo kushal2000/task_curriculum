@@ -24,7 +24,23 @@ from isaaclab.sim.utils import get_current_stage
 from isaacsimenvs.robots import usd as robot_usd
 from isaacsimenvs.tasks.cloth.mdp.geometry.grid import half_mesh
 
-__all__ = ["setup_scene"]
+__all__ = ["setup_scene", "table_half_xy"]
+
+
+def table_half_xy(table_urdf: str) -> tuple[float, float]:
+    """The table top's half extents in x and y [m]: half its URDF's single collision box."""
+    import xml.etree.ElementTree as ET
+
+    from isaacsimenvs import REPO_ROOT
+
+    path = Path(table_urdf)
+    if not path.exists():
+        path = REPO_ROOT / table_urdf
+    boxes = ET.parse(path).getroot().findall("link/collision/geometry/box")
+    if len(boxes) != 1:
+        raise ValueError(f"{table_urdf}: expected one collision box, got {len(boxes)}")
+    size_x, size_y, _ = (float(v) for v in boxes[0].get("size").split())
+    return 0.5 * size_x, 0.5 * size_y
 
 
 def setup_scene(backend) -> None:

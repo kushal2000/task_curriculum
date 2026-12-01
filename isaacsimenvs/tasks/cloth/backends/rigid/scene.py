@@ -198,9 +198,15 @@ def install_pool(b) -> None:
     if b.env_shape_np is not None:
         shape_of = torch.as_tensor(b.env_shape_np, device=b.device)
         carried = shape_of.unsqueeze(0) == torch.arange(len(b.shapes), device=b.device).unsqueeze(1)
+    # Every plate's polygon vertices, padded (repeating the first) to one length across shapes: the
+    # sheet's exact outline, for the off-table test.
+    outlines = [fs.plate_outline_map(sh) for sh in b.shapes]
+    width = max(len(o) for o in outlines)
+    outlines = [o + [o[0]] * (width - len(o)) for o in outlines]
     pool = PlatePool(
         arts,
         mappings=[fs.grid_plate_map(sh, c.resolution) for sh in b.shapes],
+        outline=outlines,
         body_prefix=fsa.BODY_PREFIX,
         num_envs=b.num_envs,
         device=b.device,

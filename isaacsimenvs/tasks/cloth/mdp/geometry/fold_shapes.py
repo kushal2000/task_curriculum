@@ -61,6 +61,7 @@ __all__ = [
     "FoldShape",
     "HALF_FOLD",
     "grid_plate_map",
+    "plate_outline_map",
     "plate_mass_properties",
     "DESIGN_DIR",
     "load_design",
@@ -406,6 +407,14 @@ def grid_plate_map(
                 raise ValueError(f"{shape.name}: grid vertex {xy} is on no plate")
             out.append((owner, (xy[0], xy[1], 0.0)))
     return out
+
+
+def plate_outline_map(shape: FoldShape) -> list[tuple[str, tuple[float, float, float]]]:
+    """Every plate's polygon vertices, ``[(plate, local xyz)]`` in the same frame as
+    :func:`grid_plate_map` (mid-plane, ``z = 0``). The plates are convex, so these points bound the
+    sheet in any pose: the exact outline, where the grid may miss a crease end between its points.
+    A vertex shared by several plates is listed once per plate (they agree on its position)."""
+    return [(p.name, (float(x), float(y), 0.0)) for p in shape.plates for x, y in p.polygon]
 
 
 def plate_mass_properties(

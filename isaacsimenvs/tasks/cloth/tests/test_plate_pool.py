@@ -162,6 +162,31 @@ def test_a_half_folded_shape_reads_as_a_half_folded_sheet(pool_mod):
         torch.testing.assert_close(cloud[~moving], rest[~moving], atol=1e-6, rtol=0)
 
 
+def test_outline_is_every_plate_vertex_where_its_plate_carries_it(pool_mod):
+    """Half folded, each plate's polygon vertices read where that plate's own transform puts them,
+    padded rows included, for the active shape of each env."""
+    n = len(SHAPES)
+    angles = {s: {e: SHAPES[s].fold_angles(fs.HALF_FOLD) for e in range(n)} for s in range(n)}
+    arts = [_Art(sh, n, angles[s]) for s, sh in enumerate(SHAPES)]
+    outlines = [fs.plate_outline_map(sh) for sh in SHAPES]
+    width = max(len(o) for o in outlines)
+    padded = [o + [o[0]] * (width - len(o)) for o in outlines]
+    pool = pool_mod.PlatePool(
+        arts, mappings=[fs.grid_plate_map(sh, RES) for sh in SHAPES], outline=padded, body_prefix="slat_",
+        num_envs=n, device=torch.device("cpu"), park_local=_park(n), spawn_z=0.6, env_origins=_origins(n),
+    )
+    pool.active[:] = torch.arange(n)
+    got = pool.outline_positions()
+    for s, sh in enumerate(SHAPES):
+        tf = sh.transforms(sh.fold_angles(fs.HALF_FOLD))
+        want = []
+        for plate, (x, y, z) in padded[s]:
+            r, t = tf[plate]
+            want.append(np.asarray(r) @ np.array([x, y, z]) + np.asarray(t))
+        want = torch.tensor(np.array(want), dtype=torch.float32)
+        torch.testing.assert_close(got[s], want, atol=1e-6, rtol=0)
+
+
 def test_reset_places_the_active_shape_and_parks_the_rest(pool_mod):
     n = 4
     arts, pool = _pool(pool_mod, n)

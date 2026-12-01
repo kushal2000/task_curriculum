@@ -22,6 +22,7 @@ import torch
 from isaaclab.utils.math import quat_from_matrix
 
 from isaacsimenvs.tasks.cloth.backends.base import ClothBackend, reset_yaw
+from isaacsimenvs.tasks.cloth.backends.scene import table_half_xy
 from isaacsimenvs.tasks.cloth.backends.rigid import checks, contacts
 from isaacsimenvs.tasks.cloth.backends.rigid import scene as pool_scene
 from isaacsimenvs.tasks.cloth.backends.rigid.physx import DEFAULT_MU, size_gpu_buffers
@@ -30,6 +31,7 @@ from isaacsimenvs.tasks.cloth.backends.rigid.plasticity import HingePlasticity
 from isaacsimenvs.tasks.cloth.backends.rigid.randomization import PlateRandomization
 from isaacsimenvs.tasks.cloth.config.schema.rigid_cloth import CLOTH_FOLD_LIFT, RigidClothEnvCfg
 from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
+from isaacsimenvs.tasks.cloth.mdp.geometry import table_fit
 from isaacsimenvs.tasks.cloth.mdp.state import SheetLayout
 
 __all__ = ["RigidBackend"]
@@ -103,6 +105,10 @@ class RigidBackend(ClothBackend):
         self.plasticity: HingePlasticity | None = None
         self.penetration: FingerPenetration | None = None
         self._finger_link_names: list[str] | None = None
+        #: The table top's half extents (x, y) [m], centred on the env origin.
+        self.table_half = table_half_xy(cfg.assets.table_urdf)
+        if cfg.reset.init_sheet_on_table:
+            self._check_sheet_fits_table()
 
     # ------------------------------------------------------------------ construction
 
@@ -174,9 +180,66 @@ class RigidBackend(ClothBackend):
     def read_points(self) -> tuple[torch.Tensor, torch.Tensor]:
         return self.pool.positions(), self.pool.velocities()
 
+    places_sheet_on_table = True
+
     def write_sheet(self, env_ids: torch.Tensor, pose_w: torch.Tensor) -> None:
         yaw = pool_scene.goal_task_yaw(self, env_ids, reset_yaw(pose_w[:, 3:7]))
-        self.pool.place(env_ids, pose_w[:, :2], yaw)
+        xy_w = pose_w[:, :2]
+        if self.cfg.reset.init_sheet_on_table:
+            xy_w, yaw = self._fit_on_table(env_ids, xy_w, yaw)
+        self.pool.place(env_ids, xy_w, yaw)
+
+    def _fit_on_table(self, env_ids: torch.Tensor, xy_w: torch.Tensor, yaw: torch.Tensor):
+        """``reset.init_sheet_on_table``: the drawn start moved so the whole sheet lies on the table
+        (``table_fit.fit_start``). ``xy_w`` is world xy before the pool's reach shift, in and out."""
+        r = self.cfg.reset
+        n = env_ids.numel()
+        origin = self.scene.env_origins[env_ids, :2]
+        reach_shift = self.pool.centre_offset[env_ids, :2]
+        # The window the task drew the centre in (env frame): its noise box, or the pinned point.
+        if r.fixed_start_pose is not None:
+            lo = hi = torch.tensor(r.fixed_start_pose[:2], device=self.device).expand(n, 2)
+        else:
+            noise = torch.tensor([r.reset_position_noise_x, r.reset_position_noise_y], device=self.device)
+            lo, hi = -noise.expand(n, 2), noise.expand(n, 2)
+        centre, yaw = table_fit.fit_start(
+            xy_w - origin + reach_shift, lo + reach_shift, hi + reach_shift, yaw, self.env_size[env_ids],
+            half_x=self.table_half[0], half_y=self.table_half[1], margin=float(r.sheet_table_margin),
+            u=torch.rand(n, device=self.device),
+        )
+        return centre - reach_shift + origin, yaw
+
+    def _check_sheet_fits_table(self) -> None:
+        """Startup: every env's sheet fits on the table at some heading, and nothing else picks the
+        heading in a way the fit would undo."""
+        half_x, half_y = self.table_half
+        margin = float(self.cfg.reset.sheet_table_margin)
+        biggest = float(self.env_size_np.max())
+        if biggest > table_fit.max_fit_size(half_x, half_y, margin) + 1e-9:
+            raise ValueError(
+                f"reset.init_sheet_on_table: a {biggest * 100:.1f} cm sheet does not fit on the "
+                f"{2 * half_x * 100:.1f} x {2 * half_y * 100:.1f} cm table {margin * 1e3:.0f} mm inside its "
+                f"edges; lower fold_pool.size_range or the margin"
+            )
+        # Beyond this size some headings do not fit and are redrawn (table_fit._fit_yaw).
+        any_heading = 2.0 * (min(half_x, half_y) - margin) / 2.0 ** 0.5
+        sector = float(self.cfg.fold_pool.goal_task.sector_deg)
+        if biggest > any_heading and sector < 360.0:
+            raise NotImplementedError(
+                f"reset.init_sheet_on_table with fold_pool.goal_task.sector_deg {sector:g}: sheets above "
+                f"{any_heading * 100:.1f} cm get their heading redrawn, which would leave the sector"
+            )
+        if float(self.cfg.fold_pool.init_fold_prob) > 0.0:
+            print(
+                "[rigid_cloth] WARNING reset.init_sheet_on_table fits the FLAT sheet; a partly folded start "
+                "with a flap longer than what it folds over can still reach past the table",
+                flush=True,
+            )
+        print(
+            f"[rigid_cloth] sheet starts on the {2 * half_x * 100:.1f} x {2 * half_y * 100:.1f} cm table, "
+            f"{margin * 1e3:.0f} mm inside; headings redrawn above {any_heading * 100:.1f} cm",
+            flush=True,
+        )
 
     def observed_goal_quat(self, rot: torch.Tensor) -> torch.Tensor:
         # Isaac Lab 2.3's helper is wxyz; hand the task the (x, y, z, w) relabelling Newton does.
@@ -218,6 +281,12 @@ class RigidBackend(ClothBackend):
 
     def finger_penetration(self) -> torch.Tensor:
         return self.penetration.read()
+
+    measures_off_table = True
+
+    def sheet_off_table(self, overhang: float = 0.0) -> torch.Tensor:
+        xy = self.pool.outline_positions()[..., :2] - self.scene.env_origins[:, None, :2]
+        return table_fit.off_table(xy, half_x=self.table_half[0] + overhang, half_y=self.table_half[1] + overhang)
 
     # ------------------------------------------------------------------ the pool's articulations
 

@@ -6,7 +6,8 @@ them) or, with ``fold_pool.one_shape_per_env``, just one.
 
 :class:`PlatePool` reads the ``resolution x resolution`` grid of the ACTIVE shape from its body poses
 (``fold_shapes.grid_plate_map``) -- the points the task scores, the same layout for every shape --
-and writes resets: the active shape placed, the rest parked.
+and writes resets: the active shape placed, the rest parked. Given ``outline`` it also reads the
+active shape's plate polygon vertices (:meth:`PlatePool.outline_positions`), the sheet's exact outline.
 
 Isaac Lab 2.3 on PhysX: wxyz quaternions on reads and writes; ``write_joint_state_to_sim`` takes
 ``env_ids`` normally. The read layout is still MEASURED at startup (``detect_quat_layout``); the
@@ -63,7 +64,9 @@ class PlatePool:
     """Every pool shape's articulation in every env, presented as one sheet per env.
 
     ``mappings[s]`` is ``fold_shapes.grid_plate_map(shapes[s], resolution)`` -- the same ordering
-    for every shape, so the grid has one layout whatever shape an env is running. ``park_local`` is
+    for every shape, so the grid has one layout whatever shape an env is running. ``outline[s]``
+    (optional) lists shape ``s``'s plate polygon vertices the same way, ``[(plate, local xyz)]``,
+    padded to one length across shapes. ``park_local`` is
     ``(S, 3)``: where each shape hovers when parked, relative to its env origin -- far from
     everything in the env and from each other (worlds never collide, so not from OTHER envs).
     """
@@ -82,6 +85,7 @@ class PlatePool:
         spawn_z: float,
         env_origins,
         carried: torch.Tensor | None = None,
+        outline=None,
     ) -> None:
         if len(articulations) != len(mappings):
             raise ValueError("one grid mapping per articulation")
@@ -98,6 +102,15 @@ class PlatePool:
             [[pt for _, pt in m] for m in mappings], device=device, dtype=torch.float32
         )
         self._num_particles = self._local.shape[1]
+        self._outline = outline
+        self._outline_local = None
+        self._outline_idx: list[torch.Tensor] | None = None
+        if outline is not None:
+            if len(outline) != len(mappings) or len({len(o) for o in outline}) != 1:
+                raise ValueError("outline: one vertex list per shape, all of one length")
+            self._outline_local = torch.tensor(
+                [[pt for _, pt in o] for o in outline], device=device, dtype=torch.float32
+            )
         # Per-env in-plane size factor: each env's sheets were built at their own size, so the grid
         # point attached to a plate sits at the scaled position in that plate's frame. (N, 1, 3) so
         # it broadcasts over the grid.
@@ -247,24 +260,27 @@ class PlatePool:
         self._quat_layout_scores = scores
         return best
 
-    def _resolve_bodies(self) -> list[torch.Tensor]:
-        """Per shape, grid vertex -> body index in THAT articulation, by name, on first use.
-
-        Deferred and by name: an articulation has no ``body_names`` until the scene is played, and
-        the solver's body order need not be the file's.
-        """
-        if self._body_idx is not None:
-            return self._body_idx
+    def _body_indices(self, mappings) -> list[torch.Tensor]:
+        """Per shape, point -> body index in THAT articulation, by plate name."""
         out = []
-        for art, mapping in zip(self._arts, self._mappings):
+        for art, mapping in zip(self._arts, mappings):
             names = list(art.body_names)
             want = [self._prefix + plate for plate, _ in mapping]
             missing = sorted(set(want) - set(names))
             if missing:
                 raise RuntimeError(f"articulation is missing plates {missing}; has {names}")
             out.append(torch.tensor([names.index(w) for w in want], device=self._device))
-        self._body_idx = out
         return out
+
+    def _resolve_bodies(self) -> list[torch.Tensor]:
+        """Per shape, grid vertex -> body index in THAT articulation, by name, on first use.
+
+        Deferred and by name: an articulation has no ``body_names`` until the scene is played, and
+        the solver's body order need not be the file's.
+        """
+        if self._body_idx is None:
+            self._body_idx = self._body_indices(self._mappings)
+        return self._body_idx
 
     def _pose(self, art) -> tuple[torch.Tensor, torch.Tensor]:
         data = art.data
@@ -277,13 +293,30 @@ class PlatePool:
             pos, quat = to_torch(pos), to_torch(quat)
         return pos, _sim_quat_to_wxyz(quat, self._quat_layout)
 
+    def _attached(self, s: int, idx: torch.Tensor, local: torch.Tensor) -> torch.Tensor:
+        """``(num_envs, K, 3)``: points ``local`` (K, 3, sheet frame at the nominal size) carried by
+        bodies ``idx`` of shape ``s``, in every env, at each env's size (zero where not carried)."""
+        pos, quat = self._pose(self._arts[s])
+        local = local.unsqueeze(0) * self._scale3[self.members(s)]
+        return self._full(s, pos[:, idx, :] + _quat_apply(quat[:, idx, :], local))
+
     def shape_positions(self, s: int) -> torch.Tensor:
         """``(num_envs, P, 3)`` grid of shape ``s`` in every env, active or not (zero where an env
         does not carry it)."""
-        idx = self._resolve_bodies()[s]
-        pos, quat = self._pose(self._arts[s])
-        local = self._local[s].unsqueeze(0) * self._scale3[self.members(s)]
-        return self._full(s, pos[:, idx, :] + _quat_apply(quat[:, idx, :], local))
+        return self._attached(s, self._resolve_bodies()[s], self._local[s])
+
+    def outline_positions(self) -> torch.Tensor:
+        """``(num_envs, V, 3)``: the ACTIVE shape's plate polygon vertices (``outline``), world."""
+        if self._outline_local is None:
+            raise RuntimeError("PlatePool was built without an outline")
+        if self._outline_idx is None:
+            self._outline_idx = self._body_indices(self._outline)
+        out = None
+        for s in range(self.num_shapes):
+            p = self._attached(s, self._outline_idx[s], self._outline_local[s])
+            sel = (self.active == s).view(-1, 1, 1)
+            out = p if out is None else torch.where(sel, p, out)
+        return out
 
     def positions(self) -> torch.Tensor:
         """``(num_envs, P, 3)``: each env's ACTIVE shape. Every shape is evaluated and selected --
