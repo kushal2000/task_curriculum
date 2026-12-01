@@ -23,7 +23,19 @@ from isaaclab.utils import configclass
 
 from .play_env_cfg import AssetsCfg, DomainRandomizationCfg, PlayEnvCfg, ResetCfg
 
-__all__ = ["PlayPCEnvCfg", "PointCloudCfg"]
+__all__ = ["PlayPCEnvCfg", "PointCloudCfg", "RIGHT_CAMERAS"]
+
+#: The right camera's calibrations, ``T_base_cam`` in the robot base frame: (optical centre, rotation
+#: row-major, columns = the camera's x right / y down / z forward). The left camera is
+#: left_camera_nov7.json throughout (cloth/perception/pointcloud.py).
+RIGHT_CAMERAS: dict[str, tuple[tuple[float, float, float], tuple[float, ...]]] = {
+    # right_camera_nov10.json (PointCloudSetup's default camera B)
+    "nov10": ((-0.5352, -0.9046, 0.8636),
+              (0.37935, -0.59643, 0.70736, -0.92303, -0.19097, 0.33399, -0.06412, -0.77962, -0.62297)),
+    # right_camera_nov30_4pm.json (recalibrated 2026-11-30): 2.1 cm and 1.3 deg from nov10
+    "nov30": ((-0.5348, -0.9155, 0.8813),
+              (0.3881, -0.6097, 0.69112, -0.91895, -0.19902, 0.34047, -0.07003, -0.76724, -0.63752)),
+}
 
 
 @configclass
@@ -59,6 +71,8 @@ class PointCloudCfg:
     # cameras sit where they are and each camera's cloud is not shifted or turned: no cam_pos_noise /
     # calib_* (the cloth students' version C has +-5 cm / +-1.5 cm / 2 deg, a cloud bias as large as
     # this task's 1.5 cm success threshold against a clean goal cloud). Depth noise, drops, delay stay.
+    right_camera: str = "nov10"
+    """The right camera's (camera B's) extrinsics: a key of ``RIGHT_CAMERAS``."""
     cam_pos_noise: tuple[float, float, float] = (0.0, 0.0, 0.0)
     calib_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
     calib_rot_deg: float = 0.0
@@ -136,6 +150,11 @@ class PCRealResetCfg(PCResetCfg):
 
 
 @configclass
+class PCRealPointCloudCfg(PointCloudCfg):
+    right_camera: str = "nov30"
+
+
+@configclass
 class PlayPCRealEnvCfg(PlayPCEnvCfg):
     """``PlayPCEnvCfg`` on the cloth tasks' robot and table (Yibo's fold policies), exactly: the real joint
     limits, ``table_fold_pool.urdf`` and the robot placed relative to it as in cloth/config/task.yaml --
@@ -146,6 +165,10 @@ class PlayPCRealEnvCfg(PlayPCEnvCfg):
     assets: PCRealAssetsCfg = PCRealAssetsCfg()
     reset: PCRealResetCfg = PCRealResetCfg()
     robot_root_pos: tuple[float, float, float] = (0.0, 0.8, -0.05)
+    # 2026-12-01: the identified hand and the recalibrated right camera (old runs: hand_sysid=false,
+    # pointcloud.right_camera=nov10).
+    hand_sysid: bool = True
+    pointcloud: PointCloudCfg = PCRealPointCloudCfg()
 
 
 @configclass
@@ -168,7 +191,7 @@ class PCCleanDomainRandomizationCfg(PCDomainRandomizationCfg):
 
 
 @configclass
-class PCCleanPointCloudCfg(PointCloudCfg):
+class PCCleanPointCloudCfg(PCRealPointCloudCfg):
     visibility: bool = False
     depth_noise_std_range: tuple[float, float] = (0.0, 0.0)
     drop_prob_range: tuple[float, float] = (0.0, 0.0)

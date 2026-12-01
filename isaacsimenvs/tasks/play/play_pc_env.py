@@ -34,7 +34,7 @@ from isaacsimenvs.tasks.cloth.perception import robot_surface
 from isaacsimenvs.tasks.cloth.perception.pointcloud import PointCloud, PointCloudSetup
 
 from .play_env import PlayEnv
-from .play_pc_env_cfg import PlayPCEnvCfg
+from .play_pc_env_cfg import RIGHT_CAMERAS, PlayPCEnvCfg
 from .utils.object_surface import EnvShapes, ShapeBank, matrix_from_quat
 from .utils.obs_utils import _episode_start, _keypoints_world, _stack_obs_dict, compute_obs_dim
 
@@ -101,6 +101,7 @@ class PlayPCEnv(PlayEnv):
             cam_pos_noise=tuple(pc.cam_pos_noise), calib_xyz=tuple(pc.calib_xyz), calib_rot_deg=float(pc.calib_rot_deg),
             depth_noise_std_range=tuple(pc.depth_noise_std_range), drop_prob_range=tuple(pc.drop_prob_range),
             delay_max=int(pc.delay_max),
+            cam_b_base=RIGHT_CAMERAS[pc.right_camera][0], cam_b_rot=RIGHT_CAMERAS[pc.right_camera][1],
         )
         cams = torch.stack((torch.as_tensor(setup.cam_a_base), torch.as_tensor(setup.cam_b_base))) + root
         rots = torch.tensor([setup.cam_a_rot, setup.cam_b_rot], dtype=torch.float32).view(2, 3, 3)

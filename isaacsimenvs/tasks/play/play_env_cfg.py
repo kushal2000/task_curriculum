@@ -624,6 +624,9 @@ class PlayEnvCfg(DirectRLEnvCfg):
     # moving the table and what sits on it. The observed palm_pos is expressed as if
     # the base were at Play's position (obs_utils.PLAY_ROBOT_ROOT_POS), i.e. in the robot's frame.
     robot_root_pos: tuple[float, float, float] = (0.0, 0.8, 0.0)
+    # The real right Wuji hand's identified joint dynamics (robots.with_sysid: armature, Coulomb and
+    # viscous friction, passive spring, 1.0 A torque limit), as the cloth tasks' hand_sysid.
+    hand_sysid: bool = False
 
     # --- DirectRLEnvCfg required fields ---
     decimation: int = 2  # 2 physics substeps per policy step
