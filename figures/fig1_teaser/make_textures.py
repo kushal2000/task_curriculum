@@ -1,6 +1,6 @@
 """The render textures, from the photo scans in assets/fabric_textures and the oak in assets/textures:
 
-    python experiments/dec03_fig1_render/make_textures.py      # -> outputs/renders/fig1/tex/{denim,towel,cotton,napkin,oak}.png
+    python figures/fig1_teaser/make_textures.py      # -> outputs/figures/fig1_teaser/tex/{denim,towel,cotton,napkin,oak}.png
 
 Each scan is a 10 cm crop (the simulated sheet's size), so one texture repeat = one sheet. Denim keeps its own
 colour; the other three keep only their weave (luminance, normalised) and are recoloured here. Cycles has no
@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "assets/fabric_textures"
-OUT = ROOT / "outputs/renders/fig1/tex"
+OUT = ROOT / "outputs/figures/fig1_teaser/tex"
 #: fabric -> (scan, sRGB tint, weave contrast); denim is used as photographed
 TINTS = {"towel": ("terry_cloth", (236, 229, 214), 0.9),
          "cotton": ("stretch_poplin", (150, 172, 128), 0.7),

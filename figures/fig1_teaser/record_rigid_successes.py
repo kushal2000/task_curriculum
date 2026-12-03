@@ -1,8 +1,8 @@
 """Record SUCCESSFUL episodes of a point-cloud policy on the rigid plates, many envs at once, no camera.
 
-    .venv_isaacsim/bin/python experiments/dec03_fig1_render/record_rigid_successes.py --headless \
+    .venv_isaacsim/bin/python figures/fig1_teaser/record_rigid_successes.py --headless \
         --checkpoint <student or pc-RL .pth> --experiment isaacsimenvs/tasks/cloth/config/runs/flaps_finetune.yaml \
-        --num_envs 64 --want 3 --out outputs/renders/flaps_success [hydra overrides]
+        --num_envs 64 --want 3 --out outputs/figures/fig1_teaser/rigid [hydra overrides]
 
 Every env is recorded every step (robot bodies, plates, the sheet's grid, the goal; env-relative), like
 render_rigid_cloth.py's env 0; an episode that ends in ``fold_held`` is written as an .npz in the same format, for

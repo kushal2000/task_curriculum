@@ -1,4 +1,4 @@
-# Rendering assets: paper Fig. 1 stills
+# Fig. 1 (teaser): train on rigid plates, fold deformable cloth
 
 Path-traced stills of the Flexiv arm + Wuji hand folding cloth (VBD on Newton) and rigid hinged plates (PhysX),
 drawn in Blender Cycles from recorded rollouts. Nothing is simulated at render time: a recording (`.npz`) holds
@@ -11,7 +11,7 @@ every robot link pose, the sheet's vertices (or the plates' poses) and the table
 | `render_blender.py` | the renderer: spec JSON -> PNGs (Cycles, OptiX/CUDA GPU, CPU fallback) |
 | `make_spec.py` | builds a spec: recordings (+ texture), frames, camera, size, samples |
 | `make_textures.py` | render textures from `assets/fabric_textures` (photo scans, CC0) and `assets/textures/oak.png` |
-| `visual_wuji.npz` | Flexiv + Wuji visual meshes, one per link frame (decimated; `build_visual_cache.py` in `../nov25_better_rigidcloth/eval/` rebuilds it from the URDF) |
+| `visual_wuji.npz` | Flexiv + Wuji visual meshes, one per link frame (decimated; `build_visual_cache.py` in `experiments/nov25_better_rigidcloth/eval/` rebuilds it from the URDF) |
 | `recordings/` | the 9 episodes behind the Fig. 1 draft: 4 VBD fabrics + 5 rigid-plate successes |
 | `record_vbd.sbatch` | record new VBD episodes: 4 fabrics x 4 headings (`render_vbd.py --record`) |
 | `record_rigid_successes.{py,sbatch}` | record successful rigid-plate episodes (Isaac Sim container) |
@@ -23,16 +23,17 @@ Blender's Python module, in its own venv (Python 3.11; the wheel runs on the Roc
 ```bash
 uv venv --python 3.11 venv_bpy && uv pip install --python venv_bpy/bin/python "bpy==4.2.*" numpy pillow
 export BPY_PYTHON=$PWD/venv_bpy/bin/python
-python experiments/dec03_fig1_render/make_textures.py      # any Python with numpy + pillow
+python figures/fig1_teaser/make_textures.py      # any Python with numpy + pillow
 ```
 
 ## Render
 
 ```bash
-D=experiments/dec03_fig1_render; T=outputs/renders/fig1/tex
-python $D/make_spec.py outputs/renders/fig1/spec.json --frames 179,-1 --w 1200 --h 900 --spp 256 \
+mkdir -p outputs/figures/fig1_teaser      # slurm writes its log here
+D=figures/fig1_teaser; T=outputs/figures/fig1_teaser/tex
+python $D/make_spec.py outputs/figures/fig1_teaser/spec.json --frames 179,-1 --w 1200 --h 900 --spp 256 \
     $D/recordings/denim_64live.npz=$T/denim.png $D/recordings/rigid_plates_4.npz
-sbatch $D/render_blender.sbatch $PWD/outputs/renders/fig1/spec.json      # or: $BPY_PYTHON $D/render_blender.py <spec>
+sbatch $D/render_blender.sbatch $PWD/outputs/figures/fig1_teaser/spec.json      # or: $BPY_PYTHON $D/render_blender.py <spec>
 ```
 
 A rigid recording takes no texture. A quick look runs on a login node's CPU at `--w 160 --h 120 --spp 4`
@@ -52,7 +53,7 @@ Knobs:
 ## Record new episodes
 
 ```bash
-CKPT=<policy.pth> TAG=<name> NUM_ENVS=32 SEED=2 sbatch experiments/dec03_fig1_render/record_vbd.sbatch
+CKPT=<policy.pth> TAG=<name> NUM_ENVS=32 SEED=2 sbatch figures/fig1_teaser/record_vbd.sbatch
 ```
 
 Array task k records fabric `(denim, towel, cotton, napkin)[k]` at pinned heading `(180, 0, 270, 90)[k]` (protocol.py's

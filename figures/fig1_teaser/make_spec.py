@@ -1,7 +1,7 @@
 """Write a render_blender.py spec: candidate frames of recordings, each framed on its sheet and hand.
 
-    python experiments/dec03_fig1_render/make_spec.py out.json --n 6 --w 640 --h 480 --spp 64 rec.npz[=texture.png] ...
-    python experiments/dec03_fig1_render/make_spec.py out.json --frames 40,-1 ... (explicit frames; negative = from the end)
+    python figures/fig1_teaser/make_spec.py out.json --n 6 --w 640 --h 480 --spp 64 rec.npz[=texture.png] ...
+    python figures/fig1_teaser/make_spec.py out.json --frames 40,-1 ... (explicit frames; negative = from the end)
 """
 import argparse
 import json
@@ -24,7 +24,7 @@ p.add_argument("--view", type=float, nargs=3, default=(0.8, -0.35, 0.75),
                help="camera direction from the target; the default (robot's right, raised) keeps the hand off the sheet")
 p.add_argument("--focal", type=float, default=40.0)
 p.add_argument("--visual", default=str(HERE / "visual_wuji.npz"))
-p.add_argument("--dir", default=str(ROOT / "outputs/renders/fig1/stills"))
+p.add_argument("--dir", default=str(ROOT / "outputs/figures/fig1_teaser/stills"))
 a = p.parse_args()
 view = np.asarray(a.view) / np.linalg.norm(a.view)
 shots = []

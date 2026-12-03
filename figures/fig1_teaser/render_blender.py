@@ -2,7 +2,7 @@
 record_successes.py .npz) with the Flexiv + Wuji visual meshes, an oak table, a pale studio floor, textured cloth or
 PLA plates. Spec from make_spec.py (README.md has the setup):
 
-    $BPY_PYTHON experiments/dec03_fig1_render/render_blender.py spec.json
+    $BPY_PYTHON figures/fig1_teaser/render_blender.py spec.json
 
 Isaac Sim's RTX renderer segfaults at startup in the container on this cluster (rtx.scenedb, L40S and A100), so
 the stills are drawn here. No physics runs: every pose is the recording's. Positions are metres, env-local.
@@ -21,7 +21,7 @@ from mathutils import Vector
 
 spec = json.loads(Path(sys.argv[1]).read_text())
 ROOT = Path(__file__).resolve().parents[2]
-TEX = ROOT / "outputs/renders/fig1/tex"  # make_textures.py
+TEX = ROOT / "outputs/figures/fig1_teaser/tex"  # make_textures.py
 PLATE_BLUE, PLATE_ORANGE = (0.30, 0.52, 0.80), (0.95, 0.47, 0.12)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)

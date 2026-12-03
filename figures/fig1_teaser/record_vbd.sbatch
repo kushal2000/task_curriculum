@@ -7,16 +7,16 @@
 #SBATCH --time=01:00:00
 #SBATCH --no-requeue
 #SBATCH --array=0-3
-#SBATCH --output=outputs/renders/fig1/slurm_vbd_%A_%a.out
+#SBATCH --output=outputs/figures/fig1_teaser/slurm_vbd_%A_%a.out
 # Figure 1: VBD (Newton) recordings of one policy folding four fabrics, one pinned heading each.
-#   CKPT=<.pth> TAG=<name> sbatch experiments/dec03_fig1_render/record_vbd.sbatch   (from the repo root)
-# -> outputs/renders/fig1/<TAG>/<fabric>_yaw<deg>/vbd_seed*_env*_<outcome>.npz (render_vbd.py --record, no video)
+#   CKPT=<.pth> TAG=<name> sbatch figures/fig1_teaser/record_vbd.sbatch   (from the repo root)
+# -> outputs/figures/fig1_teaser/<TAG>/<fabric>_yaw<deg>/vbd_seed*_env*_<outcome>.npz (render_vbd.py --record, no video)
 set -uo pipefail
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 F=(denim towel cotton napkin); Y=(180 0 270 90)
 FAB=${F[$SLURM_ARRAY_TASK_ID]}; export PINNED_YAW_DEG=${Y[$SLURM_ARRAY_TASK_ID]}
 CKPT=${CKPT:?CKPT=<checkpoint>}; TAG=${TAG:-$(basename "$(dirname "$CKPT")")}
-OUT=outputs/renders/fig1/$TAG/${FAB}_yaw$PINNED_YAW_DEG; mkdir -p "$OUT"
+OUT=outputs/figures/fig1_teaser/$TAG/${FAB}_yaw$PINNED_YAW_DEG; mkdir -p "$OUT"
 export PYTHONUNBUFFERED=1 TORCHDYNAMO_DISABLE=1 PYGLET_HEADLESS=1
 [[ -d /orcd/scratch/orcd/011/hglin/isaac_assets/6.1/Isaac ]] && export ISAACSIM_ASSET_ROOT=/orcd/scratch/orcd/011/hglin/isaac_assets/6.1
 export PYTHONPATH="$PWD:$PWD/rl_games${PYTHONPATH:+:$PYTHONPATH}"
