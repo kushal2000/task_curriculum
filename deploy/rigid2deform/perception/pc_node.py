@@ -23,12 +23,10 @@ freezes, click once on the half that folds over, SPACE accepts.
   goal   the goal, synthesised from the flat cloth as training does (the stationary half's rectangle, both
          layers in one) -> goal_xyz (192, 3), goal_corners (4, 3)
 
-A camera in perception.pointcloud.remote is on another computer: perception/pc_remote_node.py there does
-steps 1-6 (and one point per voxel) on its GPU and sends its points and colour image here, the frame time on
-this computer's clock; here it is a RemoteCamera, merged with the others as below.
-
-Then each step (at most perception.pointcloud.rate_hz, waiting for a new frame of the first camera), for each
-camera's newest frameset:
+Then each step (at most perception.pointcloud.rate_hz: on a new frame of whichever camera brings the cameras'
+newest frames within half a frame period of each other; main()'s gpu_stage), for each camera's newest frameset,
+step 1 on the GPU for both cameras at once in one thread, steps 2-8 and the send in another (the next step's
+step 1 runs meanwhile):
   1. depth: raw = the camera's own (through raw_filters) | foundationstereo = FoundationStereo on its IR
      pair, at the engine's size
   2. drop invalid pixels and flying ones (a neighbour more than edge_jump_m nearer / further)
@@ -103,8 +101,10 @@ TABLE_Z_BASE = TABLE_Z_ENV - ROOT_ENV[2]   # 0.33: training's table top above th
 REPORT_EVERY_S = 5.0
 STAGES = ("depth", "points", "colour", "merge", "robot", "cluster")
 MAX_JOINT_GAP_S = 0.05     # manipuland_only: the joint_state used for a frame is at most this far from its time
-FS_LOCK = threading.Lock()  # FoundationStereo: one camera at a time (merged_voxels runs them in threads)
-CAMERA_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pc_camera")   # numpy / cv2 free the GIL
+CAMERA_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pc_camera")   # steps 2-6: numpy / cv2 free the GIL
+# step 1, the cameras at once: each crop engine has its own context and stream; on the 5090 both crops together
+# take 13.1 ms, one after the other 16.4 (Dec 3). Its own threads: the CPU stage's never wait for them
+GPU_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pc_gpu")
 SAME_POSE_RAD = 2e-3       # two frames' joint states closer than this (<= ~2 mm at the fingertips): one pose
 JOINT_HISTORY = 400        # joint_states kept (2 s at robot.py's 200 Hz): the frames are ~50-100 ms old
 
@@ -185,7 +185,7 @@ class CloudCamera:
         if self.fs is None:
             depth, K = frame.depth, self.dev.K_depth
         else:
-            with FS_LOCK:                              # one GPU for both cameras' threads
+            with self.fs.lock:                         # cameras sharing one engine (no crop) take turns
                 depth, K = self.fs(frame.ir1, frame.ir2, self.dev.K_depth, self.dev.baseline)
         times["depth"] = times.get("depth", 0.0) + time.perf_counter() - t0
         return depth, K
@@ -239,13 +239,19 @@ class CloudCamera:
 
 
 def merged_voxels(cams: list, frames: list, voxel_m: float, times: dict,
-                  counts: dict) -> tuple[np.ndarray, np.ndarray]:
+                  counts: dict, depths: list | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Every camera's points of these framesets (steps 1-6, the cameras in parallel threads), together, one
     per voxel: (N, 3) float32, and (N,) uint8 which cameras have a point in the voxel (bit i = cams[i]: 1 the
     first only, 2 the second only, 3 both). times: each stage's time summed over the cameras (so more than
-    the wall time)."""
+    the wall time). depths: each camera's step 1 already done ((depth, K), cam.depth): steps 2-6 only."""
     cam_times = [{} for _ in cams]                     # one dict per thread, added up after
-    results = list(CAMERA_POOL.map(lambda i: cams[i].points(frames[i], cam_times[i]), range(len(cams))))
+
+    def one(i: int):
+        if depths is None:
+            return cams[i].points(frames[i], cam_times[i])
+        return cams[i].points_of(frames[i], *depths[i], cam_times[i])
+
+    results = list(CAMERA_POOL.map(one, range(len(cams))))
     parts = []
     for cam, (pts, c), t in zip(cams, results, cam_times):
         parts.append(pts)
@@ -261,6 +267,30 @@ def merged_voxels(cams: list, frames: list, voxel_m: float, times: dict,
         start += len(part)
     times["merge"] = times.get("merge", 0.0) + time.perf_counter() - t0
     return vox, src
+
+
+class LatestSlot:
+    """One item between two threads: put() never waits and replaces an item not yet taken (counted in
+    dropped); take() waits up to timeout for one (None if none came)."""
+
+    def __init__(self) -> None:
+        self._cv = threading.Condition()
+        self._item = None
+        self.dropped = 0
+
+    def put(self, item) -> None:
+        with self._cv:
+            if self._item is not None:
+                self.dropped += 1
+            self._item = item
+            self._cv.notify()
+
+    def take(self, timeout: float):
+        with self._cv:
+            if self._item is None:
+                self._cv.wait(timeout)
+            item, self._item = self._item, None
+            return item
 
 
 def near_largest(p: np.ndarray, link_m: float, margin_m: float, min_frac: float) -> np.ndarray:
@@ -366,19 +396,11 @@ def main() -> None:
     mode = cloud_mode(resolve(cfg))
     if mode is None:
         raise SystemExit(f"[pc_node] mode={cfg.mode} is not a point-cloud mode (pc_label | pc_goal)")
-    from deploy.rigid2deform.perception.pc_remote_node import RemoteCamera, remote_cameras   # imports this module
     depth = str(pc.depth)
     names = config_cameras(cfg)
-    remote = {n: a for n, a in remote_cameras(cfg).items() if n in names}
     fs_cache: dict = {}
-    cams = [RemoteCamera(n, repo_path(pc.extrinsics[n]), cfg, *remote[n]) if n in remote else
-            CloudCamera(repo_path(pc.extrinsics[n]), depth, cfg, camera_fs(cfg, n, fs_cache)) for n in names]
+    cams = [CloudCamera(repo_path(pc.extrinsics[n]), depth, cfg, camera_fs(cfg, n, fs_cache)) for n in names]
     for n, c in zip(names, cams):
-        if n in remote:
-            print(f"[pc_node] {n} camera: {c.dev.name} {c.dev.serial} ({c.name}) on {remote[n][0]}: its points from "
-                  f"pc_remote_node.py there, depth {depth}; clock {1000 * c.dev.offset:+.2f} ms there (ping "
-                  f"{1000 * c.dev.rtt:.2f} ms)", flush=True)
-            continue
         print(f"[pc_node] {n} camera: {c.dev.name} {c.dev.serial} ({c.name}): {p.camera_width}x{p.camera_height} at "
               f"{p.camera_fps} fps, depth {depth}"
               + (f" (filters {list(pc.raw_filters) or 'none'})" if c.fs is None else
@@ -400,7 +422,6 @@ def main() -> None:
     cluster_link = float(pc.get("cluster_link_m", 0.02))
     cluster_min_frac = float(pc.get("cluster_min_frac", 0.1))
 
-
     try:
         ref = pc_ref_goal.pick(cams[0], cams, lambda frames: merged_voxels(cams, frames, voxel_m, {}, {})[0],
                                    cfg, mode, rng)
@@ -413,22 +434,71 @@ def main() -> None:
     ref_fields = ref.fields()
     print(f"[pc_node] {ref.summary()}", flush=True)
 
-    seq, last_t, t_image = 0, None, 0.0
+    seq, t_image = 0, 0.0
     report = new_report()
     print(f"[pc_node] point_cloud on port {cfg.bus[CLOUD_PORT]}, at most {pc.rate_hz:g} Hz, "
           f"{N_POINTS} points from camera(s) {', '.join(names)}, voxel {1000 * pc.voxel_m:g} mm"
           + (f", the cloth alone (black points and those within {1000 * remove_robot.margin:g} mm of the hand / "
              f"{1000 * remove_robot.arm_margin:g} mm of the arm dropped)" if remove_robot else ", robot points kept") + ". Ctrl-C stops.", flush=True)
+
+    # two stages, each at its own pace: a thread takes every camera's newest frameset through step 1
+    # (FoundationStereo, the GPU: both cameras' crops at once, ~13 ms on the 5090), this one takes the newest of
+    # those through steps 2-8 and the send (the CPU). Between them one slot: the newest depths replace ones not
+    # yet taken (dropped, counted in the report).
+    # When: the cameras are not synchronised (each frame arrives at its own phase of the 1 / camera_fps
+    # cycle). A cloud starts on a new frame of any camera whose newest frames are then within half a cycle
+    # of each other: once a cycle, on the camera that makes the other's frame the freshest (the older frame
+    # <= 8.3 ms older at 60 fps, ~4 on average; always the first camera: 0-16.7, ~8). Waited a whole cycle
+    # with something new (the phases right at half a cycle, a camera stalled): it starts anyway
+    slot, stop = LatestSlot(), threading.Event()
+    frame_dt = 1.0 / float(p.camera_fps)
+
+    def gpu_stage() -> None:
+        used, t_next = None, 0.0
+        try:
+            while not stop.is_set():
+                time.sleep(max(0.0, t_next - time.perf_counter()))     # at most rate_hz
+                t_new = None
+                while not stop.is_set():
+                    frames = [c.dev.latest() for c in cams]
+                    ts = [f.t for f in frames]
+                    if ts != used:                                      # a new frame of some camera
+                        t_new = t_new or time.perf_counter()
+                        if (max(ts) - min(ts) <= 0.5 * frame_dt
+                                or time.perf_counter() - t_new >= frame_dt):
+                            break
+                    time.sleep(0.0005)
+                used, t_next = ts, time.perf_counter() + period
+                t_busy = time.perf_counter()
+                cam_times = [{} for _ in cams]
+                depths = list(GPU_POOL.map(lambda i: cams[i].depth(frames[i], cam_times[i]), range(len(cams))))
+                times = {"depth": sum(t.get("depth", 0.0) for t in cam_times)}
+                slot.put((frames, depths, times, t_busy))
+        except Exception as e:                                          # to the main thread, which raises it
+            slot.put(e)
+
+    def report_if_due(report: dict) -> dict:
+        if (now := time.time()) - report["t"] < REPORT_EVERY_S:
+            return report
+        report["counts"]["dropped"], slot.dropped = slot.dropped, 0
+        print_report(report, cams, now)
+        return new_report()
+
+    gpu = threading.Thread(target=gpu_stage, daemon=True, name="pc_gpu")
+    gpu.start()
     try:
         while True:
-            t_start = time.perf_counter()
-            while (first := cams[0].dev.latest()).t == last_t:          # a new frame of the first camera
-                time.sleep(0.001)
-            last_t = first.t
-            frames = [first] + [c.dev.latest() for c in cams[1:]]
-            t_busy = time.perf_counter()
+            item = slot.take(timeout=0.5)
+            if item is None:
+                continue
+            if isinstance(item, BaseException):
+                raise item
+            frames, depths, gpu_times, t_busy = item
+            first = frames[0]
+            for k, v in gpu_times.items():
+                report["times"][k] = report["times"].get(k, 0.0) + v
 
-            vox, src = merged_voxels(cams, frames, voxel_m, report["times"], report["counts"])
+            vox, src = merged_voxels(cams, frames, voxel_m, report["times"], report["counts"], depths)
             t_frames = [f.t for f in frames]
             keep = np.ones(len(vox), bool)
             if remove_robot is not None:
@@ -436,10 +506,7 @@ def main() -> None:
                 away = remove_robot.away(t_frames, vox)
                 if away is None:                       # no joint_state near the frames: send nothing
                     report["counts"]["no_joints"] = report["counts"].get("no_joints", 0) + 1
-                    if (now := time.time()) - report["t"] >= REPORT_EVERY_S:   # still say so
-                        print_report(report, cams, now)
-                        report = new_report()
-                    time.sleep(max(0.0, period - (time.perf_counter() - t_start)))
+                    report = report_if_due(report)     # still say so
                     continue
                 keep &= away
                 report["times"]["robot"] = report["times"].get("robot", 0.0) + time.perf_counter() - t0
@@ -473,14 +540,12 @@ def main() -> None:
                                                  "jpeg": encode_jpeg(cams[0].overlay(first.color, xyz, ref),
                                                                      p.image_jpeg_quality)})
 
-            now = time.time()
-            if now - report["t"] >= REPORT_EVERY_S:
-                print_report(report, cams, now)
-                report = new_report()
-            time.sleep(max(0.0, period - (time.perf_counter() - t_start)))
+            report = report_if_due(report)
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
+        gpu.join(timeout=2.0)
         if stream is not None:
             stream.running = False
         for c in cams:
@@ -499,8 +564,6 @@ def print_report(report: dict, cams: list, now: float) -> None:
                                                for k in ("valid", "edges", "box", "black", "rim"))
         for c in cams)
     stale = [f"{c.name} {now - c.dev.latest().t:.1f} s" for c in cams if now - c.dev.latest().t > 0.5]
-    remote = [f"{c.name.split('_')[0]} remote: frames to here {1000 * a:.0f} ms, clock {1000 * c.dev.offset:+.2f} ms"
-              for c in cams if hasattr(c.dev, "take_age") and (a := c.dev.take_age()) is not None]
     print(f"[pc_node] {report['steps'] / (now - report['t']):.1f} Hz, ms/step: {times}; "
           f"frames to send {1000 * report['busy'] / n:.0f} ms, age at send {1000 * report['age'] / n:.0f} ms; per camera (px / points): {per_cam}; "
           f"voxels {report['voxels'] // n} (robot dropped "
@@ -508,7 +571,7 @@ def print_report(report: dict, cams: list, now: float) -> None:
           + (f" ({' / '.join(c.name.split('_')[0] for c in cams)} / both: "
              f"{report['counts'].get('src1', 0) / n:.0f} / {report['counts'].get('src2', 0) / n:.0f} / "
              f"{report['counts'].get('src3', 0) / n:.0f})" if len(cams) == 2 else "")
-          + "".join(f"; {r}" for r in remote)
+          + (f"; {report['counts']['dropped']} depths dropped (the CPU stage behind)" if report["counts"].get("dropped") else "")
           + (f"; NO NEW FRAMES: {', '.join(stale)}" if stale else "")
           + (f"; {report['counts']['no_joints']} clouds NOT SENT: no joint_state (is robot.py running?)"
              if report["counts"].get("no_joints") else ""), flush=True)

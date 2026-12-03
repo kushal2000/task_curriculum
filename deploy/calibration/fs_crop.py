@@ -2,9 +2,7 @@
 
     ~/miniconda3/envs/foundationstereo/bin/python deploy/calibration/fs_crop.py [--cameras left right]
 
-Run it on the computer the camera is plugged into (opens only the cameras of --cameras that are connected
-here). For computer B's camera, from A:  ssh -X compb, then from ~/task_curriculum
-    ~/.local/share/micromamba/envs/foundation_stereo/bin/python deploy/calibration/fs_crop.py --cameras left
+Opens only the cameras of --cameras that are connected (n switches between them).
 
 Drawn on the image:
   green   the workspace box (pc_obs: the table top, from below_table_m under it to ceiling_m above it): the
@@ -15,7 +13,7 @@ Drawn on the image:
           should start right of this band
 The bar below: the crop, the scale, the engine size it makes (crop x scale rounded up to multiples of 32),
 the pixels relative to the current engine (the whole image at 512 x 384), the time that predicts on each
-GPU (measured Dec 3 at 384 x 512: 5090 12.8 ms, 3090 Ti 30.2 ms; time ~ pixels), and the depth noise relative
+GPU (measured Dec 3 at 384 x 512: 5090 12.8 ms; time ~ pixels, down to a ~4 ms floor), and the depth noise relative
 to now (~ 1 / the horizontal scale: now 0.8).
 
 Keys: drag = new crop | b = the box + its disparity band (the default) | f = the whole image |
@@ -45,7 +43,7 @@ CONFIG = HERE.parent / "rigid2deform" / "config.yaml"
 OUT_DIR = HERE / "fs_crop"
 NOW_PIXELS = 512 * 384                       # the current engine: the whole 640 x 480 image at 0.8
 NOW_SCALE = 0.8
-MS_NOW = {"5090": 12.8, "3090 Ti": 30.2}     # its forward pass, Dec 3 (TensorRT 11.4, ViT-S, 4 iters, max_disp 128)
+MS_NOW = {"5090": 12.8}                     # its forward pass, Dec 3 (TensorRT 11.4, ViT-S, 4 iters, max_disp 128)
 WINDOW = "fs_crop"
 BAR_H = 86
 

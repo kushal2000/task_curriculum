@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import sys
+import threading
 import time
 from multiprocessing import shared_memory
 from pathlib import Path
@@ -240,6 +241,7 @@ class FoundationStereo:
         self.height, self.width = int(self.model.height), int(self.model.width)
         self.engine = engine
         self.crop = None if crop is None else [int(c) for c in crop]
+        self.lock = threading.Lock()                   # one call at a time: one context, one output buffer
 
     def __call__(self, ir1: np.ndarray, ir2: np.ndarray, K: np.ndarray, baseline: float) -> tuple[np.ndarray, np.ndarray]:
         """(depth (h, w) float32 m at the engine's size, its 3 x 3 K)."""
