@@ -323,15 +323,20 @@ perception:
     # cost: the robot hand's black parts (11-35 % of its pixels) vanish below 3 cm
     table_band_m: 0.03        # a point this close above the table top (pc_obs: 0.33 m above the base; the
                               #   real one: 0.328 at the box centre, Nov 17) or below it, and black, is the
-    table_dark_max: 100       #   table: dropped (training's cloud has no table). Black = chroma (brightest -
+                              #   table: dropped (training's cloud has no table). With manipuland_only a black
+                              #   point is dropped at any height (the glove, cables, their flying pixels).
+    table_dark_max: 100       #   Black = chroma (brightest -
     table_grey_max: 140       #   darkest RGB channel) <= table_chroma_max, and dark (brightest channel <=
-    table_chroma_max: 35      #   table_dark_max) or a cool grey (<= table_grey_max, red - blue <=
+    table_chroma_max: 40      #   table_dark_max) or a cool grey (<= table_grey_max, red - blue <=
     table_warm_max: 5         #   table_warm_max: the glossy black tape's highlights, V up to 130; the brown
                               #   wood plate is as dull but warm, R - B ~ +24). Not HSV saturation: noise on
                               #   the darkest pixels. Nov 18, both cameras: black tape 0.3-0.6 % kept; wood
                               #   0-5 %, purple / cyan cloth 0 % removed. Still kept: camera B's white logo on
-                              #   the table and the robot light's blue glow, the blue tape. A point the colour
-                              #   camera does not see counts as black. A dark or grey cloth would go too
+                              #   the table, the blue tape. A point the colour camera does not see counts as
+                              #   black. A dark or grey cloth would go too. 40, not 35 (Nov 30): the robot
+                              #   light's blue glow on the board under the arm, seen by the right camera, is
+                              #   chroma 36-38 (RGB ~22 46 59): up to ~60 points a cloud there; 40: none,
+                              #   ~2 % of the plate's low points (its edge pixels) go too (45: 3 %)
     below_table_m: 0.005      # the box's floor: this far under the table top (training's box: 2 cm, but its
                               #   cloud has nothing there; Nov 17: 3 such points moved the action by 0.3)
     table_rim_m: 0.03         # a point at most table_rim_band_m above the table top and this close to the
@@ -340,11 +345,6 @@ perception:
                               #   (2 cm: 3.9). 0 = off. A cloth lying within this of the box's edge loses that part
     voxel_m: 0.005            # merge both cameras' points, one per voxel this size (uniform density, as
                               #   training's area-weighted sampling), then N_POINTS at random
-    outlier_radius_m: 0.015   # after the voxels: a point with fewer than outlier_min_neighbours others within
-    outlier_min_neighbours: 8 #   this is dropped (0 = off; a surface has ~25). Raw depth's noise 1-2 cm over
-                              #   the black board (above table_band_m, so the colour test misses it) and its
-                              #   flying pixels around the hand: Nov 19, raw 11 unsteady points of the 1024
-                              #   (foundationstereo 2). ~7 ms a step
     manipuland_only: true     # the live cloud is the cloth alone, as networks trained with
                               #   obs.pointcloud.manipuland_only (policy/pc/stage3_*) see it; false for the
                               #   stage1_* / stage2_* networks (cloth, hand and arm). True: every point within
@@ -352,8 +352,19 @@ perception:
                               #   angles of each camera frame's time (deploy/utils/robot_points.py; needs robot.py's
                               #   joint_state: no cloud is sent without it). It must be the network's: the node says
                               #   it in every message and policy.py refuses a mismatch. ~5-10 ms a step
-    robot_margin_m: 0.012     # the surface samples are ~5 mm apart: >= 1 cm leaves no gap. Larger also takes the
-                              #   cloth right under a finger, which training keeps
+    robot_margin_m: 0.012     # the hand. The surface samples are ~5 mm apart: >= 1 cm leaves no gap. Larger also
+                              #   takes the cloth right under a finger, which training keeps. The robot's black
+                              #   parts (glove, cables) and their flying pixels go by colour (above)
+    arm_margin_m: 0.03        # the arm (link1-7 and the hand's mount), which never touches the cloth: its light parts
+                              #   (link7's flange) read up to ~3 cm off its samples. Dec 2 19-39 / 19-41 (12 mm for
+                              #   all): ~20 such points a cloud, 3 cm drops 17-20 of them; Dec 1-2's 70 runs: 0.00 a
+                              #   cloud of the cloth (< 3 cm up) within 3 cm of the arm (4 cm: 0.04)
+    ceiling_m: 0.08           # manipuland_only: a point more than this above the table top is dropped (0 = no
+                              #   ceiling; with the robot in the cloud there is none). A fold's flap stands as
+                              #   high as it is wide: keep this above it. 0.08 fits plate2 (6.3 cm); a 25 cm
+                              #   cloth's flap is 12 cm and is cut flat at 8 cm (Dec 2 12-48-58): 0.2 for it
+    camera_latency_s: 0.03    # a camera frame's time (when it arrived) less this = its exposure: the joint_state
+                              #   the robot is posed at. Nov 21: the robot leftovers are fewest at 30-35 ms
     robot_surface_urdf: assets/flexiv_wuji/rizon4s_right_wuji_real_limits.urdf   # training's robot; its baked
                               #   surface samples (.surface.npz) beside it
     ref_plane_m: 0.015        # the reference / goal (perception/pc_ref_goal.py, at the start): the cloth = the points

@@ -60,9 +60,11 @@ The stage-3 network (`stage3_betterRigidCloth/`, RL-tuned from the point-cloud P
 on the cloth alone: its live cloud has no hand or arm points (`obs.pointcloud.manipuland_only`), 64 of them,
 and 64 goal points (`n_ref`). `perception.pointcloud.manipuland_only` (true by default; false for the stage 1 / 2
 networks, which see the hand and the arm too): pc_node.py
-then drops every point within `robot_margin_m` of the robot, posed at the joint angles of each camera
-frame's time (robot.py's `joint_state`; `deploy/utils/robot_points.py`), and says so in every message
-(policy.py refuses a mismatch, as for the cameras):
+then drops every black point at any height (the glove, cables and their flying pixels; the cloth is never
+black), every point within `robot_margin_m` (12 mm) of the hand or `arm_margin_m` (3 cm) of the arm, posed at the joint angles of each camera
+frame's time less `camera_latency_s` (robot.py's `joint_state`; `deploy/utils/robot_points.py`), and every
+point more than `ceiling_m` (8 cm) above the table top (a fold's flap stands as high as it is wide). The node says manipuland_only in every message (policy.py refuses a mismatch, as for the
+cameras):
 
     python deploy/rigid2deform/perception/main.py mode=pc_goal
     python deploy/rigid2deform/run.py mode=pc_goal \

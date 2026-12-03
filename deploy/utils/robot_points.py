@@ -10,10 +10,12 @@ forward kinematics. A cloud point within `margin` of a sample is the robot's. nu
     surface = RobotSurface(spec, "assets/flexiv_wuji/rizon4s_right_wuji_real_limits.urdf")
     pts = surface.points(q)                      # (P, 3) robot base frame
     keep = surface.away(xyz, [q1, q2], 0.012)    # (N,) bool: farther than 1.2 cm from the robot at every q
+    keep = surface.away(xyz, [q], 0.012, 0.03)   # 1.2 cm from the hand, 3 cm from the arm
 
 The samples are ~5 mm apart on the arm (closer on the hand: robot_surface.bake's hand_boost), so a margin
 of 1 cm and more leaves no gap between them. The margin also takes the cloth right under a finger (training
-keeps it): keep it small.
+keeps it): keep it small. The arm (link1-7 and the hand's mount: ARM_LINKS) never touches the cloth, and
+the real one's light parts (link7's flange) read up to ~3 cm off its samples: it can have a margin of its own.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from .quat import quat_apply
 from .robot_model import link_poses, load_robot_model
 
 ROBOT_SURFACE_PY = "isaacsimenvs/tasks/cloth/perception/robot_surface.py"
+ARM_LINKS = ("link", "r_mount")   # name prefixes of the arm's links (+ the hand's mount): RobotSurface.arm
 
 
 class RobotSurface:
@@ -51,6 +54,7 @@ class RobotSurface:
         self.link = surf["body"]                               # (P,) index into links
         self.offset = surf["offset"].astype(np.float64)        # (P, 3) in that link's frame
         self.n = len(self.offset)
+        self.arm = np.array([l.startswith(ARM_LINKS) for l in links])[self.link]   # (P,) the arm's, not the hand's
         self.away(np.zeros((1, 3)), [spec["default_q"]], 0.01)  # the first call is ~100 ms: not on a live cloud
 
     def points(self, q: np.ndarray) -> np.ndarray:
@@ -60,20 +64,25 @@ class RobotSurface:
         quat = np.stack([poses[l][1] for l in self.links])
         return pos[self.link] + quat_apply(quat[self.link], self.offset)
 
-    def away(self, xyz: np.ndarray, qs, margin: float) -> np.ndarray:
-        """(N,) bool: the point is farther than `margin` from the robot's surface at every joint state in
-        `qs` (one per camera frame the cloud was built from: the robot may have moved in between)."""
-        return self.away_test(qs, margin)(xyz)
+    def away(self, xyz: np.ndarray, qs, margin: float, arm_margin: float | None = None) -> np.ndarray:
+        """(N,) bool: the point is farther than `margin` from the robot's surface (`arm_margin` from the arm's,
+        if given) at every joint state in `qs` (one per camera frame the cloud was built from: the robot may
+        have moved in between)."""
+        return self.away_test(qs, margin, arm_margin)(xyz)
 
-    def away_test(self, qs, margin: float):
-        """away(xyz, qs, margin) as a function of xyz, for several point sets at the same joint states: the
-        robot is posed once, at the first call."""
+    def away_test(self, qs, margin: float, arm_margin: float | None = None):
+        """away(xyz, qs, margin, arm_margin) as a function of xyz, for several point sets at the same joint
+        states: the robot is posed once, at the first call."""
         robot = []
 
         def test(xyz: np.ndarray) -> np.ndarray:
             if not robot:
                 robot.append(np.concatenate([self.points(q) for q in qs]))
-            return _away(np.asarray(xyz, dtype=np.float64), robot[0], margin)
+            xyz = np.asarray(xyz, dtype=np.float64)
+            if arm_margin is None:
+                return _away(xyz, robot[0], margin)
+            arm = np.tile(self.arm, len(qs))
+            return _away(xyz, robot[0][~arm], margin) & _away(xyz, robot[0][arm], arm_margin)
 
         return test
 
