@@ -296,8 +296,8 @@ perception:
   # camera_fps, image_hz, frame_stream above apply (camera_image and camera_frame: the first of `cameras`).
   pointcloud:
     depth: foundationstereo   # raw: the D415's own depth through raw_filters | foundationstereo: FoundationStereo
-                              #   on each D415's IR pair (emitter on in both). 5090: FS 31 ms per camera, so
-                              #   ~16 clouds/s; raw: rate_hz
+                              #   on each D415's IR pair (emitter on in both). 5090, fs_engine below: FS 13 ms
+                              #   per camera, one camera ~55 clouds/s (Dec 3); raw: rate_hz
     extrinsics:               # each camera's file (T_base_cam of its colour camera); its camera_serial picks it
       left: deploy/calibration/extrinsics/left_camera_nov7.json
       right: deploy/calibration/extrinsics/right_camera_nov14.json   # not nov10: the table plane seen by the right
@@ -314,8 +314,14 @@ perception:
                               #   spatial | temporal (keeps a missing pixel's depth from earlier frames) |
                               #   hole_filling (makes up depth in holes: not for clouds); [] = none
     foundationstereo_dir: ~/FoundationStereo   # the checkout (trt/fs_trt.py)
-    fs_engine: pretrained_models/trt/fs_23-51-11_384x512_it4.plan   # relative to it; the IR pair is resized
-                              #   to its size (640 x 480 -> 512 x 384) and the cloud comes from that
+    fs_engine: pretrained_models/trt/fs_11-33-40_384x512_it4_md128.plan   # relative to it; the IR pair is
+                              #   resized to its size (640 x 480 -> 512 x 384) and the cloud comes from that.
+                              #   ViT-S (11-33-40), max_disp 128 (>= 0.21 m from the camera at 512 wide; the
+                              #   workspace is 0.6-0.9 m: <= 55 px), 4 iters (trt/build_engine.py --ckpt
+                              #   .../11-33-40/model_best_bp2.pth --height 384 --width 512 --valid_iters 4
+                              #   --max_disp 128). Dec 3, one camera: FS 13 ms (was 29 ms with
+                              #   fs_23-51-11_384x512_it4: ViT-L, max_disp 416), clouds 0.7 mm median / 2.4 mm
+                              #   p99 from that engine's (a flat board)
     edge_jump_m: 0.01         # a pixel with a neighbour this much nearer / further is dropped (flying pixels
                               #   between a finger and the cloth below)
     # table_band_m 0.03, not 0.01 (Nov 19): next to a hand or an arm close over the board, raw depth reads
