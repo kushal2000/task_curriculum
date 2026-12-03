@@ -95,3 +95,9 @@ debug_outputs/
 /experiments/nov16/
 /experiments/nov17/
 /experiments/nov18/
+
+# per-bucket policy renders (experiments/dec01_finetune_with_dr/collect_videos.sh)
+experiments/dec01_finetune_with_dr/box2_10cm_pinned_videos/
+
+# v18 red-team rollout videos (experiments/dec01_v18_redteam/collect_videos.sh)
+experiments/dec01_v18_redteam/videos/

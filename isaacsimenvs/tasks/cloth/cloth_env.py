@@ -197,8 +197,12 @@ class ClothEnv(DirectRLEnv):
         self._reset_since_dones = False  # [torch_compile] derive once: _get_observations reuses it
         max_penetration = float(self.cfg.termination.max_finger_penetration)
         finger_penetrated = self.backend.finger_penetration() > max_penetration if max_penetration > 0.0 else None
+        # reward.all_fingertips_contact_window_s: the fingertip pads on the sheet (logged whenever the backend
+        # measures them, the condition on or off).
+        touch = self.backend.fingertip_touch() if hasattr(self.backend, "fingertip_touch") else None
         dones = self.task.compute_dones(
-            state, view, self.episode_length_buf, self.max_episode_length, finger_penetrated=finger_penetrated
+            state, view, self.episode_length_buf, self.max_episode_length, finger_penetrated=finger_penetrated,
+            fingertip_touch=touch,
         )
         self.backend.add_termination_reasons(self.task.termination_reasons)
         return dones

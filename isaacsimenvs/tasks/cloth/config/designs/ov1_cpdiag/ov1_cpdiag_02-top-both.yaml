@@ -1,0 +1,31 @@
+# ov1_cpdiag_02-top-both: the half fold + 2 hinges that cross the centre hinge; ends 8.1% / 7.7% (line A, bottom / top) and 5.3% / 9.2% (line B) of the sheet width from the centre line.
+# experiments/dec02_overnight_families/make_designs.py::diag_group (geometry by make_nlines_any.py).
+#
+name: ov1_cpdiag_02-top-both
+label: centre precise diagonal 02
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [-0.161061, -1], [-0.022184, -0.11653], [-0.184664, 1], [-1, 1]]
+  l1: [[-0.022184, -0.11653], [0, 0.024593], [0, 1], [-0.184664, 1]]
+  l2: [[-0.161061, -1], [0, -1], [0, -0.268973], [-0.022184, -0.11653]]
+  l3: [[0, -0.268973], [0, 0.024593], [-0.022184, -0.11653]]
+  r0: [[0.153329, 1], [0, 1], [0, 0.024593]]
+  r1: [[0, -1], [0.106381, -1], [0, -0.268973]]
+  r2: [[0.106381, -1], [1, -1], [1, 1], [0.153329, 1], [0, 0.024593], [0, -0.268973]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [-0.022184, -0.11653], [-0.184664, 1]]
+  l2: [l0, [-0.161061, -1], [-0.022184, -0.11653]]
+  l3: [l1, [-0.022184, -0.11653], [0, 0.024593]]
+  r2: [r0, [0, 0.024593], [0.153329, 1]]
+  r1: [r2, [0.106381, -1], [0, -0.268973]]
+  r0: [l1, [0, 0.024593], [0, 1]]
+seams:  # [plate1, plate2, line start, line end]
+  - [l2, l3, [0, -0.268973], [-0.022184, -0.11653]]
+  - [l2, r1, [0, -1], [0, -0.268973]]
+  - [l3, r2, [0, -0.268973], [0, 0.024593]]
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r2, xy: [1, -1], inset: [-1, 1]}

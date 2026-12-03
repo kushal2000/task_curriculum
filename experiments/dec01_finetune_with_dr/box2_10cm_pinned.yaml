@@ -1,0 +1,44 @@
+# box2_10cm_pinned (2026-12-01): the simplest case of material_finetune_dr, for investigation -- ONE sheet (single
+# hinge, 10 x 10 cm, 1 mm slab), ONE start (the pinned state of the controlled evals at heading 90 deg: the sheet
+# flat at the table centre, the half on the robot's side folds away; the robot at its default pose, the table at
+# its nominal height) for the fold in place; plus move problems (the folded sheet, any heading, to a goal up to
+# 15 cm away), at most 25% of the episodes. The observation / action DR, the identified hand and the camera model
+# are material_finetune_dr's; the material still varies per episode:
+#   bending length  0.8-1.4 cm (2 bins, log-even) -- up to this sheet's fold-hold limit; stiffer springs open
+#   areal density   0.06-1.5 kg/m^2 (3 bins: 0.06 / 0.15 / 0.4 / 1.5)      -> a 0.6-15 g sheet
+#   bending time    0.1-0.6 s (2 bins)
+#   frictions       cloth 0.48-0.72, table 0.33-0.77, robot 0.63-1.17 (per env, dr/materials.yaml)
+# 12 fold buckets (2 x 3 x 2 x one heading) + 12 move buckets (the same materials), picked by Success Guided
+# Sampling with the folds at >= 75% of the draws (sgs_min_fold_share). A move starts from the folded sheet at the
+# table centre, at any heading -- not the pinned state. Fold only (the zero-shot fold evals): random_fold_only=true.
+#
+# hold_limit_table: this geometry's MEASURED limit (tests/fold_hold_check.py -> experiments/nov28_fold_hold/
+# build_hold_table.py). NOT MEASURED YET: the 1.4 cm top edge is the limit of the 10-12 cm sheets (2-4 mm slabs)
+# in material_finetune_1000geoms.csv; move it to the measured value.
+#
+#   RC_PLATE_BOX=1 experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/dec01_finetune_with_dr/box2_10cm_pinned.yaml --checkpoint <base model>
+base: material_finetune_dr
+
+env:
+  fold_pool:
+    shapes: [box2-top-both]
+    num_geometries: 1
+    length_range: [0.10, 0.10]
+    width_range: [0.10, 0.10]
+    thickness_range: [0.001, 0.001]
+    goal_task:
+      hold_limit_table: isaacsimenvs/tasks/cloth/config/hold_limits/box2_10cm_1mm.csv
+      fold_c_edges: [0.008, 0.0106, 0.014]
+      fold_w_edges: [0.06, 0.15, 0.4, 1.5]
+      fold_tau_edges: [0.1, 0.25, 0.6]
+      fold_yaw_edges_deg: [89.5, 90.5]   # the pinned heading
+      sgs_min_fold_share: 0.75           # moves: at most 25% of the episodes
+  reset:                                 # the pinned start: no start noise on the sheet, the robot or the table
+    reset_position_noise_x: 0.0
+    reset_position_noise_y: 0.0
+    reset_position_noise_z: 0.0
+    reset_dof_pos_random_interval_arm: 0.0
+    reset_dof_pos_random_interval_fingers: 0.0
+    reset_dof_vel_random_interval: 0.0
+    table_reset_z_range: 0.0

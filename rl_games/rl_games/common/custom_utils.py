@@ -10,12 +10,14 @@ def swap_and_flatten01(arr):
     s = arr.size()
     return arr.transpose(0, 1).reshape(s[0] * s[1], *s[2:])
 
-def remove_envs_from_info(infos, num_envs):
+def remove_envs_from_info(infos, num_envs, top=True):
+    # Per-block splits at the top level only: a nested dict (episode_final) is read at the leader block's done
+    # indices, so its blocks 0..n-2 would be read at the wrong envs (see isaacsimenvs/scripts/training/rlgames.py).
     for key in list(infos.keys()):
         if isinstance(infos[key], dict):
-            infos[key] = remove_envs_from_info(infos[key], num_envs)
+            infos[key] = remove_envs_from_info(infos[key], num_envs, top=False)
         elif isinstance(infos[key], list) or isinstance(infos[key], (np.ndarray, torch.Tensor)):
-            if key in ['successes', 'closest_keypoint_max_dist']:
+            if top and key in ['successes', 'closest_keypoint_max_dist']:
                 block_size = len(infos[key]) - num_envs
                 if len(infos[key]) % block_size == 0:
                     for i in range(len(infos[key]) // block_size):

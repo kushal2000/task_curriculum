@@ -271,16 +271,16 @@ perception:
                             #   particles until a frame fits again; null = wait for ever, a number = then stop
     save_dir: null          # a directory: also an overlay mp4 + npz per run (null: only the bus / recorder)
     # perception/cotracker_stereo_node.py only: a second camera; A's clicks carried into it (the cloth's plane), matched pixels triangulated
-    stereo_extrinsics: deploy/calibration/extrinsics/right_camera_nov10.json   # camera B (its camera_serial picks it)
+    stereo_extrinsics: deploy/calibration/extrinsics/right_camera_nov30_4pm.json   # camera B (its camera_serial picks it)
     stereo_rate_hz: 30.0      # the loop: each step takes both cameras' newest frames, tracks, triangulates and
                               #   publishes; slower if a step takes longer (both trackers ~34 ms on the 5090)
     stereo_max_reproj_px: 4.0 # px: a triangulated point off by more in either view is not visible
     stereo_snap: true         # B's 4 outer corners snap to image corners and the rest follow them
     stereo_snap_radius: 20    # px: ... all 4 by one shift within this of where the calibrations put them
-                              #   (right_camera_nov10: 13 px off, nov14: 6), then each within snap_radius;
+                              #   (right_camera_nov10: 13 px off, nov14: 6; nov30_4pm: not measured), then each within snap_radius;
                               #   a click in B's window moves a corner
     stereo_align: true        # move camera B (position only) so A's points project onto B's at the start;
-                              #   false = B's calibration as it is (13 px off: nothing triangulates)
+                              #   false = B's calibration as it is (nov10: 13 px off, nothing triangulates)
 
   # pointcloud (perception/pc_node.py, a point-cloud policy's perception; in the foundationstereo environment):
   # both D415s -> depth -> base frame -> training's box -> no flying pixels, no table -> merged -> voxels
@@ -292,8 +292,9 @@ perception:
                               #   ~16 clouds/s; raw: rate_hz
     extrinsics:               # one file per camera (T_base_cam of its colour camera); its camera_serial picks it
       - deploy/calibration/extrinsics/left_camera_nov7.json
-      - deploy/calibration/extrinsics/right_camera_nov14.json   # not nov10: the table plane seen by B with nov14
-                              #   is 0.2 mm from A's at the box centre (nov10: 1 cm below; Nov 17, raw depth)
+      - deploy/calibration/extrinsics/right_camera_nov30_4pm.json   # recalibrated Nov 30 (before it: nov14, whose
+                              #   table plane was 0.2 mm from A's at the box centre; nov10: 1 cm below; Nov 17,
+                              #   raw depth). nov30_4pm's table plane against A's: not measured yet
     rate_hz: 30.0             # clouds per second at most (each waits for a new frame of the first camera)
     raw_filters: [spatial, temporal]   # raw: librealsense's, in this order, in the disparity domain:
                               #   spatial | temporal (keeps a missing pixel's depth from earlier frames) |

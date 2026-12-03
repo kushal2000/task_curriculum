@@ -1,0 +1,23 @@
+# s7_twotees_310-top-both: curated subproblem s7_twotees (make_curated.py). Units of L = size / 2; the right half folds over the left.
+name: s7_twotees_310-top-both
+label: s7_twotees 310
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [0, -1], [0, 1], [-1, 1]]
+  r0: [[1, -0.097003], [1, 0.486421], [0, 0.168172], [0, -0.037615]]
+  r1: [[1, 0.486421], [1, 1], [0, 1], [0, 0.168172]]
+  r2: [[0, -1], [1, -1], [1, -0.097003], [0, -0.037615]]
+hinges:  # child: [parent, line start, line end]
+  r0: [l0, [0, -0.037615], [0, 0.168172]]
+  r1: [r0, [1, 0.486421], [0, 0.168172]]
+  r2: [r0, [0, -0.037615], [1, -0.097003]]
+seams:  # CUTS (seams_are_cuts): [plate1, plate2, line start, line end]
+  - [l0, r1, [0, 0.168172], [0, 1]]
+  - [l0, r2, [0, -1], [0, -0.037615]]
+seams_are_cuts: true
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}

@@ -1,0 +1,34 @@
+# material_finetune_dr (2026-12-01): material_finetune (hinged rigid plates over every fabric material) with the
+# observation / action DR its base model was trained with, on the identified hand and through the camera model.
+#
+#   Base model: the point-cloud Play policy trained WITH DR (Isaacsimenvs-PlayFlexivWujiRightRealLimitsPC-Direct-v0),
+#     /share/portal/kk837/task_curriculum/debug_outputs/train_logs/nov/2026-11-29_play_pc_real_rl_from_dagger_tol75_c_964865/
+#     0_play_pc_real_rl_from_dagger_tol75_c/last/model.pth
+#   the same actor / critic layout as material_finetune's clean base (64 live + 64 goal points, split PointNets).
+#
+# What the base model already saw in Play (its .hydra/config.yaml), kept here:
+#   proprio      0-3 steps late, joint position noise 0.005 rad, joint velocity noise 0.1 rad/s
+#   action       0-3 steps late, noise 0.05
+#   pointcloud   through the two cameras (the robot occludes), 0-6 steps late, depth noise 1-4 mm, 0-30% of the
+#                points dropped; no camera position / calibration error (cameras calibrated)
+# New to it:
+#   hand_sysid   the identified right Wuji hand (its Play run had the HAND2_DRIVE hand); no robot DR around it
+#   camera B     right_camera_nov30_4pm.json (perception/pointcloud.py); its Play run had nov10's
+#   the plates' physical DR (../../isaacsimenvs/tasks/cloth/config/dr/materials.yaml), as material_finetune
+# Not here: block pointcloud_real, block robot (gains, hand friction, hand torque limit).
+#
+#   RC_PLATE_BOX=1 experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/dec01_finetune_with_dr/material_finetune_dr.yaml --checkpoint <base model>
+base: material_finetune
+dr: [proprio, pointcloud, action]
+
+env:
+  hand_sysid: true
+  obs:
+    pointcloud:
+      visibility: true               # the camera model: only what cameras A and B see (material_finetune: false)
+  domain_randomization:
+    pointcloud:
+      cam_pos_noise: [0.0, 0.0, 0.0]   # as the base model's Play run: the cameras are calibrated
+      calib_xyz: [0.0, 0.0, 0.0]
+      calib_rot_deg: 0.0

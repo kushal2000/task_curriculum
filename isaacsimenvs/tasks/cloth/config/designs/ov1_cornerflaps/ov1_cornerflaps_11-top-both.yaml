@@ -1,0 +1,25 @@
+# ov1_cornerflaps_11-top-both: the half fold + a flap on each of the four corners (make_families.py, seed 0, flap ends 0.15-0.85 of
+# the half-side from the corner). Units of L = size / 2; the right half folds over the left. 2026-12-01, v18 red-team.
+name: ov1_cornerflaps_11-top-both
+label: 4 corner flaps 11
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[0, 1], [-0.2857, 1], [-1, 0.3025], [-1, -0.7118], [-0.6038, -1], [0, -1]]
+  l1: [[-0.2857, 1], [-1, 1], [-1, 0.3025]]
+  l2: [[-1, -0.7118], [-1, -1], [-0.6038, -1]]
+  r0: [[0, -1], [0.6907, -1], [1, -0.7926], [1, 0.2216], [0.7608, 1], [0, 1]]
+  r1: [[0.7608, 1], [1, 0.2216], [1, 1]]
+  r2: [[0.6907, -1], [1, -1], [1, -0.7926]]
+hinges:  # child: [parent, line start, line end]
+  r0: [l0, [0, -1], [0, 1]]
+  l1: [l0, [-0.2857, 1], [-1, 0.3025]]
+  l2: [l0, [-1, -0.7118], [-0.6038, -1]]
+  r1: [r0, [0.7608, 1], [1, 0.2216]]
+  r2: [r0, [0.6907, -1], [1, -0.7926]]
+seams: []
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, 0], inset: [-1, 0]}

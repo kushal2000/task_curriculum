@@ -1,0 +1,25 @@
+# ov1_strips4_00-top-both: 4 hinge lines besides the centre one, 2 per side, at random places (strips >= 0.06 L wide).
+# make_families.py, seed 0. Units of L = size / 2; the right half folds over the left. 2026-12-01, v18 red-team.
+name: ov1_strips4_00-top-both
+label: 4 strip lines 00
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  s3: [[-0.242, -1], [0, -1], [0, 1], [-0.242, 1]]
+  s1: [[-1, -1], [-0.5733, -1], [-0.5733, 1], [-1, 1]]
+  s2: [[-0.5733, -1], [-0.242, -1], [-0.242, 1], [-0.5733, 1]]
+  s4: [[0, -1], [0.766, -1], [0.766, 1], [0, 1]]
+  s5: [[0.766, -1], [0.8888, -1], [0.8888, 1], [0.766, 1]]
+  s6: [[0.8888, -1], [1, -1], [1, 1], [0.8888, 1]]
+hinges:  # child: [parent, line start, line end]
+  s2: [s3, [-0.242, -1], [-0.242, 1]]
+  s1: [s2, [-0.5733, -1], [-0.5733, 1]]
+  s4: [s3, [0, -1], [0, 1]]
+  s5: [s4, [0.766, -1], [0.766, 1]]
+  s6: [s5, [0.8888, -1], [0.8888, 1]]
+seams: []
+folds:
+  "half: right over left": [{s4: 180}]
+grasp: {plate: s6, xy: [1, 0], inset: [-1, 0]}

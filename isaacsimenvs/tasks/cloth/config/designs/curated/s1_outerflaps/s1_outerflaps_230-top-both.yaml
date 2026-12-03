@@ -1,0 +1,22 @@
+# s1_outerflaps_230-top-both: curated subproblem s1_outerflaps (make_curated.py). Units of L = size / 2; the right half folds over the left.
+name: s1_outerflaps_230-top-both
+label: s1_outerflaps 230
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-0.450144, -1], [0, -1], [0, 1], [-1, 1], [-1, 0.014888]]
+  l1: [[-1, -1], [-0.450144, -1], [-1, 0.014888]]
+  r0: [[0, -1], [1, -1], [1, -0.408656], [0.243862, 1], [0, 1]]
+  r1: [[1, -0.408656], [1, 1], [0.243862, 1]]
+hinges:  # child: [parent, line start, line end]
+  r0: [l0, [0, -1], [0, 1]]
+  l1: [l0, [-1, 0.014888], [-0.450144, -1]]
+  r1: [r0, [1, -0.408656], [0.243862, 1]]
+seams: []
+
+seams_are_cuts: false
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}

@@ -66,6 +66,22 @@ def planar_fit(src: torch.Tensor, cur: torch.Tensor, w: torch.Tensor):
     return r, cs, cc
 
 
+def _turn_matrix(u: torch.Tensor, ang) -> torch.Tensor:
+    """``(..., 3, 3)`` rotation by ``ang`` about unit ``u`` ``(..., 3)`` (Rodrigues)."""
+    ang = torch.as_tensor(ang, dtype=u.dtype, device=u.device).expand(u.shape[:-1])
+    z = torch.zeros_like(u[..., 0])
+    k = torch.stack((z, -u[..., 2], u[..., 1], u[..., 2], z, -u[..., 0], -u[..., 1], u[..., 0], z), dim=-1)
+    k = k.view(*u.shape[:-1], 3, 3)
+    eye = torch.eye(3, dtype=u.dtype, device=u.device).expand_as(k)
+    s, c = torch.sin(ang)[..., None, None], torch.cos(ang)[..., None, None]
+    return eye + s * k + (1.0 - c) * (k @ k)
+
+
+def _turn(x: torch.Tensor, u: torch.Tensor, ang) -> torch.Tensor:
+    """``x`` ``(..., P, 3)`` turned by ``ang`` about the unit axis ``u`` ``(..., 3)`` through the origin."""
+    return x @ _turn_matrix(u, ang).transpose(-1, -2)
+
+
 class GoalTasks:
     """See the module doc. ``mode``: ``half_fold`` or ``any_fold`` (``GoalTaskCfg.mode``).
     ``joint_names[s]``: shape ``s``'s hinge joints in the simulator's order, each
@@ -157,6 +173,9 @@ class GoalTasks:
                 self.m_q_signed[i, k] = q
                 self.m_ok[i, k] = True
         self.names = [f"{shapes[r['shape']].name}:{r['start']}->{r['goal']}({r['name']})" for r in tasks]
+        #: goal_random partial folds: ``(N,)`` each env's fold fraction (1: the stored goal), or None (full folds).
+        self.frac: torch.Tensor | None = None
+        self._crease_axes()
         shown = report if len(report) <= 8 else report[:3] + [f"... ({len(report) - 3} more designs)"]
         print(f"[goal_task] mode {mode}: {t} tasks over {len(report)} designs; " + "; ".join(shown), flush=True)
 
@@ -212,10 +231,9 @@ class GoalTasks:
         """``(N, P, 3)`` the goal sheet now, and the mask of particles that goal moves. ``member``
         ``(N,)``: which look-alike goal (default the task's own)."""
         if member is None:
-            goal, frame = self.p_goal[task], ~self.moving[task]
+            goal, frame = self.goal_rest(task, s3), ~self.moving[task]
         else:
-            goal, frame = self.m_goal[task, member], self.m_frame[task, member]
-        goal = goal * s3
+            goal, frame = self.m_goal[task, member] * s3, self.m_frame[task, member]
         if member is None and self.fixed_on is not None:
             fixed = torch.einsum("nij,npj->npi", self.fixed_R, goal) + self.fixed_t.unsqueeze(1)
             if not self.on_table:
@@ -238,6 +256,71 @@ class GoalTasks:
         if self.table_z is None:
             self.table_z = torch.full((num_envs,), float("nan"), device=z.device, dtype=z.dtype)
         self.table_z[env_ids] = z
+
+    # ------------------------------------------------------------------ partial folds (goal_random)
+
+    def _crease_axes(self) -> None:
+        """Each task's crease: ``ax_p`` ``(T, 3)`` a point on it, ``ax_u`` ``(T, 3)`` its direction, signed so that
+        turning the moving piece by +angle about it lifts the piece off the table (nominal size, root plate frame).
+        Every ov1 fold is one rigid 180 deg turn of the moving piece about the centre crease (the other hinges stay
+        flat), so the midpoint of each moved particle's start and goal lies on the crease and ``(R + I) / 2 = u u^T``.
+        ``ax_ok`` ``(T,)``: the task's fold is such a turn (start flat, error below 1 mm x size); a task that is not
+        keeps its full goal whatever its fraction."""
+        T = self.p_start.shape[0]
+        dev = self.p_start.device
+        self.ax_p = torch.zeros(T, 3, device=dev)
+        self.ax_u = torch.zeros(T, 3, device=dev)
+        self.ax_ok = torch.zeros(T, dtype=torch.bool, device=dev)
+        worst = 0.0
+        for i in range(T):
+            m = self.moving[i]
+            pa, pb = self.p_start[i, m], self.p_goal[i, m]
+            if pa.shape[0] < 3:
+                continue
+            r = self.rot[i]
+            if float(torch.trace(r)) > -0.9:        # not a half turn
+                continue
+            a = 0.5 * (pa + pb).mean(dim=0)
+            b = r + torch.eye(3, device=dev)
+            u = b[:, int(b.norm(dim=0).argmax())]
+            u = u / u.norm().clamp(min=1e-12)
+            up = _turn(pa - a, u, math.pi / 2) + a
+            if float(up[:, 2].mean()) < float(a[2]):
+                u = -u
+            err = float((_turn(pa - a, u, math.pi) + a - pb).norm(dim=-1).max())
+            span = float((self.p_start[i].amax(0) - self.p_start[i].amin(0))[:2].max())
+            flat = float(self.p_start[i, :, 2].abs().max()) <= 1e-3 * span
+            ok = flat and err <= 1e-2 * span
+            self.ax_p[i], self.ax_u[i], self.ax_ok[i] = a, u, ok
+            if ok:
+                worst = max(worst, err / span)
+        print(f"[goal_task] partial folds: {int(self.ax_ok.sum())}/{T} tasks are a half turn about one crease "
+              f"(worst full-turn mismatch {100 * worst:.2f}% of the sheet)", flush=True)
+
+    def goal_rest(self, task: torch.Tensor, s3: torch.Tensor) -> torch.Tensor:
+        """``(N, P, 3)`` each env's goal grid at its size (root plate frame): the stored goal, or with ``frac`` < 1 the
+        start sheet with its moving piece turned ``frac`` x 180 deg about the crease (physical size: scaled first)."""
+        full = self.p_goal[task] * s3
+        if self.frac is None or self.frac.shape[0] != task.shape[0]:
+            return full
+        f = self.frac
+        partial = (f < 1.0) & self.ax_ok[task]
+        sv = s3.reshape(-1, 3)                                   # s3 is (N, 1, 3)
+        a = self.ax_p[task] * sv
+        u = self.ax_u[task] * sv
+        u = u / u.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+        ps = self.p_start[task] * s3
+        turned = _turn(ps - a.unsqueeze(1), u, f * math.pi) + a.unsqueeze(1)
+        part = torch.where(self.moving[task].unsqueeze(-1), turned, ps)
+        return torch.where(partial.view(-1, 1, 1), part, full)
+
+    def fold_rotation(self, task: torch.Tensor) -> torch.Tensor:
+        """``(N, 3, 3)`` the moving piece's rotation start -> goal: the task's, or ``frac`` of it about the crease."""
+        full = self.rot[task]
+        if self.frac is None or self.frac.shape[0] != task.shape[0]:
+            return full
+        partial = (self.frac < 1.0) & self.ax_ok[task]
+        return torch.where(partial.view(-1, 1, 1), _turn_matrix(self.ax_u[task], self.frac * math.pi), full)
 
     def frame(self, task: torch.Tensor, s3: torch.Tensor, parts: torch.Tensor):
         """``(R, centroid now)`` of the particles the designated fold leaves in place, measured from

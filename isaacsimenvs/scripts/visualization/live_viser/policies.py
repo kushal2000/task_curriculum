@@ -30,6 +30,32 @@ def student_checkpoint(checkpoint: str) -> dict | None:
     return _student_checkpoint(checkpoint)
 
 
+class SampledStudent:
+    """``EnvCloudStudentPlayer`` returns the mean action whatever ``deterministic`` says: this adds the checkpoint's
+    own exploration noise (the last SAPG block's sigma, as the stochastic evals sample), so "deterministic actions"
+    off samples. A distilled student without a sigma stays on its mean."""
+
+    def __init__(self, player, checkpoint: str) -> None:
+        import torch
+
+        self._p = player
+        raw = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        raw = raw[0] if isinstance(raw, dict) and 0 in raw else raw
+        sigma = raw.get("model", {}).get("a2c_network.sigma") if isinstance(raw, dict) else None
+        self.std = None if sigma is None else torch.exp((sigma[-1] if sigma.dim() == 2 else sigma).float()).to(player.device)
+
+    def get_action(self, obs, deterministic: bool = True, teacher=None):
+        import torch
+
+        mu = self._p.get_action(obs, deterministic=True, teacher=teacher)
+        if deterministic or self.std is None:
+            return mu
+        return (mu + self.std * torch.randn_like(mu)).clamp(-1.0, 1.0)
+
+    def __getattr__(self, name):
+        return getattr(self._p, name)
+
+
 class Players:
     """The menu's players, each loaded on first use and kept."""
 
@@ -49,7 +75,7 @@ class Players:
                 if inner.observations.pointcloud is None:
                     raise ValueError(f"{name}: this env builds no point cloud (start the viewer with a student)")
                 _check_student_cloud(inner.cfg, student["env"])
-                self._loaded[name] = EnvCloudStudentPlayer(inner, student, inner.device)
+                self._loaded[name] = SampledStudent(EnvCloudStudentPlayer(inner, student, inner.device), ckpt)
             else:
                 from isaacsimenvs.scripts.evaluation.player import PretrainedPlayer
                 from isaacsimenvs.tasks.cloth.mdp.observations import obs_dim

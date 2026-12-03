@@ -69,6 +69,15 @@ def draw_geometries(cfg, n: int, num_shapes: int, variants=None):
     p = cfg.fold_pool
     k = int(p.num_geometries)
     rng = np.random.default_rng(int(p.size_seed))
+    explicit = getattr(p, "geometry_list", None)
+    n_var = max(len(v) for v in variants) if variants else 1
+    if explicit:   # every shape x every listed sheet (variant groups: x every design of the group)
+        sheets = np.asarray([[float(v) for v in row] for row in explicit], dtype=np.float64).reshape(-1, 3)
+        k_list = num_shapes * len(sheets) * n_var
+        if variants and k != k_list:
+            raise ValueError(f"fold_pool.geometry_list with variant_groups: num_geometries must be groups x sheets x "
+                             f"designs per group = {num_shapes} x {len(sheets)} x {n_var} = {k_list}, got {k}")
+        k = k_list
     g_shape = np.arange(k) % num_shapes
     # With variant groups the groups SHARE the sheets: K / groups sheets are drawn (the same draws as one group
     # with that K), and geometry g is sheet g // groups -- so design i of every group sits on sheet i, the locked
@@ -83,6 +92,10 @@ def draw_geometries(cfg, n: int, num_shapes: int, variants=None):
     g_slab = rng.uniform(float(p.thickness_range[0]), float(p.thickness_range[1]), ks)
     sheet = np.arange(k) // share
     g_len, g_wid, g_slab = g_len[sheet], g_wid[sheet], g_slab[sheet]
+    if explicit:
+        # Slot j = g // shapes of a shape: sheet j // n_var with design j % (its group's designs) -- so every sheet
+        # carries every design of every group (a group with fewer designs repeats them).
+        g_len, g_wid, g_slab = (sheets[(np.arange(k) // num_shapes) // n_var, c] for c in range(3))
     # Each geometry's design: its shape's own (no variant groups), or design (g // groups) % V of its group.
     if variants:
         offs = np.cumsum([0] + [len(v) for v in variants])
@@ -94,13 +107,52 @@ def draw_geometries(cfg, n: int, num_shapes: int, variants=None):
         g_design = g_shape.copy()
         g_name = [list(p.shapes)[int(s)] for s in g_shape]
     usable = _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab, g_name)   # same draws: the set does not change
+    global LAST_ENV_GEOMETRY
+    weights_path = getattr(p, "geometry_weights", None)
+    if weights_path:
+        # fold_pool.geometry_weights (the design curriculum, experiments/dec02_overnight_families): each env's geometry
+        # is DRAWN with these probabilities (one weight per geometry index, 0 for one that may not be drawn), a
+        # different draw on every rank. Unusable geometries (no holdable fold) keep weight 0.
+        import os as _os
+        w_all = np.load(weights_path if _os.path.isabs(str(weights_path)) else _os.path.join(_REPO_ROOT, str(weights_path)))
+        if w_all.shape != (k,):
+            raise ValueError(f"fold_pool.geometry_weights {weights_path}: {w_all.shape} weights for {k} geometries")
+        w = np.zeros(k)
+        w[usable] = np.clip(w_all[usable], 0.0, None)
+        if w.sum() <= 0.0:
+            raise ValueError(f"fold_pool.geometry_weights {weights_path}: no usable geometry has a positive weight")
+        rank = int(_os.environ.get("RANK", "0"))
+        env_g = np.random.default_rng(int(p.size_seed) + 7919 * (rank + 1)).choice(k, size=n, p=w / w.sum())
+        share = np.bincount(g_shape[env_g], minlength=num_shapes) / n
+        print(f"[fold_pool] rank {rank}: geometries drawn by weight ({weights_path}): {len(np.unique(env_g))} distinct in "
+              f"{n} envs; share per shape {np.round(share, 3).tolist()}", flush=True)
+        LAST_ENV_GEOMETRY = env_g
+        return (g_shape[env_g], np.round(g_len[env_g], 6), np.round(g_wid[env_g], 6), np.round(g_slab[env_g], 7),
+                g_design[env_g])
     if n >= len(usable):
         env_g = usable[rng.permutation(np.arange(n) % len(usable))]
     else:   # fewer envs than geometries (a viewer, a check): design by design, so every design is in the scene
         by_d = [usable[g_shape[usable] == d] for d in range(num_shapes)]
-        env_g = np.asarray([by_d[i % num_shapes][(i // num_shapes) % len(by_d[i % num_shapes])] for i in range(n)])
+        # fold_pool.geometry_rank_offset (multi-GPU training with more geometries than one rank's envs): rank r takes
+        # the NEXT stretch of each shape's geometries, so the ranks together cover them all instead of all holding
+        # the same first n.
+        import os as _os
+        shift = int(_os.environ.get("RANK", "0")) * (-(-n // num_shapes)) if bool(getattr(p, "geometry_rank_offset", False)) else 0
+        if bool(getattr(p, "geometry_rank_offset", False)):
+            # ... of a SHUFFLED list (the same shuffle on every rank): each rank holds a random sample of every shape's
+            # (design, sheet) pairs -- every design and sheets of every size on every GPU -- not a block of sheets.
+            by_d = [d[np.random.default_rng(int(p.size_seed) + 17 + s).permutation(len(d))] for s, d in enumerate(by_d)]
+            print(f"[fold_pool] rank {_os.environ.get('RANK', '0')}: geometries shuffled, offset {shift} per shape", flush=True)
+        env_g = np.asarray([by_d[i % num_shapes][((i // num_shapes) + shift) % len(by_d[i % num_shapes])] for i in range(n)])
+    LAST_ENV_GEOMETRY = env_g
     return (g_shape[env_g], np.round(g_len[env_g], 6), np.round(g_wid[env_g], 6), np.round(g_slab[env_g], 7),
             g_design[env_g])
+
+
+#: The geometry index of every env of the last ``draw_geometries`` call (the backend keeps it as ``env_geometry_np``).
+LAST_ENV_GEOMETRY = None
+_REPO_ROOT = __import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.dirname(
+    __import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.abspath(__file__)))))))
 
 
 def _holdable_geometries(cfg, g_shape, g_len, g_wid, g_slab, g_name=None) -> np.ndarray:

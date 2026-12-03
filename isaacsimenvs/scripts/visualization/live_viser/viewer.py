@@ -81,7 +81,12 @@ class LiveViewer:
         self.pause_on_end = True
         self.ep_track = self._fresh_track()
 
-        self.pool = FoldPool(self) if rigid else None
+        if rigid and target.startswith("families"):
+            from .families import FamilyPicker
+
+            self.pool = FamilyPicker(self)   # one env per (family, design, sheet): pick the env, not the shape
+        else:
+            self.pool = FoldPool(self) if rigid else None
         self.pc = PointCloud(self) if inner.observations.pointcloud is not None else None
         self.task_goal = TaskGoal(self)
         self.features: list[Feature] = [f for f in (self.pool, Keypoints(self), self.task_goal) if f is not None]
@@ -244,7 +249,9 @@ class LiveViewer:
         # rest folds away under "Advanced".
         simple = self.pool is not None and float(inner.cfg.domain_randomization.cloth.bending_length[1]) > 0.0
         self.g_toggle = gui.add_button("Pause")
-        if self.pool is None:
+        if hasattr(self.pool, "top_gui"):
+            self.pool.top_gui()  # the families target: designs and sheets are fixed at start (no restart panels)
+        elif self.pool is None:
             self._physics_panel_vbd()
         elif float(inner.cfg.domain_randomization.cloth.bending_length[1]) > 0.0:  # fabric mode
             self._physics_panel_rigid_fabric()
@@ -262,7 +269,7 @@ class LiveViewer:
             if simple else contextlib.nullcontext()
         with adv:
             with gui.add_folder("Scene"):
-                g_env = gui.add_dropdown("show env", [self.env_label(w) for w in range(self.n_env)])
+                g_env = self.g_env = gui.add_dropdown("show env", [self.env_label(w) for w in range(self.n_env)])
                 g_start = gui.add_dropdown("start pose", list(self.reset_starts))
                 g_tol = gui.add_slider("fold tolerance [mm]", 5.0, 60.0, 0.5, float(inner.cfg.cloth.keypoint_tolerance) * 1e3)
                 g_reset = gui.add_button("reset this env")
@@ -1009,6 +1016,7 @@ class LiveViewer:
             if self.reset_one:
                 self.reset_one = False
                 inner.episode_length_buf[self.world] = inner.max_episode_length  # truncates at the next step
+                self.manual_end = True  # reported as a GUI restart, not as the policy's timeout
 
             if self.playing or self.step_once:
                 self.step_once = False
@@ -1040,6 +1048,10 @@ class LiveViewer:
                             self.ep_track["edge_min"], self.ep_track["edge_min_step"] = lf["edge"], self.ep_track["steps"] + 1
                         self.ep_track["edge_last"], self.ep_track["edge_last_xy"] = lf["edge"], lf["edge_xy"]
                     self.g_report.content = self._end_report(inner.task.termination_reasons, bool(truncated[w_]))
+                    if getattr(self, "manual_end", False):
+                        self.manual_end = False
+                        self.g_report.content = ("### Episode restarted from the GUI (reset / new material), not a "
+                                                 f"timeout: after {self.ep_track['steps']} steps\n" + self.g_report.content)
                     print("[live] " + self.g_report.content.replace("\n", " | "), flush=True)
                     self.ep_track = self._fresh_track()
                     if self.pause_on_end:

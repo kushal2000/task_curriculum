@@ -1,0 +1,24 @@
+# twocuts_02-top-both: the half fold + one slit across each half near mid-height (left at y = 0.0427, right at 0.0918; each within +-10% of the FULL side).
+# make_families.py, seed 0. Units of L = size / 2; the right half folds over the left. 2026-12-01, v18 red-team.
+name: twocuts_02-top-both
+label: 2 cuts 02
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  lt: [[-1, 0.0427], [0, 0.0427], [0, 1], [-1, 1]]
+  lb: [[-1, -1], [0, -1], [0, 0.0427], [-1, 0.0427]]
+  rt: [[0, 0.0918], [1, 0.0918], [1, 1], [0, 1]]
+  rb: [[0, -1], [1, -1], [1, 0.0918], [0, 0.0918]]
+hinges:  # child: [parent, line start, line end]
+  rt: [lt, [0, 0.0918], [0, 1]]
+  rb: [lt, [0, 0.0427], [0, 0.0918]]
+  lb: [rb, [0, -1], [0, 0.0427]]
+seams:  # CUTS (seams_are_cuts): [plate1, plate2, line start, line end]
+  - [lt, lb, [-1, 0.0427], [0, 0.0427]]
+  - [rt, rb, [0, 0.0918], [1, 0.0918]]
+seams_are_cuts: true
+folds:
+  "half: right over left": [{rt: 180, rb: 180, lb: 180}]
+grasp: {plate: rt, xy: [1, 1], inset: [-1, -1]}

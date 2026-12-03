@@ -25,6 +25,25 @@ domain_randomization:
       - [strips4-top-both, 2.3]
       - [strips6-top-both, 1.8]
       - [strips8-top-both, 1.55]
+      - [strips12-top-both, 1.35]   # 2026-12-01 red-team: extrapolated from strips4 2.3 / 6 1.8 / 8 1.55 -- placeholders
+      - [strips16-top-both, 1.25]
+      - [strips10-top-both, 1.45]
+      - [strips14-top-both, 1.3]
+      - [strips18-top-both, 1.2]
+      - ["stripsrand4_*", 1.8]      # N random lines: as the evenly spaced N + 2 strips (placeholders)
+      - ["stripsrand8_*", 1.45]
+      - ["stripsrand12_*", 1.3]
+      - ["stripsrand16_*", 1.2]
+      - ["ov1_box2_*", 3.9]         # 2026-12-02 overnight families (experiments/dec02_overnight_families): as the
+      - ["ov1_twocuts_*", 3.9]      #   red-team's placeholders -- box2's where the centre hinge joins two big plates,
+      - ["ov1_cornerflaps_*", 3.9]  #   the N + 2 strips' for N strip lines
+      - ["ov1_strips4_*", 1.8]
+      - ["ov1_strips8_*", 1.45]
+      - ["ov1_cpvert_*", 3.9]
+      - ["ov1_cpdiag_*", 3.9]
+      - ["cornerflaps4_*", 3.9]     # the centre hinge joins two big plates, as box2 (placeholder)
+      - ["centreprecise_*", 3.9]    # as box2: the two decoy hinges sit within 10% of the centre one (placeholder)
+      - ["twocuts_*", 3.9]          # as box2 (placeholder)
       - ["box2_1000_locked_*", 3.9]  # the locked simple-hinge set: box2-top-both on 1000 sheets
       - ["2flaps_any_*", 2.3]  # 2026-11-29: two plates across each half like strips4 (not fitted: rigid_fit.py
                                #   handles creases parallel to the fold only; the flap creases are slanted)

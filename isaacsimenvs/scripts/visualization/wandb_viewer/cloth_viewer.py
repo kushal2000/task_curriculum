@@ -25,6 +25,7 @@ This is the same confusion the offscreen renderer had before `_hide_goal_viz`.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from isaacsimenvs.scripts.visualization.wandb_viewer.pose_viewer import (
@@ -130,7 +131,9 @@ def _goal_plate_slabs(env, env_id: int, cur_verts):
         return None
     k = int(b.pool.active[env_id])
     L, W, t = float(b.env_size_np[env_id]), float(b.env_width_np[env_id]), float(b.env_slab_np[env_id])
-    key = (int(g.task[env_id]), k, _env_shape(b, env_id).name, L, W, t)
+    # Partial folds (goal_random fold_frac_edges): the goal is the moving piece turned frac x its fold about the crease.
+    frac = 1.0 if getattr(g, "frac", None) is None else round(float(g.frac[env_id]), 4)
+    key = (int(g.task[env_id]), k, _env_shape(b, env_id).name, L, W, t, frac)
     cache = getattr(b, "_viewer_goal_pose", None)
     if cache is None or cache[0] != key:
         shape = fs.sized(_env_shape(b, env_id).name, L, t, width=W)
@@ -138,17 +141,27 @@ def _goal_plate_slabs(env, env_id: int, cur_verts):
         names = list(b.arts[k].joint_names)
         ang = {h.child: float(q[names.index(f"{JOINT_PREFIX}{h.child}")]) for h in shape.hinges}
         grid = fst.state_grid(shape, [ang[h.child] for h in shape.hinges], int(geo.layout.resolution))
+        tf = shape.transforms(ang)
+        fit = None   # which grid points the goal fit uses (None: all)
+        if frac < 1.0:
+            # Each plate the full fold moves (a half turn about the crease: x -> R x + t, the crease where (I - R) x = t)
+            # turned frac of it; the others flat. The fit then uses the points the fold leaves in place.
+            flat = fst.state_grid(shape, [0.0] * len(shape.hinges), int(geo.layout.resolution))
+            part = partial_plate_transforms(shape, tf, frac)
+            tf, grid = part, flat
+            fit = ~g.moving[key[0]].detach().cpu().numpy().astype(bool)
         h = 0.5 * t
         local = {}
         for pl in shape.plates:
             poly = np.asarray(pl.polygon, float)
             n = len(poly)
             local[pl.name] = np.concatenate([np.c_[poly, np.full(n, -h)], np.c_[poly, np.full(n, h)]])
-        cache = b._viewer_goal_pose = (key, grid, shape.transforms(ang), local)
-    _, grid, tf, local = cache
+        cache = b._viewer_goal_pose = (key, (grid, fit), tf, local)
+    _, (grid, fit), tf, local = cache
     origin = env.scene.env_origins[env_id].detach().cpu().numpy()
     goal = task.goal_now_w(env.fold_view())[env_id].detach().cpu().numpy() - origin
-    rk, tk = _kabsch(np.asarray(grid, float), goal)
+    grid = np.asarray(grid, float)
+    rk, tk = _kabsch(grid, goal) if fit is None else _kabsch(grid[fit], goal[fit])
     out = []
     for pl in _env_shape(b, env_id).plates:
         if pl.name not in tf or pl.name not in local:
@@ -156,6 +169,39 @@ def _goal_plate_slabs(env, env_id: int, cur_verts):
         r, tt = tf[pl.name]
         out.append(local[pl.name] @ (rk @ r).T + (rk @ tt + tk))
     return out
+
+
+def partial_plate_transforms(shape, tf, frac: float) -> dict:
+    """Partial folds (goal_random ``fold_frac_edges``): ``{plate: (R, t)}`` of the goal at fold fraction ``frac``
+    from ``tf``, the full fold's (``FoldShape.transforms``): each plate the full fold moves (a half turn about the
+    crease: x -> R x + t, the crease where (I - R) x = t) turned ``frac`` of it, towards lifting; the others flat."""
+    import numpy as np
+
+    part = {}
+    for pl in shape.plates:
+        r, tt = tf[pl.name]
+        if np.allclose(r, np.eye(3), atol=1e-6):
+            part[pl.name] = (np.eye(3), np.zeros(3))
+            continue
+        u = r + np.eye(3)
+        u = u[:, int(np.argmax(np.linalg.norm(u, axis=0)))]
+        u = u / max(np.linalg.norm(u), 1e-12)
+        a = 0.5 * tt
+        a = a - u * float(a @ u)
+        ru = _rodrigues_np(u, math.pi / 2)
+        c = np.asarray(pl.polygon, float).mean(axis=0)
+        if (ru @ (np.r_[c, 0.0] - a) + a)[2] < 0.0:
+            u = -u
+        rf = _rodrigues_np(u, frac * math.pi)
+        part[pl.name] = (rf, a - rf @ a)
+    return part
+
+
+def _rodrigues_np(u, ang):
+    import numpy as np
+
+    k = np.array([[0.0, -u[2], u[1]], [u[2], 0.0, -u[0]], [-u[1], u[0], 0.0]])
+    return np.eye(3) + math.sin(ang) * k + (1.0 - math.cos(ang)) * (k @ k)
 
 
 def _problem_label(env, env_id: int) -> str:
@@ -169,6 +215,10 @@ def _problem_label(env, env_id: int) -> str:
             names = gr._viewer_bucket_names = gr.bucket_names()
         k = int(gr.bucket[env_id])
         parts.append(names[k % gr.K] if k >= 0 else "fold in place (a move with no feasible goal, not scored)")
+        gtk = getattr(env.backend, "goal_tasks", None)
+        if getattr(gtk, "frac", None) is not None and k >= 0 and not bool(gr._dec_all["move"][k % gr.K]):
+            f = float(gtk.frac[env_id])
+            parts.append("full fold" if f >= 1.0 else f"partial fold {100 * f:.0f}% ({180 * f:.0f} deg)")
     try:
         nm = _env_shape(b, env_id).name
         parts.append(f"{nm} {100 * float(b.env_size_np[env_id]):.1f}x{100 * float(b.env_width_np[env_id]):.1f} cm, "

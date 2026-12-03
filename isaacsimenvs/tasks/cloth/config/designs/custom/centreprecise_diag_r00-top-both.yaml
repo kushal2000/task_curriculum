@@ -1,0 +1,34 @@
+# centreprecise_diag_r00-top-both: the half fold + 2 hinges that CROSS the centre hinge,
+# NOT symmetric: every end at its own distance from the centre line, U[5, 10] % of the sheet's full width.
+# outputs/v18_redteam/centreprecise_diag/make_designs.py (lines: make_families.centre_precise_diag_lines_random(0)).
+#
+# make_nlines_any.py: lines (-0.152139, -1) -> (0.160384, 1); (0.147094, -1) -> (-0.120325, 1). 7 plates, 9 creases = 6 hinges (a spanning
+# tree, one on the centre crease) + 3 seams (loop closures, no drive). Units of L = size / 2.
+name: centreprecise_diag_r00-top-both
+label: centre precise diag random 00 (7 plates, 3 seams)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [-0.152139, -1], [0, -0.026384], [0, 0.100103], [-0.120325, 1], [-1, 1]]
+  l1: [[0, 0.100103], [0, 1], [-0.120325, 1]]
+  l2: [[-0.152139, -1], [0, -1], [0, -0.026384]]
+  r0: [[0, 0.100103], [0, -0.026384], [0.009114, 0.031941]]
+  r1: [[0.160384, 1], [0, 1], [0, 0.100103], [0.009114, 0.031941]]
+  r2: [[0, -1], [0.147094, -1], [0.009114, 0.031941], [0, -0.026384]]
+  r3: [[0.147094, -1], [1, -1], [1, 1], [0.160384, 1], [0.009114, 0.031941]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [0, 0.100103], [-0.120325, 1]]
+  l2: [l0, [-0.152139, -1], [0, -0.026384]]
+  r0: [r2, [0, -0.026384], [0.009114, 0.031941]]
+  r3: [r2, [0.147094, -1], [0.009114, 0.031941]]
+  r1: [r0, [0.009114, 0.031941], [0, 0.100103]]
+  r2: [l2, [0, -1], [0, -0.026384]]
+seams:  # [plate1, plate2, line start, line end]
+  - [l0, r0, [0, -0.026384], [0, 0.100103]]
+  - [l1, r1, [0, 0.100103], [0, 1]]
+  - [r1, r3, [0.009114, 0.031941], [0.160384, 1]]
+folds:
+  "half: right over left": [{r2: 180}]
+grasp: {plate: r3, xy: [1, -1], inset: [-1, 1]}

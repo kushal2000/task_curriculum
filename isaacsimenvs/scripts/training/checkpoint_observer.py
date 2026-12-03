@@ -3,8 +3,9 @@
 * Every ``rollout_every`` epochs (default 500, a multiple of the recipes' ``snapshot_every`` of 100, so
   each rollout sits on a ``snap_*`` checkpoint) it asks the wandb viewer for one rollout: an HTML
   episode on wandb.
-* At the end of training it uploads the best and the last checkpoint to wandb as versions of one
-  artifact, ``ckpt-<run name>``, aliased ``best`` and ``last``.
+* With ``train.py --upload_checkpoints`` (off by default: checkpoints stay local), at the end of training it
+  uploads the best and the last checkpoint to wandb as versions of one artifact, ``ckpt-<run name>``, aliased
+  ``best`` and ``last``.
 
 Main rank only, like the viewer and the wandb run.
 """

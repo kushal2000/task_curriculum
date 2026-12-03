@@ -88,8 +88,9 @@ Measured Nov 17 on the 5090, both cameras at 640 x 480, 60 fps:
 | `raw` (spatial + temporal) | 30 (`rate_hz`) | ~42 ms | ~6 mm |
 | `foundationstereo` (384x512 it4, 31 ms per camera) | ~13 | ~87 ms | 2-3 mm |
 
-Both agree on objects to ~2 mm (median). Camera B uses `right_camera_nov14.json` here: with it B's table
-plane sits within a few mm of A's (nov10: 1 cm lower). The table is removed by height + colour (black:
+Both agree on objects to ~2 mm (median). Camera B was `right_camera_nov14.json` for these numbers: with it
+B's table plane sits within a few mm of A's (nov10: 1 cm lower). It is now `right_camera_nov30_4pm.json`
+(recalibrated Nov 30; not measured again). The table is removed by height + colour (black:
 brightest - darkest channel <= 35, and brightest <= 100, or <= 140 if not warm: the black tape's highlights,
 not the brown wood), so a black or grey cloth would be removed with it.
 

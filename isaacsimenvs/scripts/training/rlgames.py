@@ -74,19 +74,24 @@ def _slice_env_axis(value, start: int):
     return value[start:]
 
 
-def _remove_env_boundary_from_info(infos: dict, boundary: int) -> dict:
-    """Drop SAPG non-leader env stats while preserving scalar log values."""
+def _remove_env_boundary_from_info(infos: dict, boundary: int, top: bool = True) -> dict:
+    """Drop SAPG non-leader env stats while preserving scalar log values.
+
+    Per-block splits (``<key>_per_block/block_i``) only at the top level: a nested dict (``episode_final``,
+    ``episode_cumulative``) is read at the leader block's finished episodes (``done_indices`` past the boundary), so
+    a split there read blocks 0..n-2 at the LEADER's done positions -- envs mid-episode there -- and logged ~0
+    (2026-12-02: D's ``episode_final/successes_per_block/block_0..4`` ~0.3% while every block succeeded ~67%)."""
     trimmed = {}
     for key, value in infos.items():
         if isinstance(value, dict):
-            trimmed[key] = _remove_env_boundary_from_info(value, boundary)
+            trimmed[key] = _remove_env_boundary_from_info(value, boundary, top=False)
             continue
 
         if not _has_env_axis(value, boundary):
             trimmed[key] = value
             continue
 
-        if key in {"successes", "closest_keypoint_max_dist"}:
+        if top and key in {"successes", "closest_keypoint_max_dist"}:
             block_size = len(value) - boundary
             if block_size > 0 and len(value) % block_size == 0:
                 for i in range(len(value) // block_size):

@@ -1,0 +1,23 @@
+# s8_cutstrips_310-top-both: curated subproblem s8_cutstrips (make_curated.py). Units of L = size / 2; the right half folds over the left.
+name: s8_cutstrips_310-top-both
+label: s8_cutstrips 310
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [0, -1], [0, 1], [-1, 1]]
+  r0: [[1, 0.138324], [1, 1], [0, 1], [0, 0.210317]]
+  r1: [[1, -0.515372], [1, 0.138324], [0, 0.210317], [0, -0.263996]]
+  r2: [[0, -1], [1, -1], [1, -0.515372], [0, -0.263996]]
+hinges:  # child: [parent, line start, line end]
+  r0: [l0, [0, 0.210317], [0, 1]]
+  r1: [l0, [0, -0.263996], [0, 0.210317]]
+  r2: [l0, [0, -1], [0, -0.263996]]
+seams:  # CUTS (seams_are_cuts): [plate1, plate2, line start, line end]
+  - [r0, r1, [0, 0.210317], [1, 0.138324]]
+  - [r1, r2, [0, -0.263996], [1, -0.515372]]
+seams_are_cuts: true
+folds:
+  "half: right over left": [{r0: 180, r1: 180, r2: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}

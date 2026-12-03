@@ -176,6 +176,13 @@ class RewardCfg:
     slide_step_cap: float = MISSING
     """At most this travel [m] is paid per policy step: a sheet thrown off the table would otherwise
     cost more than a fold pays."""
+    all_fingertips_contact_window_s: float = 0.0
+    """> 0: fold progress and the fold itself (bonus, success, termination) count only while EVERY fingertip's pad
+    has touched the sheet within the last this-many seconds: the pad (the tactile sensor's palm-side surface) within
+    ``fingertip_pad_contact_dist`` of any part of the sheet (``backends/rigid/pad_contact.py``; rigid plates only).
+    Progress made while the condition is off is not paid later: the best-error ratchet still advances. 0: off."""
+    fingertip_pad_contact_dist: float = 0.01
+    """[m] A fingertip pad this close to the sheet's surface counts as touching it (0 = on or inside the slab)."""
 
 
 @configclass
@@ -255,6 +262,12 @@ class TerminationCfg:
 
     success_steps: int = MISSING
     """Steps the fold criterion must hold before the episode ends on it and the bonus pays."""
+    bonus_per_step: bool = False
+    """Play's goal bonus (``tasks/play`` with ``force_consecutive_near_goal_steps`` False, its default): every step
+    the criterion holds pays ``reward.reach_goal_bonus / success_steps``, and the steps COUNT UP over the episode
+    (leaving tolerance does not reset them); the episode ends on success after ``success_steps`` of them in all.
+    The bonus totals at most ``reach_goal_bonus``, as before. False: the whole bonus on the ``success_steps``-th
+    CONSECUTIVE step (2026-12-03: the cloth env's own, stricter rule)."""
     success: str = MISSING
     """The fold criterion. ``fold_error``: the moved particles within ``cloth.keypoint_tolerance`` of
     the designated goal and the footprint halved (look-alikes with ``accept_lookalike``).

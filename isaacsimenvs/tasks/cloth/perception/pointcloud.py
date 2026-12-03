@@ -119,12 +119,12 @@ class PointCloudSetup:
     cam_a_base: tuple[float, float, float] = (0.6446, -0.9631, 0.8564)
     """Camera A's optical centre in the robot base frame (left_camera_nov7.json, ``T_base_cam``).
     Env frame = base + ``robot_root_pos``."""
-    cam_b_base: tuple[float, float, float] = (-0.5352, -0.9046, 0.8636)
-    """Camera B (right_camera_nov10.json)."""
+    cam_b_base: tuple[float, float, float] = (-0.5348, -0.9155, 0.8813)
+    """Camera B (right_camera_nov30_4pm.json)."""
     cam_a_rot: tuple[float, ...] | None = (0.45143, 0.56156, -0.69344, 0.89216, -0.26982, 0.36229, 0.01635, -0.78221, -0.62280)
     """Camera A's rotation in the base frame (``T_base_cam[:3, :3]``, row-major): its columns are
     the camera's x (right), y (down), z (forward) axes. ``None``: look at the box centre, no roll."""
-    cam_b_rot: tuple[float, ...] | None = (0.37935, -0.59643, 0.70736, -0.92303, -0.19097, 0.33399, -0.06412, -0.77962, -0.62297)
+    cam_b_rot: tuple[float, ...] | None = (0.38810, -0.60970, 0.69112, -0.91895, -0.19902, 0.34047, -0.07003, -0.76724, -0.63752)
     fov_h_deg: float = 65.0
     fov_v_deg: float = 40.0
     img_w: int = 208

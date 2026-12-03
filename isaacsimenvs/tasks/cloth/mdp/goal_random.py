@@ -59,7 +59,9 @@ class GoalRandom:
         if self.by_geometry:
             self.geo, G = geometry_bins(b.env_shape_np, b.env_size_np, b.env_slab_np, len(b.shapes), fp.length_range,
                                         fp.thickness_range, width=b.env_width_np if wr is not None else None,
-                                        width_range=wr, width_bins=int(getattr(g, "geometry_width_bins", 3)))
+                                        width_range=wr, width_bins=int(getattr(g, "geometry_width_bins", 3)),
+                                        size_bins=int(getattr(g, "geometry_length_bins", 3)),
+                                        thickness_bins=int(getattr(g, "geometry_slab_bins", 3)))
         else:   # one set of buckets for every geometry
             self.geo, G = torch.zeros(n, dtype=torch.long), 1
         self.geo = self.geo.to(dev)
@@ -112,6 +114,24 @@ class GoalRandom:
         b.material_fixed = {k: torch.ones(n, device=dev) for k in ("c", "mass", "tau")}
         b.start_u = torch.zeros(n, 2, device=dev) if self.nb > 1 else None   # the start cell's position, [-1, 1]^2
         self._dec_all = self.decode(torch.arange(self.K, device=dev))
+        # Partial folds (fold_frac_edges): a fraction bin per fold episode from its own sampler (per geometry group);
+        # bins [e0, e1), ..., [e_{n-1}, 1) uniform inside, then the full fold (f = 1 exactly). Evaluation: full only.
+        fe = getattr(g, "fold_frac_edges", None)
+        self.frac_e = None
+        if fe and not bool(getattr(g, "random_fold_only", False)):
+            self.frac_e = torch.as_tensor([float(v) for v in fe], device=dev)
+            # From 0 allowed: near f = 0 the flat start already meets the tolerance (a free success; SGS draws it less).
+            if not (0.0 <= float(self.frac_e[0]) and float(self.frac_e[-1]) == 1.0 and bool((self.frac_e.diff() > 0).all())):
+                raise ValueError(f"fold_frac_edges must rise from 0 or more to 1.0, got {list(fe)}")
+            self.nf = len(fe)                                    # len - 1 partial bins + the full fold
+            self.frac_sampler = SuccessGuidedSampler(G, self.nf, history=int(g.sgs_history), target=g.sgs_target,
+                                                     kappa=g.sgs_kappa, eps=g.sgs_eps, temperature=g.sgs_temperature,
+                                                     device=dev)
+            self.frac_bin = torch.full((n,), -1, dtype=torch.long, device=dev)   # global (group x bin); -1: none
+            gt.frac = torch.ones(n, device=dev)
+            self.frac_names = [f"f{float(self.frac_e[i]):g}-{float(self.frac_e[i + 1]):g}" for i in range(self.nf - 1)]
+            self.frac_names.append("full")
+            print(f"[goal_random] partial folds: fraction bins {self.frac_names} (own SGS per geometry group)", flush=True)
 
     def decode(self, local: torch.Tensor) -> dict[str, torch.Tensor]:
         """A bucket's (local index within its group) parts: move (bool), design d, c / w / tau bins, heading bin yi,
@@ -239,8 +259,51 @@ class GoalRandom:
             allowed[:, self.F:] &= ~has_fold
         return allowed
 
+    def _design_stats(self, ids: torch.Tensor) -> None:
+        """The design curriculum's raw data (env CLOTH_DESIGN_STATS_DIR set): per env, the finished episodes and
+        successes of fold-in-place problems on its OWN design, and of every problem; written to
+        <dir>/rank<RANK>.npz with each env's geometry index every 800 env steps."""
+        import os
+
+        out = os.environ.get("CLOTH_DESIGN_STATS_DIR")
+        if not out:
+            return
+        if not hasattr(self, "_ds"):
+            n = self.env.num_envs
+            self._ds = torch.zeros(n, 4, device=self.device)        # own-fold episodes, successes; all episodes, successes
+            self._ds_t = 0
+            own = [i for i, d in enumerate(self.design_names) if d == "own"] or [0]
+            self._ds_own = int(own[0])
+        k = self.bucket[ids]
+        ok = k >= 0
+        if bool(ok.any()):
+            i, kk = ids[ok], k[ok] % self.K
+            dec = self.decode(kk)
+            succ = (self.env.task.successes[i] > 0).float()
+            own_fold = ~dec["move"] & (dec["d"] == self._ds_own)
+            if self.frac_e is not None:   # partial folds: the family table counts full folds only
+                own_fold &= (self.frac_bin[i] >= 0) & (self.frac_bin[i] % self.nf == self.nf - 1)
+            own_fold = own_fold.float()
+            self._ds[i, 0] += own_fold
+            self._ds[i, 1] += own_fold * succ
+            self._ds[i, 2] += 1.0
+            self._ds[i, 3] += succ
+        self._ds_t += 1
+        if self._ds_t % 800 == 0:      # pre_reset runs once per env step (the env resets its finished envs each step)
+            import numpy as np
+
+            geom = getattr(self.env.backend, "env_geometry_np", None)
+            if geom is not None:
+                os.makedirs(out, exist_ok=True)
+                tmp = os.path.join(out, f"rank{os.environ.get('RANK', '0')}.tmp.npz")
+                np.savez(tmp, geometry=np.asarray(geom), counts=self._ds.cpu().numpy(), calls=self._ds_t)
+                os.replace(tmp, os.path.join(out, f"rank{os.environ.get('RANK', '0')}.npz"))
+
     def pre_reset(self, ids: torch.Tensor) -> None:
+        self._design_stats(ids)
         self.sampler.record(self.bucket[ids], self.env.task.successes[ids] > 0)
+        if self.frac_e is not None:
+            self.frac_sampler.record(self.frac_bin[ids], self.env.task.successes[ids] > 0)
         n = ids.numel()
         measured = bool(getattr(self.g, "hold_limit_table", None))
         k = self.sampler.draw(self.geo[ids], self._allowed(ids))
@@ -278,6 +341,14 @@ class GoalRandom:
             self.yaw[ids] = torch.where(move, (2 * u[:, 3] - 1) * math.pi, uni(self.yaw_e, yi, u[:, 3]))
         mf = self.env.backend.material_fixed
         mf["c"][ids], mf["mass"][ids], mf["tau"][ids] = c, w / float(self.cfg.rigid_cloth.density), tau
+        if self.frac_e is not None:   # the fold fraction (moves: the full fold, unrecorded)
+            fk = self.frac_sampler.draw(self.geo[ids])
+            fi = fk % self.nf
+            lo = self.frac_e[fi.clamp(max=self.nf - 2)]
+            hi = self.frac_e[(fi + 1).clamp(max=self.nf - 1)]
+            f = torch.where(fi == self.nf - 1, torch.ones_like(lo), lo + (hi - lo) * torch.rand(n, device=self.device))
+            self.gt.frac[ids] = torch.where(move, torch.ones_like(f), f)
+            self.frac_bin[ids] = torch.where(move, torch.full_like(fk, -1), fk)
 
     def start_yaw(self, ids: torch.Tensor) -> torch.Tensor:
         return self.yaw[ids]
@@ -352,6 +423,9 @@ class GoalRandom:
         """A move with no feasible offset runs as a fold in place (flat start); its outcome is not recorded."""
         self.case[ids] = FOLD
         self.bucket[ids] = -1
+        if self.frac_e is not None:
+            self.gt.frac[ids] = 1.0
+            self.frac_bin[ids] = -1
 
     # ------------------------------------------------------------------ logs
 
@@ -379,10 +453,14 @@ class GoalRandom:
     def sync(self) -> None:
         """Pool the SGS estimates across GPUs (a collective: called on every rank at the same step)."""
         self.sampler.sync()
+        if self.frac_e is not None:
+            self.frac_sampler.sync()
 
     def tick(self) -> None:
         """Every env step on every rank: the SGS step clock (the outcomes' recency stamps)."""
         self.sampler.tick()
+        if self.frac_e is not None:
+            self.frac_sampler.tick()
 
     def _drawable(self) -> torch.Tensor:
         """``(G, K)`` bool: buckets some env of the group may draw (hold limits / move-only; static per run)."""
@@ -491,4 +569,15 @@ class GoalRandom:
         if self.nb > 1:
             qsum([(~move) & (xi == i) for i in range(self.nxy)], [f"x{i // self.nb}y{i % self.nb}" for i in range(self.nxy)],
                  "sgs_prob_by_xy")
+        if self.frac_e is not None:   # partial folds: success estimate, episodes and draw share per fraction bin
+            fs = self.frac_sampler
+            fp_, (ft, _fw) = fs.p().view(fs.G, self.nf), (x.view(fs.G, self.nf) for x in fs.counts())
+            fq = fs.probs().mean(dim=0)
+            for j, nm in enumerate(self.frac_names):
+                w_ = ft[:, j].sum()
+                out[f"sgs_frac/{nm}"] = float((fp_[:, j] * ft[:, j]).sum() / w_) if float(w_) > 0 else float("nan")
+                out[f"sgs_count_frac/{nm}"] = float(w_)
+                out[f"sgs_prob_frac/{nm}"] = float(fq[j])
+            fold_now = self.case == FOLD
+            out["sgs_frac/mean_now"] = float(self.gt.frac[fold_now].mean()) if bool(fold_now.any()) else float("nan")
         return out

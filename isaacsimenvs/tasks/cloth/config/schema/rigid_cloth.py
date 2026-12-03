@@ -251,6 +251,14 @@ class RigidClothCfg:
     """[lo, hi] per env per reset, log-uniform, on top of ``hinge_centre_damping_scale``; None: off."""
     hinge_flap_damping_scale_range: list | None = None
     """[lo, hi] per env per reset, log-uniform, on top of ``hinge_flap_damping_scale``; None: off."""
+    hinge_stiffness_profile: list | None = None
+    """Per-hinge stiffness factors ACROSS the sheet (2026-12-01, the v18 red-team): a list read from the sheet's -x
+    edge to its +x edge, e.g. [1, 0.7, 0.5, 0.3, 0.5, 0.7, 1] -- soft in the middle. A shape's hinges, ordered by
+    where their lines cross the fold direction (x of the line's midpoint), take the list's values at evenly spaced
+    positions (linear interpolation: 7 values on strips8's 7 hinges are used as they are, on 15 hinges they are
+    interpolated). On top of the centre / flap scales. None: off."""
+    hinge_damping_profile: list | None = None
+    """As ``hinge_stiffness_profile``, for the hinges' damping."""
     air_drag_cd: float = 0.0
     """Air drag on every plate, every physics substep (PhysX has no air): F = -1/2 rho Cd A (v.n)|v.n| n along the
     plate normal at its centre of mass, and the matching flapping torque. 1.2: a flat plate face-on (a 10 g 23 x 23 cm
@@ -342,6 +350,12 @@ class GoalTaskCfg:
     """[kg/m^2] goal_random fold buckets: areal-density bins (uniform inside; mass scale = w / rigid_cloth.density)."""
     fold_tau_edges: list = [0.1, 0.25, 0.6]
     """[s] goal_random fold buckets: bending-time bins (log-uniform inside)."""
+    fold_frac_edges: list | None = None
+    """goal_random partial folds (2026-12-02): fold-fraction bins, e.g. [0.25, 0.5, 0.75, 1.0] -- a fold-in-place goal
+    is the moving piece turned ``f`` x its fold about the crease (the passive hinges flat), ``f`` uniform inside a
+    bin, plus one more bin, ``f = 1`` exactly (the stored full fold). A bin is drawn per episode by its own Success
+    Guided Sampler (per geometry group, independent of the material bucket). None: full folds only. Ignored with
+    ``random_fold_only`` (evaluation: full folds)."""
     fold_yaw_edges_deg: list = [-180.0, -135.0, -90.0, -45.0, 0.0, 45.0, 90.0, 135.0, 180.0]
     """[deg] goal_random fold buckets: start-heading bins (uniform inside). Buckets are the Cartesian product of the
     four; the move case is one more bucket (any material that holds the fold, any heading, any offset)."""
@@ -388,6 +402,10 @@ class GoalTaskCfg:
     sgs_group_by_geometry: bool = True
     """SGS success estimates per geometry bin (each env draws from its own bin's buckets); False: ONE set of buckets
     shared by every geometry (the estimates average over sheets; each fills ~G x faster)."""
+    geometry_length_bins: int = 3
+    """SGS geometry bins along the sheet's length (with ``sgs_group_by_geometry``)."""
+    geometry_slab_bins: int = 3
+    """SGS geometry bins along the slab thickness."""
     geometry_width_bins: int = 3
     """goal_random: the SGS geometry bins are design x length x WIDTH x slab, 3 bins each (equal-width over the
     configured ranges); 1: width not binned (design x length x slab, as before 2026-11-28)."""
@@ -464,6 +482,19 @@ class FoldPoolCfg:
     width_range: list[float] | None = None
     """Sheet width [m] along y (the hinge lines), drawn independently of ``length_range`` (the length along x,
     the fold direction): rectangular sheets. ``None``: square (width = size)."""
+
+    geometry_list: list | None = None
+    """Explicit sheets instead of drawn ones: [[length, width, slab], ...] in metres. Every pool shape gets every
+    sheet (``num_geometries`` is then shapes x sheets, whatever it is set to); the ranges above are only the SGS
+    geometry bins' ranges. With ``variant_groups``: every sheet x EVERY design of every group, so ``num_geometries``
+    must be groups x sheets x (designs of the largest group) (2026-12-02)."""
+    geometry_weights: str | None = None
+    """A .npy of one weight per geometry index: each env's geometry is drawn with these probabilities at startup (a
+    different draw per rank) instead of the even assignment. The design curriculum writes it between the stages of a
+    run from the previous stage's per-geometry success (experiments/dec02_overnight_families/make_weights.py)."""
+    geometry_rank_offset: bool = False
+    """Multi-GPU training with more geometries than one rank's envs: rank r (env ``RANK``) takes the r-th stretch of
+    each shape's geometries, so the ranks together cover the whole set. False: every rank holds the same geometries."""
 
     fit_on_table: bool = False
     """Place every start so the sheet lies wholly on the table and within reach, from ITS geometry and yaw: the

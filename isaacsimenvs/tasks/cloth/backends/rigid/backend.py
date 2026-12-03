@@ -109,6 +109,8 @@ class RigidBackend(ClothBackend):
                 # A fixed set of continuous geometries, each env one of them (fold_pool.num_geometries).
                 self.env_shape_np, self.env_size_np, self.env_width_np, self.env_slab_np, self.env_design_np = \
                     pool_scene.draw_geometries(cfg, n, S, variants=self.variant_names)
+                #: Each env's geometry index (0 .. num_geometries - 1): what the design curriculum's statistics key on.
+                self.env_geometry_np = pool_scene.LAST_ENV_GEOMETRY
             elif self.variant_names is not None:
                 raise ValueError("fold_pool.variant_groups needs num_geometries")
         elif int(getattr(p, "num_geometries", 0)) > 0 or self.variant_names is not None:
@@ -617,6 +619,18 @@ class RigidBackend(ClothBackend):
 
     def finger_penetration(self) -> torch.Tensor:
         return self.penetration.read()
+
+    def fingertip_pad_distance(self) -> torch.Tensor:
+        """``(N, 5)`` distance [m] from each fingertip's pad to the sheet (``pad_contact.PadContact``)."""
+        if getattr(self, "pad_contact", None) is None:
+            from isaacsimenvs.tasks.cloth.backends.rigid.pad_contact import PadContact
+
+            self.pad_contact = PadContact(self)
+        return self.pad_contact.distance()
+
+    def fingertip_touch(self) -> torch.Tensor:
+        """``(N, 5)`` bool: each fingertip's pad is within ``reward.fingertip_pad_contact_dist`` of the sheet."""
+        return self.fingertip_pad_distance() <= float(self.cfg.reward.fingertip_pad_contact_dist)
 
     # ------------------------------------------------------------------ the pool's articulations
 

@@ -116,6 +116,7 @@ class FingerPenetration:
         physics_view = SimulationManager.get_physics_sim_view()
         robot_name, _path = _robot_prim(b)
         self.views = []
+        self.tip_rows = []   # per view: (env x 5 + fingertip of its fingertip sensor rows, which rows those are)
         for shape, art in enumerate(b.arts):
             envs = [int(env) for env in b.pool.members(shape).tolist()]
             if not envs:
@@ -142,7 +143,18 @@ class FingerPenetration:
                 [int(re.search(r"/env_(\d+)/", path).group(1)) for path in view.sensor_paths],
                 device=b.device, dtype=torch.long,
             )
+            # ...and its fingertip (index into RobotSpec.fingertip_link_names, the policy's order), -1 for the
+            # other finger segments.
+            tips = list(b.robot_spec.fingertip_link_names)
+            sensor_tip = torch.tensor(
+                [tips.index(path.rsplit("/", 1)[-1]) if path.rsplit("/", 1)[-1] in tips else -1 for path in view.sensor_paths],
+                device=b.device, dtype=torch.long,
+            )
+            if int((sensor_tip >= 0).sum()) != len(envs) * len(tips):
+                raise RuntimeError(f"[finger_penetration] shape {shape}: {int((sensor_tip >= 0).sum())} fingertip sensors, "
+                                   f"expected {len(envs)} x {len(tips)} ({tips})")
             self.views.append((view, sensor_env))
+            self.tip_rows.append((sensor_env[sensor_tip >= 0] * len(tips) + sensor_tip[sensor_tip >= 0], sensor_tip >= 0))
         self.physics_dt = float(b.sim.get_physics_dt())
         print(
             f"[finger_penetration] contact readout on {len(self.link_names)} finger links x the plates "
@@ -204,6 +216,22 @@ class FingerPenetration:
             depth.scatter_reduce_(0, contact_env, contact_depth, "amax")
         self.episode_max = torch.maximum(self.episode_max, depth)
         return depth
+
+    def distal_link_contact(self) -> torch.Tensor:
+        """``(N, 5)`` bool, in ``RobotSpec.fingertip_link_names`` order: the distal link (any side of it) has a PhysX
+        contact pair with one of its env's plates this physics step -- the two colliders within their contact
+        offsets (``physx_chain.robot_contact_offset`` + the plates' margin: touching, or under ~1 mm apart). A
+        cross-check for ``pad_contact.PadContact`` (experiments/dec01_finetune_with_dr/check_fingertip_touch.py);
+        the reward uses the pads."""
+        b = self.b
+        if self.views is None:
+            self._build_views()
+        n_tips = len(b.robot_spec.fingertip_link_names)
+        touch = torch.zeros(b.num_envs * n_tips, dtype=torch.bool, device=b.device)
+        for (view, _sensor_env), (flat, rows) in zip(self.views, self.tip_rows):
+            _force, _point, _normal, _separation, pair_counts, _pair_starts = view.get_contact_data(dt=self.physics_dt)
+            touch[flat] = pair_counts.to(b.device)[rows].sum(dim=1) > 0   # each (env, fingertip) is one sensor row
+        return touch.view(b.num_envs, n_tips)
 
     def reset(self, env_ids: torch.Tensor) -> None:
         self.episode_max[env_ids] = 0.0

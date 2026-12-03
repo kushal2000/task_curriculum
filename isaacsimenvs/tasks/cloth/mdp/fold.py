@@ -22,11 +22,14 @@ size (VBD) they are shared. The two keep their own arithmetic, so neither change
 
 from __future__ import annotations
 
+import math
+
 import torch
 
 from ..compiled import compiled
 from .geometry import rotfit
 from .geometry.grid import half_indices, half_mesh
+from .goal_tasks import _turn, _turn_matrix
 from .state import FoldView, SheetLayout
 
 __all__ = ["FoldGeometry", "kabsch_quat_wxyz"]
@@ -211,6 +214,19 @@ class FoldGeometry:
 
         mv_folded_rest = folded_rest(self.moving_idx)
         kp_folded_rest = folded_rest(self.keypoint_idx)
+        # Partial folds (goal_random fold_frac_edges): the crease as a line in the REST frame -- the full fold is a
+        # half turn about it (the reflection above) -- and its direction, signed so that a + turn lifts the moving half.
+        other = 1 - ax
+        self._crease_h = float(corners[:, 2].mean()) + 0.5 * float(layout.fold_lift)
+        u = torch.zeros(3, device=device)
+        u[other] = 1.0
+        probe = torch.zeros(1, 3, device=device)
+        probe[0, ax] = 1.0
+        if float(_turn(probe, u, math.pi / 2)[0, 2]) < 0.0:
+            u = -u
+        self._crease_u = u
+        self._crease_local = float(crease_local)
+        self._mv_rest = rest[self.moving_idx]
         # The whole sheet after the stage-1 fold (the goal sheet without goal tasks, ``goal_sheet``):
         # the moving half folded, the stationary half and the crease line where they lie.
         sheet_folded_rest = rest.clone()
@@ -297,12 +313,38 @@ class FoldGeometry:
             view.fold_error = torch.minimum(view.designated_error, view.lookalike_error)
         return view
 
+    def _partial(self):
+        """Partial folds (goal_random ``fold_frac_edges``): ``(N,)`` each env's fold fraction, or None (full folds;
+        per-env sheets only)."""
+        g = self._active_goal_tasks()
+        if g is None or g.frac is None or not self.per_env or g.frac.shape[0] != self.num_envs:
+            return None
+        return g.frac
+
+    def _target_rest(self, rest_pts: torch.Tensor, folded: torch.Tensor) -> torch.Tensor:
+        """Goal places in the REST frame of moving-half points ``rest_pts`` (nominal): ``folded`` (their full fold),
+        or with a fold fraction ``f`` < 1 the points turned ``f`` x 180 deg about the crease (each env's size)."""
+        f = self._partial()
+        if f is None:
+            return folded
+        s3 = self._scale3()                                                   # (N, 1, 3)
+        a = torch.zeros(3, device=self.device)
+        a[self.axis], a[2] = self._crease_local, self._crease_h
+        a = a.view(1, 1, 3) * s3
+        turned = _turn(rest_pts.unsqueeze(0) * s3 - a, self._crease_u.expand(self.num_envs, 3), f * math.pi) + a
+        return torch.where((f < 1.0).view(-1, 1, 1), turned, folded)
+
+    def _kp_target_rest(self) -> torch.Tensor:
+        """The keypoints' goal places in the REST frame (partial folds: turned, see :meth:`_target_rest`)."""
+        return self._target_rest(self.corner_rest, self.kp_folded_rest)
+
     def _derive_half_fold(self, points_w: torch.Tensor, points_vel_w: torch.Tensor) -> FoldView:
-        """The stage-1 fold: the moving half's corners onto the stationary half."""
+        """The stage-1 fold: the moving half's corners onto the stationary half (partial folds: their turned
+        places)."""
         size = self.layout.env_size if self.per_env else self.layout.size
         r, c, keypoints, targets, fold_error, footprint, obj_pos, obj_quat, obj_vel = _half_fold(
             points_w, points_vel_w, self.stationary_idx, self.st_rest_centred, self.st_rest_centroid, self.keypoint_idx,
-            self.kp_folded_rest, self.corner_rest, self.axis, size,
+            self._kp_target_rest(), self.corner_rest, self.axis, size,
         )
         if not hasattr(self, "_zeros3"):
             self._zeros3 = torch.zeros((self.num_envs, 3), device=self.device)
@@ -368,13 +410,17 @@ class FoldGeometry:
         """``(N, 3, 3)`` the fold's own rotation: the task's (``any_fold``), else 180 deg about the crease."""
         g = self._active_goal_tasks()
         if g is not None and g.any_fold:
-            return g.rot[g.task]
+            return g.fold_rotation(g.task)   # partial folds (goal_random): frac of the task's turn
         if not hasattr(self, "_flip"):
             flip = torch.eye(3, device=self.device).repeat(self.num_envs, 1, 1)
             flip[:, self.axis, self.axis] = -1.0
             flip[:, 2, 2] = -1.0
             self._flip = flip
-        return self._flip
+        f = self._partial()
+        if f is None:
+            return self._flip
+        part = _turn_matrix(self._crease_u.expand(self.num_envs, 3), f * math.pi)
+        return torch.where((f < 1.0).view(-1, 1, 1), part, self._flip)
 
     def goal_pose(self, view: FoldView) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``(goal_pos_w, goal_quat, marker_pose)``: the targets' centre and the folded half's
@@ -427,7 +473,7 @@ class FoldGeometry:
             raise ValueError("the goal tasks have not drawn a task yet")
         s3 = self._scale3()
         goal, _ = g.goal_particles(g.task, s3, points_w)
-        return goal, g.p_goal[g.task] * s3
+        return goal, g.goal_rest(g.task, s3)
 
     def matched_goal_sheet(self, view: FoldView) -> tuple[torch.Tensor, torch.Tensor]:
         """For viewers: ``(grid (N, P, 3) world, lookalike (N,) bool)`` -- the goal state the fold
@@ -454,7 +500,7 @@ class FoldGeometry:
     def folded_half_w(self, view: FoldView) -> torch.Tensor:
         """``(N, M, 3)``: where every point of the moving half belongs when folded -- the goal drawn
         as a copy of the sheet, from the same construction as the scored targets."""
-        return self.folded_w(view.frame_r, view.frame_c, self.mv_folded_rest)
+        return self.folded_w(view.frame_r, view.frame_c, self._target_rest(self._mv_rest, self.mv_folded_rest))
 
     def folded_half_topology(self) -> list[int]:
         """Triangle indices for :meth:`folded_half_w`. Winding reversed: a fold is a reflection, and

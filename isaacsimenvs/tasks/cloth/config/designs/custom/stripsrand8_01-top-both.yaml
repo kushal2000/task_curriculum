@@ -1,0 +1,33 @@
+# stripsrand8_01-top-both: 8 hinge lines besides the centre one, 4 per side, at random places (strips >= 0.06 L wide).
+# make_families.py, seed 0. Units of L = size / 2; the right half folds over the left. 2026-12-01, v18 red-team.
+name: stripsrand8_01-top-both
+label: 8 random strip lines 01 (10 strips)
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  s5: [[-0.1503, -1], [0, -1], [0, 1], [-0.1503, 1]]
+  s1: [[-1, -1], [-0.7963, -1], [-0.7963, 1], [-1, 1]]
+  s2: [[-0.7963, -1], [-0.4503, -1], [-0.4503, 1], [-0.7963, 1]]
+  s3: [[-0.4503, -1], [-0.3361, -1], [-0.3361, 1], [-0.4503, 1]]
+  s4: [[-0.3361, -1], [-0.1503, -1], [-0.1503, 1], [-0.3361, 1]]
+  s6: [[0, -1], [0.0908, -1], [0.0908, 1], [0, 1]]
+  s7: [[0.0908, -1], [0.2987, -1], [0.2987, 1], [0.0908, 1]]
+  s8: [[0.2987, -1], [0.5803, -1], [0.5803, 1], [0.2987, 1]]
+  s9: [[0.5803, -1], [0.672, -1], [0.672, 1], [0.5803, 1]]
+  s10: [[0.672, -1], [1, -1], [1, 1], [0.672, 1]]
+hinges:  # child: [parent, line start, line end]
+  s4: [s5, [-0.1503, -1], [-0.1503, 1]]
+  s3: [s4, [-0.3361, -1], [-0.3361, 1]]
+  s2: [s3, [-0.4503, -1], [-0.4503, 1]]
+  s1: [s2, [-0.7963, -1], [-0.7963, 1]]
+  s6: [s5, [0, -1], [0, 1]]
+  s7: [s6, [0.0908, -1], [0.0908, 1]]
+  s8: [s7, [0.2987, -1], [0.2987, 1]]
+  s9: [s8, [0.5803, -1], [0.5803, 1]]
+  s10: [s9, [0.672, -1], [0.672, 1]]
+seams: []
+folds:
+  "half: right over left": [{s6: 180}]
+grasp: {plate: s10, xy: [1, 0], inset: [-1, 0]}

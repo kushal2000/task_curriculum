@@ -180,14 +180,26 @@ class TaskGoal(Feature):
         b, geo = inner.backend, inner.task.geometry
         g = geo._active_goal_tasks()
         s = int(b.pool.active[w])
-        key = (int(g.task[w]), s, float(b.env_size_np[w]), float(b.env_width_np[w]), float(b.env_slab_np[w]))
+        # Variant groups: the env's own design (its group's articulation carries the group's joints).
+        design = b.designs[int(b.env_design_np[w])].name if getattr(b, "variant_names", None) else b.shapes[s].name
+        # Partial folds (goal_random fold_frac_edges, the families fold-fraction slider): the moving piece turned
+        # frac x its fold about the crease, the rest flat; the fit then uses the points the fold leaves in place.
+        frac = 1.0 if getattr(g, "frac", None) is None else round(float(g.frac[w]), 4)
+        key = (int(g.task[w]), s, float(b.env_size_np[w]), float(b.env_width_np[w]), float(b.env_slab_np[w]), design, frac)
         if key != self._ep:
-            shape = fs.sized(b.shapes[s].name, key[2], key[4], width=key[3])
+            shape = fs.sized(design, key[2], key[4], width=key[3])
             q = g.m_q_signed[key[0], 0].detach().cpu().numpy()
             names = list(b.arts[s].joint_names)
             ang = {h.child: float(q[names.index(f"{JOINT_PREFIX}{h.child}")]) for h in shape.hinges}
             grid = fst.state_grid(shape, [ang[h.child] for h in shape.hinges], int(geo.layout.resolution))
-            self._ep, self._posed = key, (grid, shape.transforms(ang))
+            tf, fit = shape.transforms(ang), None
+            if frac < 1.0:
+                from isaacsimenvs.scripts.visualization.wandb_viewer.cloth_viewer import partial_plate_transforms
+
+                tf = partial_plate_transforms(shape, tf, frac)
+                grid = fst.state_grid(shape, [0.0] * len(shape.hinges), int(geo.layout.resolution))
+                fit = ~g.moving[key[0]].detach().cpu().numpy().astype(bool)
+            self._ep, self._posed = key, (grid, tf, fit)
         return self._posed
 
     def draw(self, w: int) -> None:
@@ -201,11 +213,13 @@ class TaskGoal(Feature):
         frozen = getattr(self.v, "frozen", None)  # paused on an ended episode's last frame: its goal
         goal_w = frozen["goal"] if frozen is not None else inner.task.goal_now_w(inner.fold_view())[w].detach().cpu().numpy()
         goal = goal_w - self.v.origins[w]
-        grid, tf = self._pose_plates(w)
-        rk, tk = _kabsch(grid, goal)       # the posed sheet onto the goal the task scores
+        grid, tf, fit = self._pose_plates(w)
+        grid = np.asarray(grid, float)
+        rk, tk = _kabsch(grid, goal) if fit is None else _kabsch(grid[fit], goal[fit])   # posed sheet onto the scored goal
         if getattr(self, "_fit_logged", None) != self._ep:  # once per episode: the posed sheet IS the goal
             self._fit_logged = self._ep
-            res = np.linalg.norm(grid @ rk.T + tk - goal, axis=1).max()
+            sel = slice(None) if fit is None else fit   # partial folds: over the points the fold leaves in place
+            res = np.linalg.norm(grid[sel] @ rk.T + tk - goal[sel], axis=1).max()
             print(f"[live] goal cloth: posed {len(tf)} plates, max fit residual to the scored goal {1000 * res:.2f} mm", flush=True)
         op = float(self.opacity.value)
         for name, (sh, plate) in zip(names, shapes):

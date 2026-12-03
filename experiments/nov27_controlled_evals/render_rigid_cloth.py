@@ -37,6 +37,12 @@ def main() -> None:
     p.add_argument("--out", default="outputs/renders/rigid_pin")
     p.add_argument("--keep_randomization", action="store_true",
                    help="the recipe's own episodes (starts, materials, goal_random problems), not the pinned protocol")
+    p.add_argument("--mean_action", action="store_true", help="film the policy mean instead of sampled actions")
+    p.add_argument("--cycle_buckets", action="store_true",
+                   help="goal_random recipes: env 0 runs every bucket it may draw once, in turn (one clip per bucket, "
+                        "named after it); --episodes is ignored")
+    p.add_argument("--bucket_shard", type=int, nargs=2, default=(0, 1), metavar=("I", "N"),
+                   help="--cycle_buckets: only every N-th of those buckets, from the I-th (one job per shard)")
     AppLauncher.add_app_launcher_args(p)
     args, extra = p.parse_known_args()
     args.enable_cameras = True
@@ -174,11 +180,59 @@ def main() -> None:
             for k in rec:
                 rec[k] = []
 
+        # --cycle_buckets: env 0's next episode runs the first of its buckets not filmed yet (the other envs draw as
+        # usual). The bucket is forced where goal_random draws it (pre_reset -> sampler.draw).
+        gr = getattr(inner, "goal_random", None)
+        todo, bucket_name, ep_bucket = [], [], [-1]
+        if args.cycle_buckets:
+            if gr is None:
+                raise SystemExit("[render] --cycle_buckets needs a goal_random recipe (goal_task.placement: random)")
+            K, bucket_name = gr.K, gr.bucket_names()
+            todo = gr._allowed(torch.zeros(1, dtype=torch.long, device=inner.device))[0].nonzero(as_tuple=True)[0].tolist()
+            todo = todo[args.bucket_shard[0]::args.bucket_shard[1]]
+            args.episodes = 10**9   # the loop ends when every bucket has its clip
+            print(f"[render] cycling env 0 through {len(todo)} buckets: {[bucket_name[k] for k in todo]}", flush=True)
+            sp, _draw, _pre = gr.sampler, gr.sampler.draw, gr.pre_reset
+
+            def pre_reset(ids):
+                hit = ids == 0
+                if bool(hit.any()) and todo:
+                    # the episode that just ended is still in todo (its clip is written after this reset): not again
+                    running = int(gr.bucket[0]) % K if int(gr.bucket[0]) >= 0 else -1
+                    nxt = [k for k in todo if k != running] or todo
+
+                    def draw(groups, allowed=None, _hit=hit, _b=nxt[0]):
+                        k = _draw(groups, allowed)
+                        k[_hit] = (k[_hit] // K) * K + _b
+                        return k
+                    sp.draw = draw
+                else:
+                    sp.draw = _draw
+                _pre(ids)
+            gr.pre_reset = pre_reset
+
+        # Sampled actions: EnvCloudStudentPlayer.get_action returns the policy MEAN whatever `deterministic` says, so
+        # the noise is added here with the checkpoint's own log-std (the last SAPG block, the one the evaluations
+        # use). 2026-12-01: until this fix every clip of this script was filmed with the mean action.
+        action_std = None
+        if not args.mean_action:
+            raw = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+            raw = raw[0] if isinstance(raw, dict) and 0 in raw else raw
+            sig = raw.get("model", {}).get("a2c_network.sigma") if isinstance(raw, dict) else None
+            if sig is None:
+                print("[render] WARNING the checkpoint has no a2c_network.sigma: filming the MEAN action", flush=True)
+            else:
+                action_std = torch.exp(sig[-1].float() if sig.dim() == 2 else sig.float()).to(inner.device)
+                print(f"[render] sampled actions: std mean {float(action_std.mean()):.3f} (the checkpoint's last SAPG block)", flush=True)
+        else:
+            print("[render] MEAN action (--mean_action)", flush=True)
         obs, _ = env.reset()
         aim()
         frames, ep_step, best, clip = [], 0, float("inf"), 0
         for _ in range(args.max_steps):
-            action = player.get_action(obs["policy"], deterministic=False)
+            action = player.get_action(obs["policy"])
+            if action_std is not None:   # sampled, as in training and in the evaluations (the player returns the mean)
+                action = (action + action_std * torch.randn_like(action)).clamp(-1.0, 1.0)
             obs, _r, terminated, truncated, extras = env.step(action)
             ended = terminated.bool() | truncated.bool()
             if bool(ended.any()):
@@ -187,6 +241,9 @@ def main() -> None:
             if not bool(ended[0]):
                 if ep_step == 1:
                     ep_problem[0] = problem()
+                    if args.cycle_buckets:
+                        ep_bucket[0] = int(gr.bucket[0]) % gr.K
+                        ep_problem[0] = f"{bucket_name[ep_bucket[0]]} (c {100 * float(gr.env.backend.material_fixed['c'][0]):.2f} cm)"
                 dist = success_dist_mm()
                 if np.isfinite(dist):
                     best = min(best, dist)
@@ -202,11 +259,14 @@ def main() -> None:
             if frames:
                 frames += [label(raw, last[0], last[1], best, outcome)] * fps
                 clip += 1
-                path = out / f"rigid_seed{args.seed}_ep{clip}_{outcome}.mp4"
+                tag = f"_{bucket_name[ep_bucket[0]].replace('/', '-')}" if args.cycle_buckets else ""
+                if args.cycle_buckets and ep_bucket[0] in todo:
+                    todo.remove(ep_bucket[0])
+                path = out / f"rigid_seed{args.seed}_ep{clip}{tag}_{outcome}.mp4"
                 imageio.mimwrite(path, frames, fps=fps, quality=8, macro_block_size=8)
                 write_record(path.with_suffix(".npz"), outcome)
                 print(f"[render] wrote {path} ({len(frames)} frames, best Hausdorff {best:.1f} mm, {outcome})", flush=True)
-            if clip >= args.episodes:
+            if clip >= args.episodes or (args.cycle_buckets and not todo):
                 break
             frames, ep_step, best = [], 0, float("inf")
             for k in rec:

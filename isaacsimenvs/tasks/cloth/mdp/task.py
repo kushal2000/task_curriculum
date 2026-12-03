@@ -58,6 +58,9 @@ from . import surface_layered, surface_match
 from .fold import FoldGeometry
 from .geometry import quat
 from .robot import NUM_FINGERTIPS, RobotLayout
+
+#: ``touch_age`` of a fingertip that has not touched the sheet this episode.
+TOUCH_NEVER = 1_000_000
 from .state import FoldView, SheetLayout, SimState
 
 __all__ = ["HELD_FOLD_STEPS", "REWARD_SANITY_LIMIT", "ClothTask", "apply_local_offset", "keypoints_world"]
@@ -188,7 +191,7 @@ def _ordered_dist(points_w, goal_now, hausdorff: bool, symmetric: bool = False):
 @compiled("task.dones")
 def _dones_core(object_pos_w, origins, curr_ft, finger_deep, penetration_streak, penetration_steps: int, points_w,
                 table_half_extents, folded, fold_hold, success_steps: int, successes, nonfinite_envs,
-                episode_length_buf, max_episode_length: int):
+                episode_length_buf, max_episode_length: int, cumulative: bool = False):
     """The dones' tensors (``compute_dones``); ``finger_deep`` / ``table_half_extents`` ``None``: that failure is off."""
     fall = (object_pos_w[:, 2] - origins[:, 2]) < 0.1
     hand_far = curr_ft.max(dim=-1).values > 1.5
@@ -202,7 +205,8 @@ def _dones_core(object_pos_w, origins, curr_ft, finger_deep, penetration_streak,
         hx, hy = table_half_extents
         rel = points_w[..., :2] - origins[:, None, :2]
         off_table = ((rel[..., 0].abs() > hx) | (rel[..., 1].abs() > hy)).any(dim=-1)
-    fold_hold = torch.where(folded, fold_hold + 1, torch.zeros_like(fold_hold))
+    # Steps the criterion held: consecutive (reset on leaving), or ``cumulative`` (termination.bonus_per_step: Play's count).
+    fold_hold = fold_hold + folded.long() if cumulative else torch.where(folded, fold_hold + 1, torch.zeros_like(fold_hold))
     fold = fold_hold >= success_steps
     fold_held = fold_hold >= HELD_FOLD_STEPS
     for bad in (finger_penetrated, off_table):
@@ -222,9 +226,10 @@ def _dones_core(object_pos_w, origins, curr_ft, finger_deep, penetration_streak,
 @compiled("task.reward")
 def _reward_core(object_pos_w, origins, object_init_z, lifted, closest_ft, curr_ft, closest_kp, kp_max, joint_vel,
                  arm_ids, hand_ids, fold_error, flat_fold_err: float, closest_fold_err, fold_bonus_mask, slide_step,
-                 guard_acc, c: tuple):
+                 guard_acc, c: tuple, progress_gate=None):
     """``compute_reward`` + ``_guard_reward``'s tensors. ``c``: (lifting threshold, approach scale, arm and hand
-    penalty scales, keypoint scale, goal bonus, slide deadband x dt, slide step cap, slide scale)."""
+    penalty scales, keypoint scale, goal bonus, slide deadband x dt, slide step cap, slide scale). ``progress_gate``
+    ``(N,)`` bool or None: fold progress is paid only where it is set (the ratchet advances everywhere)."""
     lift_thr, approach_scale, arm_scale, hand_scale, kp_scale, bonus, deadband_dt, cap, slide_scale = c
     sheet_z = (object_pos_w - origins)[:, 2]
     lifted = (0.05 + sheet_z - object_init_z > lift_thr) | lifted
@@ -239,6 +244,8 @@ def _reward_core(object_pos_w, origins, object_init_z, lifted, closest_ft, curr_
     fold_error = torch.where(torch.isfinite(fold_error), fold_error, torch.full_like(fold_error, flat_fold_err))
     closest_fold_err = ratchet_unset(closest_fold_err, fold_error)
     fold_progress = torch.clamp(closest_fold_err - fold_error, 0.0, 100.0) * kp_scale
+    if progress_gate is not None:
+        fold_progress = fold_progress * progress_gate.float()
     closest_fold_err = torch.minimum(closest_fold_err, fold_error)
     fold_bonus = fold_bonus_mask.float() * bonus
     slide = torch.clamp(slide_step - deadband_dt, 0.0, cap)
@@ -281,7 +288,22 @@ class ClothTask:
         self.fold_hold = torch.zeros(n, dtype=torch.long, device=dev)
         self.penetration_streak = torch.zeros(n, dtype=torch.long, device=dev)
         self.fold_bonus_mask = torch.zeros(n, dtype=torch.bool, device=dev)
+        #: termination.bonus_per_step: the envs within tolerance this step (each pays bonus / success_steps).
+        self.bonus_per_step = bool(getattr(self.cfg.termination, "bonus_per_step", False))
+        self.bonus_step_mask = torch.zeros(n, dtype=torch.bool, device=dev)
         self.closest_fold_err = torch.full((n,), -1.0, device=dev)
+        # reward.all_fingertips_contact_window_s: policy steps since each fingertip last touched the sheet (never:
+        # TOUCH_NEVER), and whether every fingertip did within the window (all True with the condition off).
+        self.touch_age = torch.full((n, NUM_FINGERTIPS), TOUCH_NEVER, dtype=torch.long, device=dev)
+        self.fingertip_touch = torch.zeros(n, NUM_FINGERTIPS, dtype=torch.bool, device=dev)
+        window_s = float(getattr(self.cfg.reward, "all_fingertips_contact_window_s", 0.0) or 0.0)
+        self.touch_window_steps = int(round(window_s / (float(self.cfg.sim.dt) * int(self.cfg.decimation)))) if window_s > 0.0 else 0
+        self.all_fingertips_gate = torch.ones(n, dtype=torch.bool, device=dev)
+        self.touch_measured = False
+        if self.touch_window_steps:
+            print(f"[cloth] fold progress and the fold count only while all {NUM_FINGERTIPS} fingertip pads have touched "
+                  f"the sheet (within {1000 * float(self.cfg.reward.fingertip_pad_contact_dist):g} mm) in the last "
+                  f"{window_s:g} s ({self.touch_window_steps} policy steps)", flush=True)
         # The hand and goal measurements, with their best-so-far values (-1 = unset).
         self.curr_fingertip_distances = torch.zeros(n, NUM_FINGERTIPS, device=dev)
         self.closest_fingertip_dist = torch.full((n, NUM_FINGERTIPS), -1.0, device=dev)
@@ -513,6 +535,7 @@ class ClothTask:
         self.lifted_object[env_ids] = False
         self.fold_hold[env_ids] = 0
         self.penetration_streak[env_ids] = 0
+        self.touch_age[env_ids] = TOUCH_NEVER
         if bool(getattr(self.cfg.termination, "tolerance_curriculum", False)):  # the finished episodes, sync-free
             if not hasattr(self, "_tol_counts"):
                 self._tol_counts = torch.zeros(2, device=self.successes.device)
@@ -521,6 +544,7 @@ class ClothTask:
         self.ordered_dist[env_ids] = float("inf")
         self.closest_fold_err[env_ids] = -1.0
         self.fold_bonus_mask[env_ids] = False
+        self.bonus_step_mask[env_ids] = False
         self.drift_anchored[env_ids] = False
         self.slide_step[env_ids] = 0.0
         self.drift[env_ids] = 0.0
@@ -643,12 +667,24 @@ class ClothTask:
         self.aligned_yaw = aligned["yaw"]
 
     def compute_dones(
-        self, state: SimState, view: FoldView, episode_length_buf, max_episode_length, finger_penetrated=None
+        self, state: SimState, view: FoldView, episode_length_buf, max_episode_length, finger_penetrated=None,
+        fingertip_touch=None,
     ):
         """``(terminated, truncated)``; sets ``termination_reasons``, ``fold_bonus_mask`` and ``successes``.
         ``finger_penetrated`` (N,) bool or None: envs with a finger too deep inside the sheet
         (``termination.max_finger_penetration``); they end this step as a failure, and no fold counts
-        for them, even one entered on this step."""
+        for them, even one entered on this step. ``fingertip_touch`` (N, 5) bool or None: the fingertips touching
+        the sheet this step (``reward.all_fingertips_contact_window_s``; logged whenever given)."""
+        if fingertip_touch is not None:
+            self.touch_measured = True
+            self.fingertip_touch = fingertip_touch
+            self.touch_age = torch.where(fingertip_touch, torch.zeros_like(self.touch_age),
+                                         (self.touch_age + 1).clamp(max=TOUCH_NEVER))
+        elif self.touch_window_steps:
+            raise ValueError("reward.all_fingertips_contact_window_s needs the fingertip pad contacts: the "
+                             "rigid-plate backend (backends/rigid/pad_contact.py)")
+        if self.touch_window_steps:
+            self.all_fingertips_gate = (self.touch_age <= self.touch_window_steps).all(dim=1)
         self._update_hand_and_goal_metrics(state, view)
         self._update_drift(view, episode_length_buf)
         if self.surface:
@@ -659,17 +695,25 @@ class ClothTask:
 
         tc = self.cfg.termination
         folded = self.is_folded(view)
+        if self.touch_window_steps:   # no fold without every fingertip on the sheet within the window
+            folded = folded & self.all_fingertips_gate
         (fall, hand_far, streak, finger_penetrated, off_table, self.fold_hold, fold, fold_held, successes, truncated,
          failed) = _dones_core(
             view.object_pos_w, self.env_origins, self.curr_fingertip_distances, finger_penetrated, self.penetration_streak,
             int(tc.finger_penetration_steps), view.points_w,
             constant(tc.table_half_extents) if bool(tc.off_table) else None,
             folded, self.fold_hold, int(self.cfg.termination.success_steps), self.successes, self.nonfinite_envs,
-            episode_length_buf, int(max_episode_length),
+            episode_length_buf, int(max_episode_length), self.bonus_per_step,
         )
         if finger_penetrated is not None:
             self.penetration_streak = streak
         self.fold_bonus_mask.copy_(fold)
+        if self.bonus_per_step:   # every in-tolerance step pays its share (not with a finger inside / off the table)
+            ok = folded
+            for bad in (finger_penetrated, off_table):
+                if bad is not None:
+                    ok = ok & ~bad
+            self.bonus_step_mask.copy_(ok)
         self.successes.copy_(successes)  # in place, as before
         # Consumed here: the reset restores a valid state.
         nonfinite = self.nonfinite_envs.clone()
@@ -706,7 +750,8 @@ class ClothTask:
         _, slide_scale = self.gate()
         consts = (float(reward_cfg.lifting_bonus_threshold), float(reward_cfg.distance_delta_rew_scale),
                   float(reward_cfg.kuka_actions_penalty_scale), float(reward_cfg.hand_actions_penalty_scale),
-                  float(reward_cfg.keypoint_rew_scale), float(reward_cfg.reach_goal_bonus),
+                  float(reward_cfg.keypoint_rew_scale),
+                  float(reward_cfg.reach_goal_bonus) / (int(self.cfg.termination.success_steps) if self.bonus_per_step else 1),
                   float(reward_cfg.slide_deadband) * policy_dt, float(reward_cfg.slide_step_cap), float(slide_scale))
         if not hasattr(self, "_guard_acc"):
             self._guard_acc = torch.zeros(3, device=self.device)  # nonfinite count, insane count, worst |r|
@@ -720,7 +765,9 @@ class ClothTask:
             view.object_pos_w, self.env_origins, self.object_init_z, self.lifted_object, self.closest_fingertip_dist,
             self.curr_fingertip_distances, self.closest_keypoint_max_dist, self.keypoints_max_dist, state.joint_vel,
             self.robot.arm_joint_ids, self.robot.hand_joint_ids, self.ordered_dist if self.ordered else view.fold_error,
-            float(self.flat_fold_err), self.closest_fold_err, self.fold_bonus_mask, self.slide_step, self._guard_acc, consts,
+            float(self.flat_fold_err), self.closest_fold_err,
+            self.bonus_step_mask if self.bonus_per_step else self.fold_bonus_mask, self.slide_step, self._guard_acc, consts,
+            self.all_fingertips_gate if self.touch_window_steps else None,
         )
         fingertip_approach, fold_progress, fold_bonus, arm_penalty, hand_penalty, slide_penalty = terms
         self.nonfinite_envs |= flagged
@@ -740,6 +787,15 @@ class ClothTask:
         if self._metric_step % METRIC_EVERY:
             return reward
         self._tolerance_curriculum_step()
+        if self.touch_measured:   # which fingertips are on the sheet (share of envs, this step)
+            now = self.fingertip_touch.float().mean(dim=0).tolist()
+            recent = (self.touch_age <= max(self.touch_window_steps, 60)).float()   # touched within the window (1 s if off)
+            for name, a, b in zip(self.robot.spec.fingertip_link_names, now, recent.mean(dim=0).tolist()):
+                short = name.removeprefix("r_").removesuffix("_distal").removesuffix("_finger")
+                self.extras[f"touch_now/{short}"] = a
+                self.extras[f"touch_recent/{short}"] = b
+            self.extras["touch_recent/all_fingertips"] = float(recent.all(dim=1).float().mean())
+            self.extras["touch_recent/num_fingertips"] = float(recent.sum(dim=1).mean())
         self.extras["fold_err_mean"] = float(fold_error.mean())
         self.extras["fold_rate"] = float(self.fold_bonus_mask.float().mean())
         if self.ordered:

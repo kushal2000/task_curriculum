@@ -1,0 +1,21 @@
+# centreprecise_vert_r01-top-both: the half fold + 2 hinges parallel to the centre hinge, 5.2% of the sheet width to its left and
+# 5.1% to its right (not symmetric; each drawn in 5-10%). make_families.py, seed 0. Units of L = size / 2.
+name: centreprecise_vert_r01-top-both
+label: centre precise vertical, asymmetric 01
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  s2: [[-0.1041, -1], [0, -1], [0, 1], [-0.1041, 1]]
+  s1: [[-1, -1], [-0.1041, -1], [-0.1041, 1], [-1, 1]]
+  s3: [[0, -1], [0.1017, -1], [0.1017, 1], [0, 1]]
+  s4: [[0.1017, -1], [1, -1], [1, 1], [0.1017, 1]]
+hinges:  # child: [parent, line start, line end]
+  s1: [s2, [-0.1041, -1], [-0.1041, 1]]
+  s3: [s2, [0, -1], [0, 1]]
+  s4: [s3, [0.1017, -1], [0.1017, 1]]
+seams: []
+folds:
+  "half: right over left": [{s3: 180}]
+grasp: {plate: s4, xy: [1, 0], inset: [-1, 0]}

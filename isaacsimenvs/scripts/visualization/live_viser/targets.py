@@ -25,6 +25,9 @@ TARGETS = {
     "rigidbody_folded": (RIGID_TASK, [*_RIGID, "env.fold_pool.goal_task.mode=any_fold"]),
     # The VBD evaluation world: every setting in PROTOCOL["vbd"].
     "vbd": (VBD_TASK, []),
+    # The overnight design families (experiments/dec02_overnight_families), one env per (family, design, sheet), from
+    # the pinned start: its recipe and overrides come from families.py (app.py), not from the policy's training.
+    "families": (RIGID_TASK, []),
 }
 
 #: target -> the evaluation world it is built from (eval.py --protocol) instead of a policy's recipe.
@@ -32,7 +35,10 @@ PROTOCOL = {"vbd": str(CLOTH_CONFIG_DIR / "eval" / "vbd.yaml")}
 
 #: The start each target is evaluated from (rand: all domain randomisation on; pinned: off). The
 #: evaluation has the rigid sheet at rand only; the viewer also allows pinned there.
-START = {"rigidbody_flat": "rand", "rigidbody_folded": "rand", "vbd": "pinned"}
+START = {"rigidbody_flat": "rand", "rigidbody_folded": "rand", "vbd": "pinned", "families": "pinned"}
+
+#: Targets that run their recipe's own success criterion (no COMMON keypoint tolerance).
+OWN_CRITERION = ("families",)
 
 #: The rigid targets, as the evaluation runs them: a fold HELD 10 steps within 1.5 cm, NaN -> reset
 #: (the vbd target: in its PROTOCOL file).
@@ -44,7 +50,7 @@ def overrides(target: str, extra: list[str]) -> tuple[str, list[str]]:
     ``extra`` (the command line's) overrides the target's."""
     task, own = TARGETS[target]
     by_key: dict[str, str] = {}
-    for o in (*([] if target in PROTOCOL else COMMON), *own, *extra):
+    for o in (*([] if target in PROTOCOL or target in OWN_CRITERION else COMMON), *own, *extra):
         by_key.pop(o.split("=", 1)[0], None)  # re-insert: the later value, in the later place
         by_key[o.split("=", 1)[0]] = o
     return task, list(by_key.values())

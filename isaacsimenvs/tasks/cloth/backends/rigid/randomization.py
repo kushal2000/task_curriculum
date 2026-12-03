@@ -68,6 +68,24 @@ class PlateRandomization:
             c = torch.tensor(centre, device=b.device)
             self.hinge_k_scale.append(torch.where(c, sc["centre_stiffness"], sc["flap_stiffness"]).float())
             self.hinge_d_scale.append(torch.where(c, sc["centre_damping"], sc["flap_damping"]).float())
+        # rigid_cloth.hinge_{stiffness,damping}_profile: factors across the sheet, by each hinge's place along x.
+        for key, scales in (("hinge_stiffness_profile", self.hinge_k_scale), ("hinge_damping_profile", self.hinge_d_scale)):
+            prof = getattr(r_, key, None)
+            if not prof:
+                continue
+            import numpy as _np
+            prof = _np.asarray([float(v) for v in prof])
+            for i, (sh, art) in enumerate(zip(b.shapes, b.arts)):
+                xs = []
+                for name in art.joint_names:
+                    h = sh.hinge_of(name[len(fsa.JOINT_PREFIX):])
+                    xs.append(0.5 * (float(h.a[0]) + float(h.b[0])))
+                rank = _np.argsort(_np.argsort(xs, kind="stable"), kind="stable")           # 0 = the -x most hinge
+                pos = rank / max(len(xs) - 1, 1) if len(xs) > 1 else _np.asarray([0.5])
+                f = _np.interp(pos, _np.linspace(0.0, 1.0, len(prof)), prof) if len(prof) > 1 else _np.full(len(xs), prof[0])
+                scales[i] = scales[i] * torch.tensor(f, device=b.device, dtype=torch.float32)
+                print(f"[dr] {key} on {sh.name}: " + ", ".join(
+                    f"{art.joint_names[j][len(fsa.JOINT_PREFIX):]} x{f[j]:.2f}" for j in _np.argsort(xs, kind="stable")), flush=True)
         self.hinge_is_centre = []
         for sh, art in zip(b.shapes, b.arts):
             self.hinge_is_centre.append(torch.tensor(

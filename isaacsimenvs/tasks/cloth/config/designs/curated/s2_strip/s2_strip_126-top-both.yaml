@@ -1,0 +1,20 @@
+# s2_strip_126-top-both: curated subproblem s2_strip (make_curated.py). Units of L = size / 2; the right half folds over the left.
+name: s2_strip_126-top-both
+label: s2_strip 126
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [0, -1], [0, 1], [-1, 1]]
+  r0: [[0, -1], [0.13636, -1], [0.40518, 1], [0, 1]]
+  r1: [[0.13636, -1], [1, -1], [1, 1], [0.40518, 1]]
+hinges:  # child: [parent, line start, line end]
+  r0: [l0, [0, -1], [0, 1]]
+  r1: [r0, [0.13636, -1], [0.40518, 1]]
+seams: []
+
+seams_are_cuts: false
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}

@@ -1,0 +1,22 @@
+# centreprecise_vert_L05R10-top-both: the half fold + 2 hinges parallel to the centre hinge: left (stationary half) 5% of the sheet width from it, right (folding half) 10%.
+# Hand-written by the centreprecise_vert red-team agent (not from make_families.py): the mirrored pair L05R10 / L10R05 asks whether the SIDE of the nearer decoy matters.
+# Units of L = size / 2; the right half folds over the left. 2026-12-01, v18 red-team.
+name: centreprecise_vert_L05R10-top-both
+label: centre precise vertical, left 5% / right 10% of the width
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  s2: [[-0.1, -1], [0, -1], [0, 1], [-0.1, 1]]
+  s1: [[-1, -1], [-0.1, -1], [-0.1, 1], [-1, 1]]
+  s3: [[0, -1], [0.2, -1], [0.2, 1], [0, 1]]
+  s4: [[0.2, -1], [1, -1], [1, 1], [0.2, 1]]
+hinges:  # child: [parent, line start, line end]
+  s1: [s2, [-0.1, -1], [-0.1, 1]]
+  s3: [s2, [0, -1], [0, 1]]
+  s4: [s3, [0.2, -1], [0.2, 1]]
+seams: []
+folds:
+  "half: right over left": [{s3: 180}]
+grasp: {plate: s4, xy: [1, 0], inset: [-1, 0]}

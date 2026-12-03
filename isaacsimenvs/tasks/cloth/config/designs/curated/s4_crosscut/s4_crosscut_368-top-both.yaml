@@ -1,0 +1,22 @@
+# s4_crosscut_368-top-both: curated subproblem s4_crosscut (make_curated.py). Units of L = size / 2; the right half folds over the left.
+name: s4_crosscut_368-top-both
+label: s4_crosscut 368
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [-0.909623, -1], [0, -0.148234], [0, 1], [-1, 1]]
+  l1: [[-0.909623, -1], [0, -1], [0, -0.148234]]
+  r0: [[1, 0.788159], [1, 1], [0, 1], [0, -0.148234]]
+  r1: [[0, -1], [1, -1], [1, 0.788159], [0, -0.148234]]
+hinges:  # child: [parent, line start, line end]
+  r0: [l0, [0, -0.148234], [0, 1]]
+  l1: [l0, [-0.909623, -1], [0, -0.148234]]
+  r1: [r0, [0, -0.148234], [1, 0.788159]]
+seams:  # CUTS (seams_are_cuts): [plate1, plate2, line start, line end]
+  - [l1, r1, [0, -1], [0, -0.148234]]
+seams_are_cuts: true
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}

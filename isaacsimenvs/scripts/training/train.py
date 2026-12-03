@@ -118,6 +118,9 @@ def main() -> None:
     # --- Runtime toggles ---
     parser.add_argument("--test", action="store_true", help="Run inference (player) instead of training")
     parser.add_argument("--checkpoint", default=None, help="Path to .pth to restore")
+    parser.add_argument("--upload_checkpoints", action="store_true",
+                        help="At the end of training, also upload the best and last checkpoints to wandb (artifact "
+                             "ckpt-<run name>, ~1.3 GB each). Off by default: checkpoints stay local under the run's nn/.")
     parser.add_argument(
         "--checkpoint_load_mode",
         choices=("resume", "weights"),
@@ -502,7 +505,7 @@ def main() -> None:
         else:
             runner.run(_run_args)
 
-        if checkpoint_observer is not None:
+        if checkpoint_observer is not None and args_cli.upload_checkpoints:
             checkpoint_observer.upload_checkpoints()
         if args_cli.wandb_activate and is_main_rank:
             import wandb

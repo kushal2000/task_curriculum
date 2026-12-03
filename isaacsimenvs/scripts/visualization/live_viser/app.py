@@ -34,6 +34,12 @@ def _parser() -> argparse.ArgumentParser:
                    help="vbd: the evaluation world's YAML (default eval/vbd.yaml; e.g. eval/fabric/denim.yaml, eval/stable.yaml)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--policy_config", default="pretrained_policy/config.yaml")
+    p.add_argument("--family", default="box2", help="families target: box2 twocuts cornerflaps strips4 strips8 cpvert cpdiag")
+    p.add_argument("--design", default="00", help="families target: the design number (00-19; box2 has 00 only)")
+    p.add_argument("--sheet", default="15x15", help="families target: 10x10, 15x15, 25x15 or 25x25 [cm]")
+    p.add_argument("--slab", default="3", help="families target: the slab [mm]: 1, 3 or 5")
+    p.add_argument("--yaw", type=float, default=-90.0,
+                   help="families target: the start heading, goal_random's convention (-90 = the pinned evals' 90)")
     return p
 
 
@@ -109,7 +115,17 @@ def main() -> None:
         last.write_text(_json.dumps(sys.orig_argv))
     except Exception:  # noqa: BLE001 - bookkeeping only
         pass
-    menu = load_menu(args.policies)
+    fam_overrides: list[str] = []
+    if args.target == "families":
+        from . import families as fam
+
+        args.num_envs = 1
+        fam_overrides = fam.overrides(args.family, args.design, args.sheet, args.slab, args.yaw)
+        args.experiment = args.experiment or fam.RECIPE
+        print(f"[live] families: {args.family} #{args.design} on {args.sheet} cm, {args.slab} mm (one env)", flush=True)
+        menu = fam.menu() if args.policies == str(DEFAULT_MENU) else load_menu(args.policies)
+    else:
+        menu = load_menu(args.policies)
     policy = args.policy or next(iter(menu))
     if policy not in menu:
         if not Path(policy).is_file():
@@ -119,7 +135,7 @@ def main() -> None:
     checkpoint = menu[policy][0]
     start = args.start or targets.START[args.target]
     recipe, trained = _recipe(args, checkpoint, menu[policy][1])
-    task, overrides = targets.overrides(args.target, extra)
+    task, overrides = targets.overrides(args.target, [*fam_overrides, *extra])
     overrides = without_keys(trained, overrides) + overrides  # the training's, unless the target sets the key
     sys.argv = [sys.argv[0], *overrides]
     rigid = task == targets.RIGID_TASK
@@ -166,8 +182,14 @@ def main() -> None:
             from isaacsimenvs.scripts.evaluation.protocol import disable_randomization
 
             disable_randomization(env_cfg)
+        if args.target == "families":
+            # goal_random places the start (table centre, fitted on the table, its heading bucket); the protocol's
+            # fixed start pose (heading 180, PINNED_YAW_DEG) would override it.
+            env_cfg.reset.fixed_start_pose = None
+            for v in reset_starts.values():
+                v["fixed_start_pose"] = None
         _student_cloud(env_cfg, checkpoint, recipe, randomize)
-        with even_env_sizes() if rigid else contextlib.nullcontext():
+        with even_env_sizes() if rigid and args.target != "families" else contextlib.nullcontext():
             env = gym.make(task, cfg=env_cfg)
         status.remove()
         players = Players(menu, env.unwrapped, args.policy_config)

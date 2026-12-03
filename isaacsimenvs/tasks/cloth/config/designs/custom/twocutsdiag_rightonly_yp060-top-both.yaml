@@ -1,0 +1,20 @@
+# twocutsdiag_rightonly_yp060-top-both: the half fold + ONE slit across the FOLDING half only, at y = 0.6 (make_diag_designs.py).
+name: twocutsdiag_rightonly_yp060-top-both
+label: slit in folding half y=0.6
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l: [[-1, -1], [0, -1], [0, 1], [-1, 1]]
+  rt: [[0, 0.6], [1, 0.6], [1, 1], [0, 1]]
+  rb: [[0, -1], [1, -1], [1, 0.6], [0, 0.6]]
+hinges:  # child: [parent, line start, line end]
+  rt: [l, [0, 0.6], [0, 1]]
+  rb: [l, [0, -1], [0, 0.6]]
+seams:  # CUTS (seams_are_cuts): [plate1, plate2, line start, line end]
+  - [rt, rb, [0, 0.6], [1, 0.6]]
+seams_are_cuts: true
+folds:
+  "half: right over left": [{rt: 180, rb: 180}]
+grasp: {plate: rt, xy: [1, 1], inset: [-1, -1]}

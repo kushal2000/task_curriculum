@@ -124,6 +124,9 @@ def main() -> None:
             if step % 400 == 0:
                 print(f"[bucket_eval] shard {args.shard}: step {step}, scored episodes "
                       f"{int(done_eps[scored].clamp(max=args.eps).sum())}/{int(scored.sum()) * args.eps}", flush=True)
+                touch = {k.split("/", 1)[1]: round(float(v), 2) for k, v in e.task.extras.items() if k.startswith("touch_recent/")}
+                if touch:   # share of envs whose fingertip touched the sheet in the last second (mdp/task.py)
+                    print(f"[bucket_eval] fingertips on the sheet within the last 1 s (share of envs): {touch}", flush=True)
         names = gr.bucket_names()
         out = {"checkpoint": args.checkpoint, "block": args.block, "shard": args.shard, "num_shards": args.num_shards,
                "steps": step, "buckets": []}

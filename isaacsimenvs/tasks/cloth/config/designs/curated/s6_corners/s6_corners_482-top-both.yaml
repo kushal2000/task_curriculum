@@ -1,0 +1,23 @@
+# s6_corners_482-top-both: curated subproblem s6_corners (make_curated.py). Units of L = size / 2; the right half folds over the left.
+name: s6_corners_482-top-both
+label: s6_corners 482
+size: 0.1
+thickness: 0.002
+hinge: surface
+bidirectional: true
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[-1, -1], [0, -1], [0, 1], [-1, 1]]
+  r0: [[0.913368, -1], [1, -1], [1, 1], [0.986121, 1], [0, 0.165132], [0, -0.017925]]
+  r1: [[0.986121, 1], [0, 1], [0, 0.165132]]
+  r2: [[0, -1], [0.913368, -1], [0, -0.017925]]
+hinges:  # child: [parent, line start, line end]
+  r0: [l0, [0, -0.017925], [0, 0.165132]]
+  r1: [r0, [0.986121, 1], [0, 0.165132]]
+  r2: [r0, [0, -0.017925], [0.913368, -1]]
+seams:  # CUTS (seams_are_cuts): [plate1, plate2, line start, line end]
+  - [l0, r1, [0, 0.165132], [0, 1]]
+  - [l0, r2, [0, -1], [0, -0.017925]]
+seams_are_cuts: true
+folds:
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}
