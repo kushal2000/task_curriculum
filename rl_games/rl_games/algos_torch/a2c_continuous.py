@@ -90,7 +90,9 @@ class A2CAgent(a2c_common.ContinuousA2CBase):
 
     def restore(self, fn, set_epoch=True):
         checkpoint = torch_ext.load_checkpoint(fn)
-        if self.global_rank in checkpoint:
+        # An empty entry for this rank = a PC_PARAM_AVERAGE multi-node checkpoint (pc_rl.patch_epoch_summary saves only
+        # rank 0's state, the ranks' networks being averaged every epoch): every rank resumes from rank 0's state.
+        if self.global_rank in checkpoint and checkpoint[self.global_rank]:
             weights = checkpoint[self.global_rank]
         elif 0 in checkpoint:
             # Single-GPU checkpoint: all ranks load from rank 0

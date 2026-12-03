@@ -55,6 +55,9 @@ class WandbAlgoObserver(AlgoObserver):
         chosen = getattr(self.cfg, "wandb_name", "") or experiment_name
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         wandb_unique_id = f"{chosen}_{timestamp}"  # unique per launch; the timestamp stays in the id only
+        # WANDB_RESUME_ID=<run id>: continue that wandb run (a resumed training, e.g. a multi-node run restarted
+        # from its own checkpoint) instead of starting a new one.
+        wandb_unique_id = os.environ.get("WANDB_RESUME_ID") or wandb_unique_id
         # Shown in the UI: the checkpoint name without train.sh's "0_<kind>_" prefix and "_s<seed>_<job>"
         # suffix, i.e. the RUN_TAG (seed and job stay in the tags s<seed> / job:<id>).
         display_name = re.sub(r"_s\d+_\d+$", "", re.sub(r"^0_[a-z]+_", "", chosen))
