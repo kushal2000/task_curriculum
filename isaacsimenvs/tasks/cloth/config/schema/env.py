@@ -454,10 +454,16 @@ class ClothDRCfg:
     ``hinge_from_material``). Every other hinge keeps 1."""
     centre_hinge_damping_scale: tuple[float, float] = (1.0, 1.0)
     """Log-uniform factor per episode on the DAMPING of the half-fold hinge(s), likewise."""
+    other_hinge_stiffness_scale: tuple[float, float] = (1.0, 1.0)
+    """Log-uniform factor per episode on the STIFFNESS of every hinge NOT in the half fold, likewise."""
     other_hinge_damping_scale: tuple[float, float] = (1.0, 1.0)
     """Log-uniform factor per episode on the DAMPING of every hinge NOT in the half fold, likewise.
     Low values (e.g. 1e-3) make the extra creases fold as easily as the sheet's weight lets them;
     the ``hinge_damping_scale`` stability note was measured on a two-plate chain, not on these."""
+    other_hinge_relative_to_centre: bool = False
+    """The ``other_hinge_*_scale`` draws multiply the episode's ``centre_hinge_*_scale`` draw (stiffness by the
+    centre's stiffness draw, damping by its damping draw): the other hinges set RELATIVE to the centre's. Off: the
+    two are independent (the other hinges never get the centre's factor)."""
     hinge_yield_deg: tuple[float, float] = (0.0, 0.0)
     """Hinge yield angle [deg], uniform per episode; ``(0, 0)`` keeps ``rigid_cloth.joint_yield_deg``."""
     mass_scale: tuple[float, float] = (1.0, 1.0)
