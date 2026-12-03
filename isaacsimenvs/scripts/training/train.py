@@ -104,6 +104,54 @@ def _arm_hang_watchdog() -> None:
     )
 
 
+def _auto_resume(args_cli, env_cfg, agent_cfg: dict, hydra_run_dir: str) -> None:
+    """``TRAIN_AUTO_RESUME=1``: if an earlier attempt of THIS run (same name, i.e. the same Slurm job: the
+    launcher's watchdog retries a run whose simulator died) left a full checkpoint, continue from its
+    newest one -- optimizer, epoch and curriculum stages included -- instead of from ``--checkpoint``."""
+    import glob
+    import json
+    import re
+    from datetime import date, timedelta
+    from pathlib import Path
+
+    name = agent_cfg["params"]["config"]["name"]
+    here = Path(hydra_run_dir).resolve()  # outputs/<date>/<time>
+    mine = here / name
+    # Retries of one job run the same day or just past midnight: look only there (a glob over all of
+    # outputs/ takes minutes on a cold NFS cache).
+    try:
+        day = date.fromisoformat(here.parent.name)
+        days = [here.parent, here.parents[1] / (day - timedelta(days=1)).isoformat()]
+    except ValueError:
+        days = [here.parent]
+    best, ep, src = None, -1, None
+    for d in sorted(p for day_dir in days for p in glob.glob(str(day_dir / "*" / name))):
+        if Path(d).resolve() == mine:
+            continue
+        for f in glob.glob(f"{d}/nn/periodic_*.pth") + glob.glob(f"{d}/nn/last_*.pth"):
+            m = re.search(r"_ep_(\d+)", Path(f).name)
+            if m and int(m.group(1)) > ep:
+                best, ep, src = f, int(m.group(1)), d
+    if best is None:
+        print(f"[train] auto-resume: no earlier attempt of {name}", flush=True)
+        return
+    args_cli.checkpoint, args_cli.checkpoint_load_mode = best, "resume"
+    args_cli.critic_checkpoint, args_cli.pc_actor_freeze_epochs = None, 0
+    stats = Path(src) / "shape_stats.jsonl"
+    if stats.exists():
+        last = None
+        for line in open(stats):
+            last = line
+        if last:
+            r = json.loads(last)
+            term = env_cfg.termination
+            if r.get("gate_stage") is not None:
+                term.gate_curriculum.start_stage = int(r["gate_stage"])
+            if r.get("off_table_stage") is not None:
+                term.off_table_curriculum.start_stage = int(r["off_table_stage"])
+    print(f"[train] auto-resume: continuing {name} from {best} (epoch {ep})", flush=True)
+
+
 def main() -> None:
     _arm_hang_watchdog()
 
@@ -154,6 +202,9 @@ def main() -> None:
     parser.add_argument("--pc_actor_freeze_epochs", type=int, default=0,
                         help="Critic warm-up: the actor is not updated for this many epochs (a finetune from a student)")
     parser.add_argument("--critic_checkpoint", default=None, help="Start the central value network from this full checkpoint")
+    # --- Per-shape outcome counts (scripts/training/segment_observer.py) ---
+    parser.add_argument("--shape_stats_every", type=int, default=0,
+                        help="Append the fold pool's per-shape outcome counts to <run>/shape_stats.jsonl every N epochs (0 = off)")
     # --- Video ---
     parser.add_argument("--capture_video", action="store_true", help="Attach recording camera; implies --enable_cameras")
     parser.add_argument("--video_interval", type=int, default=10)
@@ -236,6 +287,8 @@ def main() -> None:
     @hydra_task_config_with_yaml(args_cli.task, args_cli.agent, experiment=args_cli.experiment)
     def run(env_cfg, agent_cfg: dict) -> None:
         hydra_run_dir = HydraConfig.get().runtime.output_dir
+        if os.getenv("TRAIN_AUTO_RESUME") == "1":
+            _auto_resume(args_cli, env_cfg, agent_cfg, hydra_run_dir)
 
         # sim_device CLI flag still wins — it's a launcher-level concern, not
         # something we expect in the env config.
@@ -413,6 +466,10 @@ def main() -> None:
 
             checkpoint_observer = CheckpointObserver(viewer=viewer, rollout_every=args_cli.capture_viewer_epochs)
             observers.append(checkpoint_observer)
+        if args_cli.shape_stats_every > 0 and is_main_rank and not args_cli.test:
+            from isaacsimenvs.scripts.training.segment_observer import ShapeStatsObserver
+
+            observers.append(ShapeStatsObserver(env.unwrapped, every=args_cli.shape_stats_every))
         if args_cli.wandb_activate and is_main_rank:
             from isaacsimenvs.scripts.training.wandb_observer import WandbAlgoObserver
 

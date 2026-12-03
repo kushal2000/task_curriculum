@@ -287,7 +287,8 @@ class FoldPoolCfg:
     per_shape_reasons: bool = True
     """Log ``shape_<name>`` / ``fold_<name>`` per pool shape as termination reasons (2 per shape, averaged
     by the logger and read by the evaluation's per-env results). Off for big pools in training: the
-    logger walks every reason for every finished episode on the CPU."""
+    logger walks every reason for every finished episode on the CPU. The per-shape outcome counts
+    (``RigidBackend.shape_counts``) are kept either way."""
 
     fold_lift_from_ply_gap: bool = MISSING
     """Lift the fold target by the pool's ply gap (0 mm for mid-plane hinges) instead of the VBD

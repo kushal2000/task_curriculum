@@ -353,7 +353,29 @@ class RigidBackend(ClothBackend):
 
     # ------------------------------------------------------------------ logging
 
+    #: Columns of :attr:`shape_counts`.
+    SHAPE_COUNT_COLUMNS = ("episodes", "fold", "off_table", "fall", "timeout", "penetration_5mm")
+
+    def count_shape_outcomes(self, reasons: dict[str, torch.Tensor]) -> None:
+        """Add this step's finished episodes to :attr:`shape_counts`, ``(S, 6)`` per pool shape
+        (:attr:`SHAPE_COUNT_COLUMNS`): episodes, folds, off-table / fall (incl. hand far, non-finite)
+        / timeout ends, and episodes whose deepest finger penetration passed 5 mm. Cumulative since
+        startup, on the device, no host sync; read by ``ShapeStatsObserver``."""
+        z = torch.zeros_like(reasons["fold"])
+        fold = reasons["fold"]
+        off = reasons.get("off_table", z)
+        fall = reasons["fall"] | reasons["hand_far"] | reasons["nonfinite"]
+        failed = fall | off | reasons.get("finger_penetration", z)
+        done = failed | fold | reasons["timeout"]
+        timeout = reasons["timeout"] & ~failed & ~fold
+        pen = z if self.penetration is None else self.penetration.episode_max > 0.005
+        vals = torch.stack((done, fold & done, off & done, fall & done, timeout, pen & done), dim=-1).float()
+        if getattr(self, "shape_counts", None) is None:
+            self.shape_counts = torch.zeros((len(self.shapes), vals.shape[1]), device=vals.device)
+        self.shape_counts.index_add_(0, self.pool.active.to(vals.device), vals * done.unsqueeze(-1).float())
+
     def add_termination_reasons(self, reasons: dict[str, torch.Tensor]) -> None:
+        self.count_shape_outcomes(reasons)
         entered = reasons["fold"]
         active = self.pool.active
         for s, sh in enumerate(self.shapes if self.cfg.fold_pool.per_shape_reasons else ()):
