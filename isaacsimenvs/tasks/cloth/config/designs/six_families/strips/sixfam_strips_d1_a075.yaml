@@ -1,0 +1,32 @@
+# sixfam_strips_d1_a075: 6 strips, aspect 0.75, 1 mm plates
+#
+# N vertical strips, random widths, the halves cut independently.
+# Written by isaacsimenvs/scripts/visualization/rigid_cloth/make_six_families.py (seed 1204); the family's
+# geometries and its other shapes are in family.yaml beside this file. Only the half fold is listed: training
+# starts flat. The sheet side is set per env from the family's geometry table; `size` here is nominal.
+# Coordinates are in units of L = size / 2 along x and aspect x L along y (the sheet frame is [-1, 1]^2 before the
+# y scaling, +z up); fold angles in degrees, +180 = a full fold up and over onto the parent. Schema:
+# fold_shapes.load_design.
+name: sixfam_strips_d1_a075
+label: 6 strips, aspect 0.75
+size: 0.1
+thickness: 0.001
+hinge: mid
+aspect: 0.75
+plates:  # first = root (the stationary piece); CCW polygons
+  l1: [[-0.31, -1], [0, -1], [0, 1], [-0.31, 1]]
+  l2: [[-0.66, -1], [-0.31, -1], [-0.31, 1], [-0.66, 1]]
+  l3: [[-1, -1], [-0.66, -1], [-0.66, 1], [-1, 1]]
+  r1: [[0, -1], [0.44, -1], [0.44, 1], [0, 1]]
+  r2: [[0.44, -1], [0.63, -1], [0.63, 1], [0.44, 1]]
+  r3: [[0.63, -1], [1, -1], [1, 1], [0.63, 1]]
+hinges:  # child: [parent, line start, line end]
+  l2: [l1, [-0.31, -1], [-0.31, 1]]
+  l3: [l2, [-0.66, -1], [-0.66, 1]]
+  r1: [l1, [0, -1], [0, 1]]
+  r2: [r1, [0.44, -1], [0.44, 1]]
+  r3: [r2, [0.63, -1], [0.63, 1]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{r1: 180}]
+grasp: {plate: r3, xy: [1, -1], inset: [-1, 1]}  # viewer pinch point: xy * L + inset * 6 mm

@@ -1,0 +1,34 @@
+# sixfam_center_precise_diag_d2_b2_a050: 2 slanted decoys, 2 crossing, +11.5/-6.1, +6.5/-13.6 mm (13.75-15.62 cm), aspect 0.5, 1 mm plates
+#
+# Slanted decoy creases, ends 5-15 mm from the centre crease at every sheet size, some crossing it (seams close the loops); <= 3; plates >= 4 mm wide, >= 100 mm^2 on a 10 cm square.
+# Written by isaacsimenvs/scripts/visualization/rigid_cloth/make_six_families.py (seed 1204); the family's
+# geometries and its other shapes are in family.yaml beside this file. Only the half fold is listed: training
+# starts flat. The sheet side is set per env from the family's geometry table; `size` here is nominal.
+# Coordinates are in units of L = size / 2 along x and aspect x L along y (the sheet frame is [-1, 1]^2 before the
+# y scaling, +z up); fold angles in degrees, +180 = a full fold up and over onto the parent. Schema:
+# fold_shapes.load_design.
+name: sixfam_center_precise_diag_d2_b2_a050
+label: 2 slanted decoys, 2 crossing, +11.5/-6.1, +6.5/-13.6 mm (13.75-15.62 cm), aspect 0.5
+size: 0.1
+thickness: 0.001
+hinge: mid
+aspect: 0.5
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[0, 0.3066], [0, 1], [-0.0831, 1]]
+  l1: [[0, -0.3533], [0, 0.3066], [-0.0831, 1], [-0.1852, 1]]
+  l2: [[-1, -1], [0, -1], [0, -0.3533], [-0.1852, 1], [-1, 1]]
+  r0: [[0.1566, -1], [1, -1], [1, 1], [0, 1], [0, 0.3066]]
+  r1: [[0.0885, -1], [0.1566, -1], [0, 0.3066], [0, -0.3533]]
+  r2: [[0, -1], [0.0885, -1], [0, -0.3533]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [-0.0831, 1], [0, 0.3066]]
+  l2: [l1, [-0.1852, 1], [0, -0.3533]]
+  r0: [l0, [0, 0.3066], [0, 1]]
+  r1: [r0, [0, 0.3066], [0.1566, -1]]
+  r2: [r1, [0, -0.3533], [0.0885, -1]]
+seams:  # loop closures: [plate, plate, line start, line end]
+  - [l2, r2, [0, -1], [0, -0.3533]]
+  - [l1, r1, [0, -0.3533], [0, 0.3066]]
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}  # viewer pinch point: xy * L + inset * 6 mm

@@ -1,0 +1,32 @@
+# sixfam_corner_flaps_d3_a050: 1 big flap + 3 small, aspect 0.5, 1 mm plates
+#
+# A triangle flap off every outer corner, hinged to its half; some flaps big.
+# Written by isaacsimenvs/scripts/visualization/rigid_cloth/make_six_families.py (seed 1204); the family's
+# geometries and its other shapes are in family.yaml beside this file. Only the half fold is listed: training
+# starts flat. The sheet side is set per env from the family's geometry table; `size` here is nominal.
+# Coordinates are in units of L = size / 2 along x and aspect x L along y (the sheet frame is [-1, 1]^2 before the
+# y scaling, +z up); fold angles in degrees, +180 = a full fold up and over onto the parent. Schema:
+# fold_shapes.load_design.
+name: sixfam_corner_flaps_d3_a050
+label: 1 big flap + 3 small, aspect 0.5
+size: 0.1
+thickness: 0.001
+hinge: mid
+aspect: 0.5
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[0, 1], [-1, -0.2], [-1, -0.58], [-0.55, -1], [0, -1]]
+  l1: [[0, 1], [-1, 1], [-1, -0.2]]
+  l2: [[-1, -1], [-0.55, -1], [-1, -0.58]]
+  r0: [[0.65, -1], [1, -0.53], [1, 0.6], [0.56, 1], [0, 1], [0, -1]]
+  r1: [[1, 0.6], [1, 1], [0.56, 1]]
+  r2: [[1, -1], [1, -0.53], [0.65, -1]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [-1, -0.2], [0, 1]]
+  l2: [l0, [-0.55, -1], [-1, -0.58]]
+  r0: [l0, [0, -1], [0, 1]]
+  r1: [r0, [1, 0.6], [0.56, 1]]
+  r2: [r0, [0.65, -1], [1, -0.53]]
+seams: []
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r2, xy: [1, -1], inset: [-1, 1]}  # viewer pinch point: xy * L + inset * 6 mm

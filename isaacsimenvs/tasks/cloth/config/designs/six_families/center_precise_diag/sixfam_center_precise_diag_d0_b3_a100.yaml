@@ -1,0 +1,29 @@
+# sixfam_center_precise_diag_d0_b3_a100: 1 slanted decoys, 1 crossing, +7.3/-12.2 mm (15.62-17.50 cm), aspect 1, 1 mm plates
+#
+# Slanted decoy creases, ends 5-15 mm from the centre crease at every sheet size, some crossing it (seams close the loops); <= 3; plates >= 4 mm wide, >= 100 mm^2 on a 10 cm square.
+# Written by isaacsimenvs/scripts/visualization/rigid_cloth/make_six_families.py (seed 1204); the family's
+# geometries and its other shapes are in family.yaml beside this file. Only the half fold is listed: training
+# starts flat. The sheet side is set per env from the family's geometry table; `size` here is nominal.
+# Coordinates are in units of L = size / 2 along x and aspect x L along y (the sheet frame is [-1, 1]^2 before the
+# y scaling, +z up); fold angles in degrees, +180 = a full fold up and over onto the parent. Schema:
+# fold_shapes.load_design.
+name: sixfam_center_precise_diag_d0_b3_a100
+label: 1 slanted decoys, 1 crossing, +7.3/-12.2 mm (15.62-17.50 cm), aspect 1
+size: 0.1
+thickness: 0.001
+hinge: mid
+aspect: 1
+plates:  # first = root (the stationary piece); CCW polygons
+  l0: [[0, -0.251], [0, 1], [-0.1473, 1]]
+  l1: [[-1, -1], [0, -1], [0, -0.251], [-0.1473, 1], [-1, 1]]
+  r0: [[0.0882, -1], [1, -1], [1, 1], [0, 1], [0, -0.251]]
+  r1: [[0, -1], [0.0882, -1], [0, -0.251]]
+hinges:  # child: [parent, line start, line end]
+  l1: [l0, [-0.1473, 1], [0, -0.251]]
+  r0: [l0, [0, -0.251], [0, 1]]
+  r1: [r0, [0, -0.251], [0.0882, -1]]
+seams:  # loop closures: [plate, plate, line start, line end]
+  - [l1, r1, [0, -1], [0, -0.251]]
+folds:  # name: [stage, ...]; a stage turns its hinges together
+  "half: right over left": [{r0: 180}]
+grasp: {plate: r0, xy: [1, -1], inset: [-1, 1]}  # viewer pinch point: xy * L + inset * 6 mm

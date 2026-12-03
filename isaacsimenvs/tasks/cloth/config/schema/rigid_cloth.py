@@ -265,6 +265,17 @@ class FoldPoolCfg:
     weights: list[float] | None = MISSING
     """Relative draw probabilities, one per shape. ``None`` is uniform."""
 
+    families: list[str] | None = None
+    """Fold-shape families instead of ``shapes`` + ``size_range`` draws: family folders under ``designs/`` (e.g.
+    ``six_families/strips``). Each env gets one (design, geometry) pair of its family: the geometry row sets its
+    sheet side and aspect, the pool shape follows (``mdp/geometry/fold_families.py``). Needs ``one_shape_per_env``,
+    ``shapes: []`` and ``weights: null``; the backend fills ``shapes`` with the shapes in use. Every family
+    geometry must lie in ``size_range``."""
+
+    family_weights: list[float] | None = None
+    """Share of the envs per family, one per ``families`` entry (largest remainder, at least one env each).
+    ``None`` is equal shares."""
+
     merged_view: bool = False
     """One PhysX articulation view over the whole pool (needs ``one_shape_per_env``): the per-step reads
     (plate poses, velocities, hinge angles) and writes (hinge targets, resets) are one call instead of one
@@ -364,10 +375,12 @@ class FoldPoolCfg:
                 f"fold_pool.init_fold_deg must be 0 <= lo <= hi {'<=' if top == 180.0 else '<'} 180 "
                 f"with init_fold_starts={self.init_fold_starts}, got {[lo, hi]}"
             )
+        if self.families:
+            self._check_families()
         unknown = [n for n in self.shapes if n not in fs.POOL]
         if unknown:
             raise ValueError(f"unknown fold_pool.shapes {unknown}; known: {sorted(fs.POOL)}")
-        if not self.shapes:
+        if not self.shapes and not self.families:
             raise ValueError("fold_pool.shapes is empty")
         if self.weights is not None:
             if len(self.weights) != len(self.shapes):
@@ -387,6 +400,26 @@ class FoldPoolCfg:
                 f"{self.size_range[1]} m overlap"
             )
         self.goal_task.check(self.init_fold_prob)
+
+    def _check_families(self) -> None:
+        from isaacsimenvs.tasks.cloth.mdp.geometry import fold_families
+
+        if not self.one_shape_per_env:
+            raise ValueError("fold_pool.families needs one_shape_per_env: true")
+        if self.weights is not None:
+            raise ValueError("fold_pool.families sets the shares (family_weights); weights must be null")
+        if self.family_weights is not None and len(self.family_weights) != len(self.families):
+            raise ValueError(
+                f"fold_pool.family_weights has {len(self.family_weights)} entries for {len(self.families)} families"
+            )
+        lo, hi = (float(v) for v in self.size_range)
+        for folder in self.families:
+            fam = fold_families.load_family(folder)
+            sides = [s for s, _ in fam.geometries]
+            if min(sides) < lo - 1e-9 or max(sides) >= hi - 1e-9:
+                raise ValueError(
+                    f"fold_pool.families {folder}: sheet sides {min(sides)}-{max(sides)} m leave size_range {[lo, hi]}"
+                )
 
 
 @configclass

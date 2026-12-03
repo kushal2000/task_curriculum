@@ -30,6 +30,7 @@ from isaacsimenvs.tasks.cloth.backends.rigid.penetration import FingerPenetratio
 from isaacsimenvs.tasks.cloth.backends.rigid.plasticity import HingePlasticity
 from isaacsimenvs.tasks.cloth.backends.rigid.randomization import PlateRandomization
 from isaacsimenvs.tasks.cloth.config.schema.rigid_cloth import CLOTH_FOLD_LIFT, RigidClothEnvCfg
+from isaacsimenvs.tasks.cloth.mdp.geometry import fold_families
 from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
 from isaacsimenvs.tasks.cloth.mdp.geometry import table_fit
 from isaacsimenvs.tasks.cloth.mdp.state import SheetLayout
@@ -66,19 +67,36 @@ class RigidBackend(ClothBackend):
         super().__init__(cfg, robot_spec)
         # --- the pool, before the scene is built.
         p = cfg.fold_pool
-        self.shapes = [fs.shape(n) for n in p.shapes]
+        n = int(cfg.scene.num_envs)
+        #: ``fold_pool.families``: every env's family, (design, geometry) pair, shape and side; else ``None``.
+        self.family_assignment = None
+        if p.families:
+            fw = [1.0] * len(p.families) if p.family_weights is None else [float(x) for x in p.family_weights]
+            self.family_assignment = fold_families.assign(dict(zip(p.families, fw)), n, int(p.size_seed) + 1)
+            p.shapes = list(self.family_assignment.shape_names)
+            print(
+                f"[fold_pool] families: {len(p.shapes)} shapes in use; envs "
+                + ", ".join(f"{f.folder} {int((self.family_assignment.env_family == i).sum())}"
+                            for i, f in enumerate(self.family_assignment.families)),
+                flush=True,
+            )
+        self.shapes = [fs.shape(n_) for n_ in p.shapes]
         w = [1.0] * len(self.shapes) if p.weights is None else [float(x) for x in p.weights]
         self.shape_weights = torch.tensor(w, dtype=torch.float32)
         thickness = {sh.thickness for sh in self.shapes}
         if len(thickness) != 1:
             raise ValueError(f"pool shapes disagree on thickness {sorted(thickness)}")
         # Per-env size and slab thickness, drawn ONCE (see FoldPoolCfg.size_range): each env's USD is
-        # built at its size, so it cannot change afterwards.
-        n = int(cfg.scene.num_envs)
+        # built at its size, so it cannot change afterwards. With families the side is the env's geometry row's.
         self.env_size_np, self.env_slab_np = pool_scene.draw_env_sizes(cfg, n)
+        if self.family_assignment is not None:
+            q = float(cfg.physx_chain.size_quantum)
+            self.env_size_np = np.round(self.family_assignment.env_size / q) * q
         #: Each env's one shape (``one_shape_per_env``), or ``None``: every env carries every shape.
         self.env_shape_np = None
-        if p.one_shape_per_env:
+        if self.family_assignment is not None:
+            self.env_shape_np = self.family_assignment.env_shape.copy()
+        elif p.one_shape_per_env:
             S = len(self.shapes)
             if p.weights is None:
                 self.env_shape_np = np.arange(n) % S
