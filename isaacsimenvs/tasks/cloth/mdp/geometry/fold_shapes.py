@@ -253,18 +253,52 @@ class FoldShape:
         factor = crease length / distance across the crease between the centroids of the two plates
         it joins: the strip of cloth the hinge stands in for. box2: 2; four equal strips: 4 on every
         hinge. A ratio of lengths, so the same at every sheet size.
+
+        Seams carry no spring, so a crease cut into pieces by other creases would lose the stiffness
+        of every piece that is a seam. The crease length therefore includes the seam pieces that
+        continue this hinge along its line (joined to it end to end, through other pieces of the
+        line); where several hinges lie on that run they share its seam length equally.
         """
         h = self.hinge_of(child)
         a = np.asarray(h.a, dtype=float)
         d = np.asarray(h.b, dtype=float) - a
         length = float(np.linalg.norm(d))
         d /= length
+        length += self._seam_length_on_crease(h)
 
         def across(plate: str) -> float:
             c = self.plate(plate).centroid - a
             return abs(float(c[0] * d[1] - c[1] * d[0]))
 
         return length / (across(h.child) + across(h.parent))
+
+    def _seam_length_on_crease(self, hinge: Hinge) -> float:
+        """This hinge's share of the seam length on its crease: see ``hinge_material_factor``."""
+        tol = 1e-9 * self.size
+        # Design vertices are written to 4 decimals of L, so the pieces of a slanted crease are only
+        # collinear to ~1e-4 L; pieces must still share an end point exactly (``touch``).
+        line_tol = 2e-4 * self.size
+        a = np.asarray(hinge.a, dtype=float)
+        d = np.asarray(hinge.b, dtype=float) - a
+        d /= np.linalg.norm(d)
+
+        def on_line(seg) -> bool:
+            return all(abs(float((q[0] - a[0]) * d[1] - (q[1] - a[1]) * d[0])) < line_tol for q in (seg.a, seg.b))
+
+        def touch(s1, s2) -> bool:
+            return any(math.dist(p, q) < tol for p in (s1.a, s1.b) for q in (s2.a, s2.b))
+
+        run, rest = [hinge], [s for s in (*self.hinges, *self.seams) if s is not hinge and on_line(s)]
+        grew = True
+        while grew:
+            grew = False
+            for s in list(rest):
+                if any(touch(s, r) for r in run):
+                    run.append(s)
+                    rest.remove(s)
+                    grew = True
+        seam = sum(math.dist(s.a, s.b) for s in run if isinstance(s, Seam))
+        return seam / sum(isinstance(s, Hinge) for s in run)
 
     def hinge_stiffness_factor(self, child: str) -> float:
         """Sheet material -> this hinge's STIFFNESS: the design's ``hinge_stiffness_factor`` for
@@ -498,6 +532,8 @@ def _rodrigues(u: np.ndarray, theta: float) -> np.ndarray:
 
 #: The pool's designs, one YAML per shape (schema: ``load_design``).
 DESIGN_DIR = CLOTH_CONFIG_DIR / "designs"
+#: A family folder's table of geometries and shapes (``fold_families.py``): skipped by ``design_paths``.
+FAMILY_FILE = "family.yaml"
 #: Grasp-point inset unit [m]: a fingertip pinches this far inside a corner.
 GRASP_INSET = 0.006
 
@@ -552,9 +588,12 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
 
 def design_paths(design_dir: str | Path = DESIGN_DIR) -> dict[str, Path]:
     """Every design YAML under ``design_dir``, keyed by shape name. A family of variants (e.g. the
-    ``2vert+hinge/`` group) lives in a subfolder of its own, with one diagram for the folder."""
+    ``2vert+hinge/`` group) lives in a subfolder of its own, with one diagram for the folder. A family's
+    ``family.yaml`` (its geometries and shape table, ``fold_families.py``) is not a design."""
     out: dict[str, Path] = {}
     for path in sorted(Path(design_dir).rglob("*.yaml")):
+        if path.name == FAMILY_FILE:
+            continue
         name = yaml.safe_load(path.read_text())["name"]
         if name in out:
             raise ValueError(f"fold shape {name!r} is defined twice: {out[name]} and {path}")
