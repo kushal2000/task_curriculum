@@ -1,0 +1,21 @@
+{
+  "camera": "right",
+  "camera_serial": "143122065292",
+  "image": [
+    640,
+    480
+  ],
+  "crop": [
+    0,
+    105,
+    403,
+    479
+  ],
+  "scale": 0.8,
+  "engine": [
+    320,
+    352
+  ],
+  "max_disparity_px": 61,
+  "build_engine": "python trt/build_engine.py --ckpt pretrained_models/11-33-40/model_best_bp2.pth --height 320 --width 352 --valid_iters 4 --max_disp 128"
+}

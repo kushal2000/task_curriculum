@@ -308,6 +308,10 @@ perception:
                               #   both): [left] for policy/pc/stage2_realisticDR/*_1cam_*. perception/main.py's only (run.py
                               #   does not read it): the node says its cameras in every message, and policy.py
                               #   refuses a cloud from other cameras than its network's (at the first message)
+    remote:                   # cameras on another computer: name -> host:port of perception/pc_remote_node.py
+      left: 192.168.50.1:5565 #   there (steps 1-6 on its GPU, the points sent here; clock pings on port + 1).
+                              #   Dec 3: the left D415 on computer B (flexiv-workstation, 3090 Ti, 1 Gb cable);
+                              #   null = the camera is on this computer (perception.pointcloud.remote.left=null)
     rate_hz: 60.0             # clouds per second at most (each waits for a new frame of the first camera, 60 fps):
                               #   60 = as fast as it goes (Nov 30, raw: ~46 Hz, 22 ms from the frames to the cloud)
     raw_filters: [spatial, temporal]   # raw: librealsense's, in this order, in the disparity domain:
@@ -322,6 +326,15 @@ perception:
                               #   --max_disp 128). Dec 3, one camera: FS 13 ms (was 29 ms with
                               #   fs_23-51-11_384x512_it4: ViT-L, max_disp 416), clouds 0.7 mm median / 2.4 mm
                               #   p99 from that engine's (a flat board)
+    fs_crop: true             # each camera's IR pair cut to deploy/calibration/fs_crop/<camera>.json's crop (the
+                              #   box + its max disparity on the left; deploy/calibration/fs_crop.py) and
+                              #   resized to that file's engine size (~0.8 scale), through fs_crop_engine with
+                              #   {H} {W} = that size, instead of the whole image through fs_engine. Dec 3:
+                              #   left 501 x 316 -> 416 x 256, right 403 x 374 -> 352 x 320 (~0.55 of the pixels)
+    fs_crop_engine: pretrained_models/trt/fs_11-33-40_{H}x{W}_it4_md128.plan   # relative to foundationstereo_dir;
+                              #   build on each computer: trt/build_engine.py --ckpt pretrained_models/11-33-40/
+                              #   model_best_bp2.pth --height H --width W --valid_iters 4 --max_disp 128 (the
+                              #   3090 Ti: one layer to fp32 in the ONNX first, deploy/calibration/fs_onnx_fp32_layer.py)
     edge_jump_m: 0.01         # a pixel with a neighbour this much nearer / further is dropped (flying pixels
                               #   between a finger and the cloth below)
     # table_band_m 0.03, not 0.01 (Nov 19): next to a hand or an arm close over the board, raw depth reads

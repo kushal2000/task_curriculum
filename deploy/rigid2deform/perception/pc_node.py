@@ -23,6 +23,10 @@ freezes, click once on the half that folds over, SPACE accepts.
   goal   the goal, synthesised from the flat cloth as training does (the stationary half's rectangle, both
          layers in one) -> goal_xyz (192, 3), goal_corners (4, 3)
 
+A camera in perception.pointcloud.remote is on another computer: perception/pc_remote_node.py there does
+steps 1-6 (and one point per voxel) on its GPU and sends its points and colour image here, the frame time on
+this computer's clock; here it is a RemoteCamera, merged with the others as below.
+
 Then each step (at most perception.pointcloud.rate_hz, waiting for a new frame of the first camera), for each
 camera's newest frameset:
   1. depth: raw = the camera's own (through raw_filters) | foundationstereo = FoundationStereo on its IR
@@ -87,6 +91,7 @@ from deploy.utils.link import (CLOUD_PORT, FRAME_PORT, encode_jpeg, open_publish
                                recv_latest, send, send_cloud, send_frame)
 
 CONFIG = HERE.parent / "config.yaml"
+FS_CROP_DIR = HERE.parents[1] / "calibration" / "fs_crop"   # fs_crop.py's files: <camera>.json
 TABLE_Z_BASE = TABLE_Z_ENV - ROOT_ENV[2]   # 0.33: training's table top above the base
 REPORT_EVERY_S = 5.0
 STAGES = ("depth", "points", "colour", "merge", "robot")
@@ -97,14 +102,52 @@ SAME_POSE_RAD = 2e-3       # two frames' joint states closer than this (<= ~2 mm
 JOINT_HISTORY = 400        # joint_states kept (2 s at robot.py's 200 Hz): the frames are ~50-100 ms old
 
 
-class CloudCamera:
-    """One camera of the cloud: the device, where it is, and its frame -> base-frame points."""
+def fs_crop(cfg, name: str) -> dict | None:
+    """perception.pointcloud.fs_crop: camera name's crop file (deploy/calibration/fs_crop.py), checked against
+    its extrinsics file's camera; None when fs_crop is off."""
+    pc = cfg.perception.pointcloud
+    if not pc.fs_crop:
+        return None
+    path = FS_CROP_DIR / f"{name}.json"
+    if not path.is_file():
+        raise SystemExit(f"[pc_node] perception.pointcloud.fs_crop: no {path.relative_to(HERE.parents[2])} "
+                         f"(deploy/calibration/fs_crop.py --cameras {name}, s saves it)")
+    crop = json.loads(path.read_text())
+    serial = str(json.loads(repo_path(pc.extrinsics[name]).read_text())["camera_serial"])
+    if str(crop["camera_serial"]) != serial:
+        raise SystemExit(f"[pc_node] {path.name} is camera {crop['camera_serial']}'s, {name} is {serial}")
+    return crop
 
-    def __init__(self, extrinsics: Path, depth: str, cfg) -> None:
+
+def camera_fs(cfg, name: str, cache: dict) -> FoundationStereo | None:
+    """The FoundationStereo of camera name: None with raw depth; the whole image through fs_engine (one,
+    shared by the cameras: cache), or with fs_crop its crop through fs_crop_engine at the crop file's size."""
+    pc = cfg.perception.pointcloud
+    if str(pc.depth) != "foundationstereo":
+        return None
+    crop = fs_crop(cfg, name)
+    engine = str(pc.fs_engine) if crop is None else str(pc.fs_crop_engine).format(H=crop["engine"][0],
+                                                                                    W=crop["engine"][1])
+    key = (engine, None if crop is None else tuple(crop["crop"]))
+    if key not in cache:
+        print(f"[pc_node] loading FoundationStereo ({engine}"
+              + (f", crop {crop['crop']}" if crop else "") + ") ...", flush=True)
+        cache[key] = FoundationStereo(pc.foundationstereo_dir, engine, crop=None if crop is None else crop["crop"])
+    return cache[key]
+
+
+class CloudCamera:
+    """One camera of the cloud: the device, where it is, its FoundationStereo (camera_fs; None: raw depth), and
+    its frame -> base-frame points."""
+
+    def __init__(self, extrinsics: Path, depth: str, cfg, fs: FoundationStereo | None = None) -> None:
         p, pc = cfg.perception, cfg.perception.pointcloud
         calib = json.loads(extrinsics.read_text())
         if calib.get("camera_serial") is None:
             raise SystemExit(f"[pc_node] {extrinsics.name} has no camera_serial: which camera is it?")
+        if (depth == "foundationstereo") != (fs is not None):
+            raise ValueError(f"depth {depth} with fs {fs}")
+        self.fs = fs
         self.T_base_cam = np.asarray(calib["T_base_cam"], dtype=float)
         self.name = extrinsics.name
         self.dev = DepthCamera(str(calib["camera_serial"]), depth, int(p.camera_width), int(p.camera_height),
@@ -124,14 +167,24 @@ class CloudCamera:
         self.black_all = bool(pc.manipuland_only)      # black dropped at any height, not only near the table
         self._rays = {}                                # depth image size -> (H, W, 3) base-frame rays
 
-    def points(self, frame, fs: FoundationStereo | None, times: dict) -> tuple[np.ndarray, dict]:
+    def points(self, frame, times: dict) -> tuple[np.ndarray, dict]:
         """(N, 3) float32 base-frame points of this frameset, after steps 1-6; counts of each step."""
+        depth, K = self.depth(frame, times)
+        return self.points_of(frame, depth, K, times)
+
+    def depth(self, frame, times: dict) -> tuple[np.ndarray, np.ndarray]:
+        """Step 1 (the GPU's part with FoundationStereo): (depth (h, w) m, its K)."""
         t0 = time.perf_counter()
-        if fs is None:
+        if self.fs is None:
             depth, K = frame.depth, self.dev.K_depth
         else:
-            with FS_LOCK:                              # one TensorRT engine for both cameras' threads
-                depth, K = fs(frame.ir1, frame.ir2, self.dev.K_depth, self.dev.baseline)
+            with FS_LOCK:                              # one GPU for both cameras' threads
+                depth, K = self.fs(frame.ir1, frame.ir2, self.dev.K_depth, self.dev.baseline)
+        times["depth"] = times.get("depth", 0.0) + time.perf_counter() - t0
+        return depth, K
+
+    def points_of(self, frame, depth: np.ndarray, K: np.ndarray, times: dict) -> tuple[np.ndarray, dict]:
+        """Steps 2-6 (the CPU's part) on step 1's depth: as points()."""
         t1 = time.perf_counter()
         if depth.shape not in self._rays:              # K is fixed for a size: rays once
             self._rays[depth.shape] = pixel_rays(K, depth.shape, self.T_base_depth[:3, :3])
@@ -154,7 +207,7 @@ class CloudCamera:
         rim = ((p_base[:, 2] < self.rim_top) & ~drop
                & ((xy < BOX_LO_BASE[:2] + self.rim) | (xy > BOX_HI_BASE[:2] - self.rim)).any(axis=1))
         t3 = time.perf_counter()
-        for k, dt in zip(STAGES, (t1 - t0, t2 - t1, t3 - t2)):
+        for k, dt in zip(STAGES[1:3], (t2 - t1, t3 - t2)):
             times[k] = times.get(k, 0.0) + dt
         counts = {"valid": int(valid.sum()), "edges": int(valid.sum() - keep.sum()), "box": len(p_base),
                   "black": int(drop.sum()), "rim": int(rim.sum())}
@@ -178,14 +231,14 @@ class CloudCamera:
         return out
 
 
-def merged_voxels(cams: list, frames: list, fs, voxel_m: float, times: dict,
+def merged_voxels(cams: list, frames: list, voxel_m: float, times: dict,
                   counts: dict) -> tuple[np.ndarray, np.ndarray]:
     """Every camera's points of these framesets (steps 1-6, the cameras in parallel threads), together, one
     per voxel: (N, 3) float32, and (N,) uint8 which cameras have a point in the voxel (bit i = cams[i]: 1 the
     first only, 2 the second only, 3 both). times: each stage's time summed over the cameras (so more than
     the wall time)."""
     cam_times = [{} for _ in cams]                     # one dict per thread, added up after
-    results = list(CAMERA_POOL.map(lambda i: cams[i].points(frames[i], fs, cam_times[i]), range(len(cams))))
+    results = list(CAMERA_POOL.map(lambda i: cams[i].points(frames[i], cam_times[i]), range(len(cams))))
     parts = []
     for cam, (pts, c), t in zip(cams, results, cam_times):
         parts.append(pts)
@@ -286,18 +339,24 @@ def main() -> None:
     mode = cloud_mode(resolve(cfg))
     if mode is None:
         raise SystemExit(f"[pc_node] mode={cfg.mode} is not a point-cloud mode (pc_label | pc_goal)")
+    from deploy.rigid2deform.perception.pc_remote_node import RemoteCamera, remote_cameras   # imports this module
     depth = str(pc.depth)
-    fs = None
-    if depth == "foundationstereo":
-        print(f"[pc_node] loading FoundationStereo ({pc.fs_engine}) ...", flush=True)
-        fs = FoundationStereo(pc.foundationstereo_dir, pc.fs_engine)
     names = config_cameras(cfg)
-    cams = [CloudCamera(repo_path(pc.extrinsics[n]), depth, cfg) for n in names]
+    remote = {n: a for n, a in remote_cameras(cfg).items() if n in names}
+    fs_cache: dict = {}
+    cams = [RemoteCamera(n, repo_path(pc.extrinsics[n]), cfg, *remote[n]) if n in remote else
+            CloudCamera(repo_path(pc.extrinsics[n]), depth, cfg, camera_fs(cfg, n, fs_cache)) for n in names]
     for n, c in zip(names, cams):
+        if n in remote:
+            print(f"[pc_node] {n} camera: {c.dev.name} {c.dev.serial} ({c.name}) on {remote[n][0]}: its points from "
+                  f"pc_remote_node.py there, depth {depth}; clock {1000 * c.dev.offset:+.2f} ms there (ping "
+                  f"{1000 * c.dev.rtt:.2f} ms)", flush=True)
+            continue
         print(f"[pc_node] {n} camera: {c.dev.name} {c.dev.serial} ({c.name}): {p.camera_width}x{p.camera_height} at "
               f"{p.camera_fps} fps, depth {depth}"
-              + (f" (filters {list(pc.raw_filters) or 'none'})" if fs is None else
-                 f" (FoundationStereo {fs.width}x{fs.height}, baseline {1000 * c.dev.baseline:.1f} mm)"),
+              + (f" (filters {list(pc.raw_filters) or 'none'})" if c.fs is None else
+                 f" (FoundationStereo {c.fs.width}x{c.fs.height}" + (f" from crop {c.fs.crop}" if c.fs.crop else "")
+                 + f", baseline {1000 * c.dev.baseline:.1f} mm)"),
               flush=True)
 
     pub = open_publisher(cfg.bus[CLOUD_PORT])
@@ -311,7 +370,7 @@ def main() -> None:
     voxel_m = float(pc.voxel_m)
 
     try:
-        ref = pc_ref_goal.pick(cams[0], cams, lambda frames: merged_voxels(cams, frames, fs, voxel_m, {}, {})[0],
+        ref = pc_ref_goal.pick(cams[0], cams, lambda frames: merged_voxels(cams, frames, voxel_m, {}, {})[0],
                                    cfg, mode, rng)
     except KeyboardInterrupt:
         if stream is not None:
@@ -337,7 +396,7 @@ def main() -> None:
             frames = [first] + [c.dev.latest() for c in cams[1:]]
             t_busy = time.perf_counter()
 
-            vox, src = merged_voxels(cams, frames, fs, voxel_m, report["times"], report["counts"])
+            vox, src = merged_voxels(cams, frames, voxel_m, report["times"], report["counts"])
             t_frames = [f.t for f in frames]
             keep = np.ones(len(vox), bool)
             if remove_robot is not None:
@@ -401,6 +460,8 @@ def print_report(report: dict, cams: list, now: float) -> None:
                                                for k in ("valid", "edges", "box", "black", "rim"))
         for c in cams)
     stale = [f"{c.name} {now - c.dev.latest().t:.1f} s" for c in cams if now - c.dev.latest().t > 0.5]
+    remote = [f"{c.name.split('_')[0]} remote: frames to here {1000 * a:.0f} ms, clock {1000 * c.dev.offset:+.2f} ms"
+              for c in cams if hasattr(c.dev, "take_age") and (a := c.dev.take_age()) is not None]
     print(f"[pc_node] {report['steps'] / (now - report['t']):.1f} Hz, ms/step: {times}; "
           f"frames to send {1000 * report['busy'] / n:.0f} ms, age at send {1000 * report['age'] / n:.0f} ms; per camera (px / points): {per_cam}; "
           f"voxels {report['voxels'] // n} (robot dropped "
@@ -408,6 +469,7 @@ def print_report(report: dict, cams: list, now: float) -> None:
           + (f" ({' / '.join(c.name.split('_')[0] for c in cams)} / both: "
              f"{report['counts'].get('src1', 0) / n:.0f} / {report['counts'].get('src2', 0) / n:.0f} / "
              f"{report['counts'].get('src3', 0) / n:.0f})" if len(cams) == 2 else "")
+          + "".join(f"; {r}" for r in remote)
           + (f"; NO NEW FRAMES: {', '.join(stale)}" if stale else "")
           + (f"; {report['counts']['no_joints']} clouds NOT SENT: no joint_state (is robot.py running?)"
              if report["counts"].get("no_joints") else ""), flush=True)

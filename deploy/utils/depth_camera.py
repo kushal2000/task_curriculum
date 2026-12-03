@@ -223,9 +223,11 @@ class FoundationStereo:
 
     The pair is resized to the engine's size (INTER_AREA) and the depth comes out at that size, with K
     scaled to match; a pixel whose match would lie left of the right image (u - disparity < 0) or with
-    disparity <= 0 gets depth 0."""
+    disparity <= 0 gets depth 0. crop [u0, v0, u1, v1] (pixels of the pair, u1 / v1 exclusive): both images
+    cut to it first (the same rows and columns: disparities unchanged), K's centre moved by (u0, v0), and the
+    match test is then against the crop's left edge (deploy/calibration/fs_crop.py chooses it)."""
 
-    def __init__(self, fs_dir: str | Path, engine: str | Path) -> None:
+    def __init__(self, fs_dir: str | Path, engine: str | Path, crop=None) -> None:
         fs_dir = Path(fs_dir).expanduser()
         engine = Path(engine).expanduser()
         engine = engine if engine.is_absolute() else fs_dir / engine
@@ -237,12 +239,20 @@ class FoundationStereo:
         self.model = FoundationStereoTRT(str(engine))
         self.height, self.width = int(self.model.height), int(self.model.width)
         self.engine = engine
+        self.crop = None if crop is None else [int(c) for c in crop]
 
     def __call__(self, ir1: np.ndarray, ir2: np.ndarray, K: np.ndarray, baseline: float) -> tuple[np.ndarray, np.ndarray]:
         """(depth (h, w) float32 m at the engine's size, its 3 x 3 K)."""
         import cv2
 
         torch = self.torch
+        if self.crop is not None:
+            u0, v0, u1, v1 = self.crop
+            if u1 > ir1.shape[1] or v1 > ir1.shape[0]:
+                raise ValueError(f"FoundationStereo crop {self.crop} outside the {ir1.shape[1]} x {ir1.shape[0]} image")
+            ir1, ir2 = ir1[v0:v1, u0:u1], ir2[v0:v1, u0:u1]
+            K = K.copy()
+            K[0, 2], K[1, 2] = K[0, 2] - u0, K[1, 2] - v0
         H, W = ir1.shape
         sx, sy = self.width / W, self.height / H
         imgs = [ir if (W, H) == (self.width, self.height) else
