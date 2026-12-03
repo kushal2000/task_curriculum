@@ -384,6 +384,14 @@ perception:
                               #   cloth's flap is 12 cm and is cut flat at 8 cm (Dec 2 12-48-58): 0.2 for it
     camera_latency_s: 0.03    # a camera frame's time (when it arrived) less this = its exposure: the joint_state
                               #   the robot is posed at. Nov 21: the robot leftovers are fewest at 30-35 ms
+    cluster_margin_m: 0.05    # manipuland_only: the voxels left -> clusters (linked within cluster_link_m); one other
+    cluster_link_m: 0.02      #   than the largest (the cloth) stays only if its nearest point is within this of the
+    cluster_min_frac: 0.1     #   cloth and it has >= cluster_min_frac of the cloth's points (0 margin = off). Dec 3
+                              #   12-33: the board's far edge (y -0.345, just past table_rim_m), right camera only,
+                              #   7.5-11 cm off the cloth; and specks of 3-4 points 2-5 cm off it: 25.6 stray points
+                              #   of the 1024 sent -> 2.3 (5 cm alone: 7.5; 10 cm alone: keeps the edge). A piece of
+                              #   the cloth the hand cuts off (12-33 #445-454: 40-50 % of the cloth, 2.1-4.2 cm
+                              #   away) stays; 3 cm loses it
     robot_surface_urdf: assets/flexiv_wuji/rizon4s_right_wuji_real_limits.urdf   # training's robot; its baked
                               #   surface samples (.surface.npz) beside it
     ref_plane_m: 0.015        # the reference / goal (perception/pc_ref_goal.py, at the start): the cloth = the points

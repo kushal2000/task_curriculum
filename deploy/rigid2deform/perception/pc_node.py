@@ -55,6 +55,10 @@ cams, bit i = cameras[i], for the recorder and the viewer; the policy does not r
      camera frame's time less camera_latency_s (robot.py's joint_state, 200 Hz, read without waiting). No
      joint_state within MAX_JOINT_GAP_S of that: that cloud is not sent (the policy then stops on a stale
      cloud) and the report says so
+  8. stray pieces: the voxels left -> clusters (linked within cluster_link_m); the largest is the cloth, and
+     another cluster stays only if it has a voxel within cluster_margin_m of it and at least cluster_min_frac
+     of its voxels (0 margin = off): the board's edge and tape that the right camera's colour test keeps, the
+     specks at the table top a few cm off the cloth. A piece of the cloth cut off by the hand stays
 -> at most pc_obs.N_POINTS (1024) of them at random -> point_cloud (deploy/utils/link.py send_cloud; t = the older camera frame's time, so the policy sees how
 old it is; a network with fewer live points, 512, takes a random n_points of them itself).
 
@@ -75,6 +79,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))    # repo root, for deploy.*
@@ -94,7 +101,7 @@ CONFIG = HERE.parent / "config.yaml"
 FS_CROP_DIR = HERE.parents[1] / "calibration" / "fs_crop"   # fs_crop.py's files: <camera>.json
 TABLE_Z_BASE = TABLE_Z_ENV - ROOT_ENV[2]   # 0.33: training's table top above the base
 REPORT_EVERY_S = 5.0
-STAGES = ("depth", "points", "colour", "merge", "robot")
+STAGES = ("depth", "points", "colour", "merge", "robot", "cluster")
 MAX_JOINT_GAP_S = 0.05     # manipuland_only: the joint_state used for a frame is at most this far from its time
 FS_LOCK = threading.Lock()  # FoundationStereo: one camera at a time (merged_voxels runs them in threads)
 CAMERA_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pc_camera")   # numpy / cv2 free the GIL
@@ -256,6 +263,26 @@ def merged_voxels(cams: list, frames: list, voxel_m: float, times: dict,
     return vox, src
 
 
+def near_largest(p: np.ndarray, link_m: float, margin_m: float, min_frac: float) -> np.ndarray:
+    """Step 8: (N,) bool, the largest cluster of p (points linked within link_m) and every other cluster with at
+    least min_frac of its points whose nearest point is within margin_m of it (whole: a piece of the cloth
+    stays entire)."""
+    n = len(p)
+    if n == 0:
+        return np.ones(0, bool)
+    pairs = cKDTree(p).query_pairs(link_m, output_type="ndarray")
+    _, label = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)),
+                                    directed=False)
+    size = np.bincount(label)
+    main = label == size.argmax()
+    if main.all():
+        return main
+    d = cKDTree(p[main]).query(p[~main], distance_upper_bound=margin_m)[0]
+    near = np.unique(label[~main][d <= margin_m])          # the clusters with a point within the margin
+    near = near[size[near] >= min_frac * size.max()]       # and not a speck: a piece of the cloth is large
+    return main | np.isin(label, near)
+
+
 def in_box(p: np.ndarray) -> np.ndarray:
     """(...,) inside training's box (pc_obs.BOX_LO_BASE .. BOX_HI_BASE, no top) for (..., 3) points known
     to be finite, a component at a time (an (H, W, 3) image of points: ~1 ms instead of ~10)."""
@@ -368,6 +395,11 @@ def main() -> None:
     rng = np.random.default_rng()
     period = 1.0 / float(pc.rate_hz)
     voxel_m = float(pc.voxel_m)
+    # the cloth alone: stray pieces off it dropped (step 8; 0 = off). With the robot in the cloud: none
+    cluster_margin = float(pc.get("cluster_margin_m", 0.0)) if pc.manipuland_only else 0.0
+    cluster_link = float(pc.get("cluster_link_m", 0.02))
+    cluster_min_frac = float(pc.get("cluster_min_frac", 0.1))
+
 
     try:
         ref = pc_ref_goal.pick(cams[0], cams, lambda frames: merged_voxels(cams, frames, voxel_m, {}, {})[0],
@@ -412,6 +444,13 @@ def main() -> None:
                 keep &= away
                 report["times"]["robot"] = report["times"].get("robot", 0.0) + time.perf_counter() - t0
                 report["counts"]["robot"] = report["counts"].get("robot", 0) + int((~away).sum())
+            if cluster_margin > 0:
+                t0 = time.perf_counter()
+                kept = np.flatnonzero(keep)
+                near = near_largest(vox[kept], cluster_link, cluster_margin, cluster_min_frac)
+                keep[kept[~near]] = False
+                report["times"]["cluster"] = report["times"].get("cluster", 0.0) + time.perf_counter() - t0
+                report["counts"]["cluster"] = report["counts"].get("cluster", 0) + int((~near).sum())
             idx = np.flatnonzero(keep)
             if len(idx) > N_POINTS:
                 idx = rng.choice(idx, N_POINTS, replace=False)
@@ -465,7 +504,7 @@ def print_report(report: dict, cams: list, now: float) -> None:
     print(f"[pc_node] {report['steps'] / (now - report['t']):.1f} Hz, ms/step: {times}; "
           f"frames to send {1000 * report['busy'] / n:.0f} ms, age at send {1000 * report['age'] / n:.0f} ms; per camera (px / points): {per_cam}; "
           f"voxels {report['voxels'] // n} (robot dropped "
-          f"{report['counts'].get('robot', 0) // n}), sent {report['sent'] // n}"
+          f"{report['counts'].get('robot', 0) // n}, strays {report['counts'].get('cluster', 0) // n}), sent {report['sent'] // n}"
           + (f" ({' / '.join(c.name.split('_')[0] for c in cams)} / both: "
              f"{report['counts'].get('src1', 0) / n:.0f} / {report['counts'].get('src2', 0) / n:.0f} / "
              f"{report['counts'].get('src3', 0) / n:.0f})" if len(cams) == 2 else "")
