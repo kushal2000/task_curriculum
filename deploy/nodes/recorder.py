@@ -20,7 +20,9 @@ About 15 MB/min without the camera (joint_state at 200 Hz is most of it).
 point_cloud (a point-cloud policy's rigid2deform/perception/pc_node.py; configs with bus.point_cloud_port) is always recorded,
 to <same name>.cloud.npz, written when the recorder stops (~12 kB per cloud: ~20 MB/min at 30 Hz):
     xyz (T, max n, 3) float32, base frame, NaN past each cloud's n; n (T,); t (T,); seq (T,);
-    t_cams (T, cameras); depth (raw | foundationstereo, the last cloud's); and the non-live group the clouds
+    t_cams (T, cameras); cameras (the camera names, the last cloud's); cams (T, max n) uint8, which camera(s)
+    each point came from: bit i = cameras[i] (1 the first only, 2 the second only, 3 both), 0 past n
+    (only if the node sent it); depth (raw | foundationstereo, the last cloud's); and the non-live group the clouds
     carry (the first cloud's; the node never changes it): ref_xyz (R, 3), ref_moving (R,), ref_corners (4, 3)
     (a mode label policy) or goal_xyz (R, 3), goal_corners (4, 3) (mode goal)
 and one line per cloud to the .jsonl (the header as sent without that group, "index" = its row in the npz):
@@ -159,17 +161,19 @@ class Clouds:
 
     def __init__(self, sub, path: Path) -> None:
         self.sub, self.path = sub, path
-        self.xyz, self.header, self.ref = [], [], {}
+        self.xyz, self.cams, self.header, self.ref = [], [], [], {}
 
     def drain(self, f) -> None:
         while (msg := recv_cloud(self.sub)) is not None:
             xyz = msg.pop("xyz")
+            cams = msg.pop("cams", None)
             for k in REF_FIELDS:
                 if k in msg:
                     v = msg.pop(k)
                     self.ref.setdefault(k, np.asarray(v))
             msg["index"] = len(self.xyz)
             self.xyz.append(xyz.copy())
+            self.cams.append(None if cams is None else cams.copy())
             self.header.append(msg)
             f.write(json.dumps({"topic": CLOUD_TOPIC, "msg": msg}) + "\n")
 
@@ -180,10 +184,17 @@ class Clouds:
         xyz = np.full((len(self.xyz), m, 3), np.nan, np.float32)
         for i, x in enumerate(self.xyz):
             xyz[i, :len(x)] = x
+        extra = {}
+        if any(c is not None for c in self.cams):
+            extra["cams"] = np.zeros((len(self.xyz), m), np.uint8)
+            for i, c in enumerate(self.cams):
+                if c is not None:
+                    extra["cams"][i, :len(c)] = c
         h = self.header
         np.savez(self.path, xyz=xyz, n=np.array([m["n"] for m in h]), t=np.array([m["t"] for m in h]),
                  seq=np.array([m["seq"] for m in h]), t_cams=np.array([m.get("t_cams", []) for m in h]),
-                 depth=str(h[-1].get("depth", "")), **self.ref)
+                 cameras=np.array([str(c) for c in h[-1].get("cameras", [])]),
+                 depth=str(h[-1].get("depth", "")), **extra, **self.ref)
         print(f"[recorder] saved {self.path} ({self.path.stat().st_size / 1e6:.1f} MB, {len(h)} clouds)", flush=True)
 
 

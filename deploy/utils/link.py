@@ -18,7 +18,8 @@ Every message has seq (counts up from 0, the sender counts) and t (time.time(), 
 | point_cloud  | rigid2deform/cloud_         | point_cloud_port   | the policy's live cloud, binary (send_cloud):  |
 |              | camera.py                   |                    | n, depth (raw | foundationstereo), t_cams;     |
 |              |                             |                    | xyz (n, 3) float32 base frame; t = the oldest  |
-|              |                             |                    | camera frame in it                             |
+|              |                             |                    | camera frame in it; cams (n,) uint8: bit i =   |
+|              |                             |                    | cameras[i] saw the point (pc_node.py)          |
 | joint_state  | robot.py                    | joint_state_port   | q (27), dq (27), tripped (None or the safety   |
 |              |                             |                    | trip's reason), ready (policy mode: hand home, |
 |              |                             |                    | forwarding targets); t = when measured         |
@@ -115,31 +116,41 @@ def recv_frame(sock: zmq.Socket) -> tuple[dict, np.ndarray] | None:
     return header, np.frombuffer(data, np.uint8).reshape(header["height"], header["width"], 3)
 
 
-def send_cloud(sock: zmq.Socket, seq: int, t: float, xyz: np.ndarray, **fields) -> None:
-    """A point cloud: [b"point_cloud ", json {seq, t, n, **fields}, xyz (n, 3) float32 bytes]. Never waits."""
+def send_cloud(sock: zmq.Socket, seq: int, t: float, xyz: np.ndarray, cams: np.ndarray | None = None,
+               **fields) -> None:
+    """A point cloud: [b"point_cloud ", json {seq, t, n, **fields}, xyz (n, 3) float32 bytes(, cams (n,)
+    uint8 bytes)]. cams: which cameras each point came from, bit i = the header's cameras[i] (1 the first
+    only, 2 the second only, 3 both: their points fell in one voxel). Never waits."""
     xyz = np.ascontiguousarray(xyz, np.float32).reshape(-1, 3)
     header = json.dumps({"seq": seq, "t": t, "n": len(xyz), **fields}, default=_to_json).encode()
-    sock.send_multipart([f"{CLOUD_TOPIC} ".encode(), header, xyz], copy=False)
+    parts = [f"{CLOUD_TOPIC} ".encode(), header, xyz]
+    if cams is not None:
+        cams = np.ascontiguousarray(cams, np.uint8).reshape(-1)
+        assert len(cams) == len(xyz), (len(cams), len(xyz))
+        parts.append(cams)
+    sock.send_multipart(parts, copy=False)
 
 
 def recv_cloud(sock: zmq.Socket, newest: bool = False) -> dict | None:
     """The next queued point cloud without waiting, as a dict (the header's fields + "xyz" (n, 3)
-    float32), or None. newest=True: drop all but the newest queued one (the policy, the viewer).
+    float32, + "cams" (n,) uint8 if it was sent: send_cloud), or None. newest=True: drop all but the newest queued one (the policy, the viewer).
     Subscribe with open_subscriber(host, port, CLOUD_TOPIC, latest_only=False): ZMQ's CONFLATE cannot
     keep a multipart message, so latest_only does not work here."""
     got = None
     while True:
         try:
-            _, header, data = sock.recv_multipart(zmq.NOBLOCK)
+            got_now = sock.recv_multipart(zmq.NOBLOCK)
         except zmq.Again:
             break
-        got = (header, data)
+        got = got_now[1:]
         if not newest:
             break
     if got is None:
         return None
     msg = json.loads(got[0])
     msg["xyz"] = np.frombuffer(got[1], np.float32).reshape(-1, 3)
+    if len(got) > 2:
+        msg["cams"] = np.frombuffer(got[2], np.uint8)
     return msg
 
 

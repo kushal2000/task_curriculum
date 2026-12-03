@@ -55,11 +55,14 @@ def load_recording(path: Path) -> tuple[dict, dict]:
         else:
             with archive:
                 xyz = archive["xyz"]
+                cams = archive["cams"] if "cams" in archive else None
                 reference = {key: archive[key] for key in
                              ("ref_xyz", "ref_moving", "ref_corners", "goal_xyz", "goal_corners")
                              if key in archive}
                 for msg in indexed_clouds:
                     msg["xyz"] = xyz[msg["index"], :msg["n"]]
+                    if cams is not None:
+                        msg["cams"] = cams[msg["index"], :msg["n"]]
                     msg.update(reference)
     return config, {k: (np.array([m["t"] for m in msgs]), msgs) for k, msgs in topics.items()}
 

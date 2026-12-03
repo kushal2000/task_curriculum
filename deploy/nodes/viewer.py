@@ -16,6 +16,9 @@ Subscribes  joint_state  -> the robot, at its measured joint angles
                             (robot.mode=openloop)
             camera_image -> the camera image in the side panel (if perception sends it)
             point_cloud  -> the policy's live cloud (a point-cloud policy; rigid2deform/perception/pc_node.py), light blue;
+                            by which camera saw each point: light blue the left, red the right, white
+                            both (side panel: a checkbox for each camera, a point of both shown if either
+                            is checked; one for the reference / goal);
                             its reference, if it has one: orange the moving half, dark blue the
                             stationary one; or its goal (the folded cloth) green; the outline yellow (only with bus.point_cloud_port in the config)
 
@@ -41,7 +44,8 @@ from deploy.utils.spec import base_to_env, load_spec                            
 MESH_DIR = REPO / "assets" / "flexiv_wuji"   # the URDF's mesh paths are relative to it (fetch_assets.sh)
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 KP_COLOR, GOAL_KP_COLOR = (0, 200, 230), (255, 140, 0)   # goal_pose's object_kp (cyan), goal_kp (orange)
-CLOUD_COLOR = (120, 170, 255)                            # point_cloud
+CLOUD_COLOR = (120, 170, 255)                            # point_cloud: the left camera's
+CLOUD_CAM_COLORS = np.array([CLOUD_COLOR, CLOUD_COLOR, (240, 40, 40), (240, 240, 240)], np.uint8)   # left, right, both
 GOAL_COLOR = (60, 230, 120)                              # point_cloud's goal_xyz (a mode goal policy)
 EXTRA_COLORS = [(0.9, 0.25, 0.6), (0.2, 0.75, 0.85), (0.6, 0.4, 0.9), (0.85, 0.85, 0.2)]
 
@@ -100,15 +104,59 @@ def build_scene(server, spec, mesh_paths: list[Path]) -> dict:
         extras.append(server.scene.add_mesh_simple(f"/object_{i}", vertices=m.vertices, faces=m.faces,
                                                    color=EXTRA_COLORS[(i - 1) % len(EXTRA_COLORS)], visible=False))
         server.scene.add_frame(f"/object_{i}/axes", axes_length=0.06, axes_radius=0.002)
-    return {
+    # the live cloud's points by camera, and the reference / goal: a toggle applies at once (paused playback too)
+    show_left = server.gui.add_checkbox("left camera (blue)", True)
+    show_right = server.gui.add_checkbox("right camera (red)", True)
+    show_ref = server.gui.add_checkbox("reference / goal", True)
+    last_cloud = {"xyz": None, "bits": None, "ref": False}   # the newest cloud draw() had, env frame
+    scene = {"cloud": cloud, "show_left": show_left, "show_right": show_right, "last_cloud": last_cloud}
+    for box in (show_left, show_right):
+        box.on_update(lambda _: show_cloud(scene))
+
+    @show_ref.on_update
+    def _(_) -> None:
+        for handle in ref.values():
+            handle.visible = show_ref.value and last_cloud["ref"]
+
+    return scene | {
         "robot": robot, "ghost": ghost, "object": obj, "goal": goal, "sim_object": sim_obj, "extras": extras,
-        "points": points, "keypoints": kp, "cloud": cloud, "cloud_ref": ref,
+        "points": points, "keypoints": kp, "cloud_ref": ref, "show_ref": show_ref,
         # viser's joint order -> index in the spec's joint order
         "order": [list(spec["joint_names"]).index(j) for j in robot.get_actuated_joint_names()],
         "show_targets": server.gui.add_checkbox("show joint targets (green)", True),
         "status": server.gui.add_markdown("waiting for messages ..."),
         "image": server.gui.add_image(np.zeros((48, 64, 3), np.uint8), label="camera"),
     }
+
+
+def cloud_bits(cloud: dict) -> np.ndarray:
+    """(n,) uint8, which camera saw each point of a point_cloud: 1 left, 2 right, 3 both. Its cams has bit
+    i = its cameras[i]; without cams, a one-camera cloud is all that camera's, any other all 3 (unknown)."""
+    n, cams = len(cloud["xyz"]), cloud.get("cams")
+    names = [str(c) for c in cloud.get("cameras", [])]           # playback's: an array
+    if cams is None:
+        if len(names) != 1:
+            return np.full(n, 3, np.uint8)
+        cams = np.ones(n, np.uint8)
+    cams = np.asarray(cams, np.uint8)
+    out = np.zeros(n, np.uint8)
+    for i, name in enumerate(names):
+        out |= np.where(cams & (1 << i), np.uint8({"left": 1, "right": 2}.get(name, 3)), np.uint8(0))
+    return out
+
+
+def show_cloud(scene: dict) -> None:
+    """The newest cloud's points of the checked cameras (one seen by both: shown if either is checked)."""
+    last = scene["last_cloud"]
+    if last["xyz"] is None:
+        return
+    keep = (((last["bits"] & 1) > 0) & scene["show_left"].value) | (((last["bits"] & 2) > 0) & scene["show_right"].value)
+    if not keep.any():
+        scene["cloud"].visible = False
+        return
+    scene["cloud"].points = last["xyz"][keep]
+    scene["cloud"].colors = CLOUD_CAM_COLORS[last["bits"][keep]]
+    scene["cloud"].visible = True
 
 
 def draw(server, scene: dict, spec, msgs: dict) -> None:
@@ -136,9 +184,10 @@ def draw(server, scene: dict, spec, msgs: dict) -> None:
             scene["points"].visible = True
         cloud = msgs.get(CLOUD_TOPIC)
         if cloud is not None and "cloud" in scene and len(cloud["xyz"]):
-            scene["cloud"].points = base_to_env(spec, np.asarray(cloud["xyz"], dtype=np.float32),
-                                                IDENTITY)[0].astype(np.float32)
-            scene["cloud"].visible = True
+            last = scene["last_cloud"]
+            last["xyz"] = base_to_env(spec, np.asarray(cloud["xyz"], dtype=np.float32), IDENTITY)[0].astype(np.float32)
+            last["bits"] = cloud_bits(cloud)
+            show_cloud(scene)
             key = "ref_xyz" if "ref_xyz" in cloud else "goal_xyz"     # the reference or the goal
             if key in cloud and "cloud_ref" in scene and len(cloud[key]):
                 handles = scene["cloud_ref"]
@@ -147,12 +196,13 @@ def draw(server, scene: dict, spec, msgs: dict) -> None:
                 handles["points"].colors = (np.where(np.asarray(cloud["ref_moving"], bool)[:, None],
                                                      [[255, 140, 0]], [[30, 60, 200]]) if key == "ref_xyz" else
                                             np.full((len(cloud[key]), 3), GOAL_COLOR)).astype(np.uint8)
-                handles["points"].visible = True
+                last["ref"] = True
+                handles["points"].visible = scene["show_ref"].value
                 corners = cloud.get("goal_corners", cloud.get("ref_corners"))
                 if corners is not None:
                     c = base_to_env(spec, np.asarray(corners, dtype=np.float32), IDENTITY)[0]
                     handles["outline"].points = np.stack([c, np.roll(c, -1, axis=0)], axis=1).astype(np.float32)
-                    handles["outline"].visible = True
+                    handles["outline"].visible = scene["show_ref"].value
         goal = msgs.get("goal_pose")
         if goal is not None and "object_kp" in goal and "keypoints" in scene:
             kp = scene["keypoints"]

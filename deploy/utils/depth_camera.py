@@ -309,10 +309,11 @@ def color_at(color: np.ndarray, K_color: np.ndarray, p_color: np.ndarray) -> tup
     return rgb, ok
 
 
-def voxel_downsample(p: np.ndarray, voxel_m: float) -> np.ndarray:
-    """One point per occupied voxel: the mean of the points in it."""
+def voxel_downsample(p: np.ndarray, voxel_m: float, return_inverse: bool = False):
+    """One point per occupied voxel: the mean of the points in it. return_inverse: also (N,) each point's
+    voxel -> (points, inverse)."""
     if len(p) == 0 or voxel_m <= 0:
-        return p
+        return (p, np.arange(len(p))) if return_inverse else p
     keys = np.floor(p / voxel_m).astype(np.int64)
     keys -= keys.min(axis=0)
     span = keys.max(axis=0) + 1
@@ -326,7 +327,8 @@ def voxel_downsample(p: np.ndarray, voxel_m: float) -> np.ndarray:
         _, inverse, counts = np.unique(flat, return_inverse=True, return_counts=True)
         inverse = inverse.reshape(-1)
     out = np.stack([np.bincount(inverse, weights=p[:, i], minlength=len(counts)) for i in range(3)], axis=1)
-    return (out / counts[:, None]).astype(np.float32)
+    out = (out / counts[:, None]).astype(np.float32)
+    return (out, inverse) if return_inverse else out
 
 
 def _K(i) -> np.ndarray:
