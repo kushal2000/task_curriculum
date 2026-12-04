@@ -7,6 +7,7 @@ scripts, job files, small inputs (recordings, meshes), and a README with the com
 |---|---|---|
 | [`fig1_teaser/`](fig1_teaser/) | Fig. 1: train on rigid plates (many parallel envs), fold four real fabrics | recorded rollouts -> Blender Cycles stills |
 | [`fig3_sim_images/`](fig3_sim_images/) | Fig. 3: staged VBD failures and fitted rigid proxies | Newton states -> proxy fit -> Isaac Sim RTX |
+| [`fig8_codex_baselines/`](fig8_codex_baselines/) | Fig. 8: Codex-written gripper / hand policies vs ours, success at 3 cm and time to fold | EFE held-out trajectories -> matplotlib |
 
 Conventions:
 
