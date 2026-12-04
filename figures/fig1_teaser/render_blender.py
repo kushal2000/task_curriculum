@@ -1,6 +1,7 @@
 """Paper Fig. 1 stills in Blender Cycles (GPU path tracing): recorded episodes (render_vbd.py --record /
 record_successes.py .npz) with the Flexiv + Wuji visual meshes, an oak table, a pale studio floor, textured cloth or
-PLA plates. Spec from make_spec.py (README.md has the setup):
+PLA plates. Spec from make_spec.py (README.md has the setup); `"white": true` in the spec (or a shot) renders
+the objects alone on white, shadows kept, cropped (transparent PNG + <name>_white.png):
 
     $BPY_PYTHON figures/fig1_teaser/render_blender.py spec.json
 
@@ -170,7 +171,7 @@ def prism(poly, thick):
     return np.concatenate(v), np.array(f)
 
 
-SMOOTH = 4
+SMOOTH = 8  # Catmull-Rom samples per particle spacing
 
 
 def catmull_rom_weights(n, k):
@@ -182,7 +183,12 @@ def catmull_rom_weights(n, k):
         c = (-0.5 * u ** 3 + u ** 2 - 0.5 * u, 1.5 * u ** 3 - 2.5 * u ** 2 + 1.0,
              -1.5 * u ** 3 + 2.0 * u ** 2 + 0.5 * u, 0.5 * u ** 3 - 0.5 * u ** 2)
         for m, w in zip((i - 1, i, i + 1, i + 2), c):
-            W[a, min(max(m, 0), n - 1)] += w
+            if m < 0:                       # ghost point past the edge, extrapolated (2 p0 - p1): no kink in the end cell
+                W[a, 0] += 2 * w; W[a, 1] -= w
+            elif m > n - 1:
+                W[a, n - 1] += 2 * w; W[a, n - 2] -= w
+            else:
+                W[a, m] += w
     return W
 
 
@@ -259,7 +265,24 @@ def build_scene(i, sc):
                  mat(("cloth", tex), lambda: principled(f"cloth{len(MATS)}", tex=tex, rough=0.9, spec=0.15, sheen=0.4)),
                  np.c_[vv.ravel(), uu.ravel()],
                  mods=(("SOLIDIFY", {"thickness": float(sc.get("thick_m", 0.0015)), "offset": 0.0}),
-                       ("SUBSURF", {"levels": 1, "render_levels": 1})))
+                       ("SUBSURF", {"levels": 2, "render_levels": 2})))
+
+
+def finish(out, white):
+    """White mode: crop the RGBA render to its content (shadow included), keep it, and write <name>_white.png."""
+    if not white:
+        return
+    from PIL import Image
+    im = Image.open(out).convert("RGBA")
+    a = np.asarray(im)[..., 3]
+    ys, xs = np.where(a > 6)
+    if len(xs):
+        pad = int(0.04 * max(im.size))
+        im = im.crop((max(xs.min() - pad, 0), max(ys.min() - pad, 0), min(xs.max() + pad + 1, im.width), min(ys.max() + pad + 1, im.height)))
+    im.save(out)
+    bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+    bg.alpha_composite(im)
+    bg.convert("RGB").save(out.with_name(out.stem + "_white.png"))
 
 
 for shot in spec["shots"]:
@@ -269,6 +292,22 @@ for shot in spec["shots"]:
         bpy.data.objects.remove(lt, do_unlink=True)
     for i, sc in enumerate(shot["scenes"]):
         build_scene(i, sc)
+    # white: transparent film; tables and floor give way to one wide shadow-catcher plane at the table top
+    # -> <out> (RGBA, cropped) + <out>_white.png
+    white = bool(shot.get("white", spec.get("white", False)))
+    scene.render.film_transparent = white
+    scene.render.image_settings.color_mode = "RGBA" if white else "RGB"
+    if white:
+        top = None
+        for ob in list(COL.objects):
+            if ob.name.endswith("_table"):
+                z = max(v.co.z for v in ob.data.vertices)
+                top = z if top is None else max(top, z)
+            if ob.name == "floor" or ob.name.endswith("_table"):
+                bpy.data.objects.remove(ob, do_unlink=True)
+        catcher = add_mesh("catcher", [(-50, -50, top or 0), (50, -50, top or 0), (50, 50, top or 0), (-50, 50, top or 0)],
+                           [(0, 1, 2), (0, 2, 3)], mat("floor", lambda: principled("floor", (0.62, 0.62, 0.61), rough=0.85, spec=0.2)), smooth=False)
+        catcher.is_shadow_catcher = True
     eye, tgt = Vector(shot["eye"]), Vector(shot["target"])
     cam.location = eye
     cam.rotation_euler = (tgt - eye).to_track_quat("-Z", "Y").to_euler()
@@ -289,4 +328,5 @@ for shot in spec["shots"]:
     out.parent.mkdir(parents=True, exist_ok=True)
     scene.render.filepath = str(out)
     bpy.ops.render.render(write_still=True)
+    finish(out, white)
     print("[fig1]", out, flush=True)
