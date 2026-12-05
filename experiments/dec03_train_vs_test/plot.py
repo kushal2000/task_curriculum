@@ -89,8 +89,10 @@ if os.environ.get("FIG4_STYLE"):   # one legend under both panels, as in Fig. 4
     from matplotlib.patches import Patch   # square colour swatches, as in Fig. 4's legend
     sw = [Patch(facecolor=hh.get_color(), edgecolor="none") for hh in h[::-1]]
     fig.legend(sw, l[::-1], frameon=False, loc="lower center", ncol=2, fontsize=7, handlelength=1.0, handleheight=1.0,
-               handletextpad=0.5, columnspacing=1.5, bbox_to_anchor=(0.5, 0.0))
-    fig.tight_layout(pad=0.3, rect=(0, 0.09, 1, 1))
+               handletextpad=0.5, columnspacing=1.5, borderpad=0.05, bbox_to_anchor=(0.5, 0.0))
+    axes[1].set_ylabel(""); axes[1].tick_params(axis="y", labelleft=False)   # shared y axis: label it once
+    for ax in axes: ax.set_xlim(0, 5); ax.set_xticks(range(6)); ax.set_yticks([0, .25, .5, .75, 1])
+    fig.tight_layout(pad=0.3, w_pad=1.2, rect=(0, 0.115, 1, 1))   # room for the legend below the x labels
     for ax in axes:   # axis ends on a tick (0..5), so the centred title and x label sit over a symmetric scale
         ax.set_xlim(0, 5); ax.set_xticks(range(6)); ax.set_title(ax.get_title(), fontsize=7.5, y=1.0, va="bottom")
     x0, x1 = axes[0].get_position().x0, axes[1].get_position().x1
