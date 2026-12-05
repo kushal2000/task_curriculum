@@ -15,7 +15,9 @@ if os.environ.get("NO_STRIPS"): ARMS = [a for a in ARMS if a[0] != "2vertical"]
 if os.environ.get("OURS_BOTH"):   # both multi-hinge arms are "ours"; box2 is the baseline
     ARMS = [("simple", "Single hinge (box2)", "#8a8f98", "D"), ("2vertical", "Ours: random strips", "#6fa8dc", "s"),
             ("2flaps", "Ours: random flaps", "#1f4e9c", "o")]
-PAPER = bool(os.environ.get("PAPER"))   # paper styling: half of a two-column figure, short labels and titles
+PAPER = bool(os.environ.get("PAPER"))
+if os.environ.get("FIG4_STYLE"):   # bold words in titles in the same sans font as the rest
+    plt.rcParams.update({"mathtext.fontset": "custom", "mathtext.rm": "Nimbus Sans", "mathtext.bf": "Nimbus Sans:bold"})
 if PAPER: ARMS = [(a, {"simple": "Single hinge", "2vertical": "Strips", "2flaps": "Ours"}[a], c, m) for a, _, c, m in ARMS]
 if os.environ.get("FIG4_STYLE"):   # match the paper's Fig. 4: its names and bar colours (blue ours, orange single hinge)
     ARMS = [(a, {"simple": "Rigid2Deform (Single Hinge)", "2vertical": "Strips", "2flaps": "Rigid2Deform (Ours)"}[a],
@@ -73,7 +75,9 @@ for ax, title, getfiles in [(axes[0], "Train: rigid-body cloth (own family, 2 cm
         ax.fill_between(x, ci[:, 0], ci[:, 1], color=col, alpha=0.12, lw=0)
         ax.plot(x, y, color=col, marker=m, ms=3 if PAPER else 4.5, lw=1.3 if PAPER else 1.8, label=label, markeredgecolor="white", markeredgewidth=0.8)
     if PAPER: title = "Train: rigid-body cloth" if ax is axes[0] else "Test: VBD cloth"
-    ax.set_title(title, fontsize=7.5 if PAPER else 9.5); ax.set_xlabel("Env. steps (B)" if PAPER else "Environment steps (billions)")
+    if os.environ.get("FIG4_STYLE"):
+        title = "$\\bf{Train}$: Rigid-Body\nApproximation" if ax is axes[0] else "$\\bf{Test}$: VBD Deformable\nSimulation"
+    ax.set_title(title, fontsize=7.5 if PAPER else 9.5); ax.set_xlabel("Env. steps (B)" if PAPER else "Environment steps (billions)", labelpad=1 if PAPER else 4)
     ax.set_ylim(-0.02, 1.0); ax.set_xlim(0, (BASE + MAX_EP) * SPE / 1e9 + 0.2 if MAX_EP else 7.4)
     ax.grid(False)
     for s in ["top", "right"]: ax.spines[s].set_visible(False)
@@ -82,9 +86,15 @@ for ax in axes:
     ax.set_ylabel("Fold success"); ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0)); ax.tick_params(axis="y", labelleft=True)
 h, l = axes[1].get_legend_handles_labels()
 if os.environ.get("FIG4_STYLE"):   # one legend under both panels, as in Fig. 4
-    fig.legend(h[::-1], l[::-1], frameon=False, loc="lower center", ncol=2, fontsize=6.5, handlelength=1.6, columnspacing=1.2,
-               bbox_to_anchor=(0.5, 0.0))
+    from matplotlib.patches import Patch   # square colour swatches, as in Fig. 4's legend
+    sw = [Patch(facecolor=hh.get_color(), edgecolor="none") for hh in h[::-1]]
+    fig.legend(sw, l[::-1], frameon=False, loc="lower center", ncol=2, fontsize=7, handlelength=1.0, handleheight=1.0,
+               handletextpad=0.5, columnspacing=1.5, bbox_to_anchor=(0.5, 0.0))
     fig.tight_layout(pad=0.3, rect=(0, 0.09, 1, 1))
+    for ax in axes:   # axis ends on a tick (0..5), so the centred title and x label sit over a symmetric scale
+        ax.set_xlim(0, 5); ax.set_xticks(range(6)); ax.set_title(ax.get_title(), fontsize=7.5, y=1.0, va="bottom")
+    x0, x1 = axes[0].get_position().x0, axes[1].get_position().x1
+    fig.legends[0].set_bbox_to_anchor(((x0 + x1) / 2, 0.0), transform=fig.transFigure)   # centre under the plot boxes
 else:
     axes[1].legend(h[::-1], l[::-1], frameon=False, loc="upper left", fontsize=6.5 if PAPER else 7.5)
     fig.tight_layout(pad=0.3 if PAPER else 1.08)
