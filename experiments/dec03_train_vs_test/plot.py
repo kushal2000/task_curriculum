@@ -17,6 +17,9 @@ if os.environ.get("OURS_BOTH"):   # both multi-hinge arms are "ours"; box2 is th
             ("2flaps", "Ours: random flaps", "#1f4e9c", "o")]
 PAPER = bool(os.environ.get("PAPER"))   # paper styling: half of a two-column figure, short labels and titles
 if PAPER: ARMS = [(a, {"simple": "Single hinge", "2vertical": "Strips", "2flaps": "Ours"}[a], c, m) for a, _, c, m in ARMS]
+if os.environ.get("FIG4_STYLE"):   # match the paper's Fig. 4: its names and bar colours (blue ours, orange single hinge)
+    ARMS = [(a, {"simple": "Rigid2Deform (Single Hinge)", "2vertical": "Strips", "2flaps": "Rigid2Deform (Ours)"}[a],
+             {"simple": "#F0913A", "2vertical": "#6fa8dc", "2flaps": "#3F78D1"}[a], m) for a, _, _, m in ARMS]
 if os.environ.get("ONLY"): ARMS = [a for a in ARMS if a[0] in os.environ["ONLY"].split(",")]   # e.g. ONLY=simple,2vertical
 def steps(name):
     m = re.match(r"(v14b|v14bR|v18_\w+?)_ep(\d+)$", name); src, ep = m.group(1), int(m.group(2))
@@ -44,7 +47,7 @@ def series(files, arm):
         seen.add(x); pts.append((x, k, N))
     return sorted(pts)
 plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Helvetica", "Nimbus Sans", "DejaVu Sans"], "font.size": 7 if PAPER else 9})
-fig, axes = plt.subplots(1, 2, figsize=(3.55, 1.9) if PAPER else (7.0, 2.6), sharey=True)
+fig, axes = plt.subplots(1, 2, figsize=((float(os.environ.get("FIGW", 3.55)), float(os.environ.get("FIGH", 1.9))) if PAPER else (7.0, 2.6)), sharey=True)
 CLOTH = os.environ.get("VBD_CLOTH", "handkerchief")   # handkerchief | default
 if os.environ.get("VBD_SET"):   # 100-episode sets (2026-12-03): fixed3it_n100 (fixed coupler relaxation) | aitken3it_n100 (Aitken), 3 iterations
     vbd = glob.glob(f"{R}/eval_pinned_{CLOTH}_{os.environ['VBD_SET']}_yaw90/*.json")
@@ -77,8 +80,14 @@ for ax, title, getfiles in [(axes[0], "Train: rigid-body cloth (own family, 2 cm
     for s in ["left", "bottom"]: ax.spines[s].set_color("#999999")
 for ax in axes:
     ax.set_ylabel("Fold success"); ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0)); ax.tick_params(axis="y", labelleft=True)
-h, l = axes[1].get_legend_handles_labels(); axes[1].legend(h[::-1], l[::-1], frameon=False, loc="upper left", fontsize=6.5 if PAPER else 7.5)
-fig.tight_layout(pad=0.3 if PAPER else 1.08)
+h, l = axes[1].get_legend_handles_labels()
+if os.environ.get("FIG4_STYLE"):   # one legend under both panels, as in Fig. 4
+    fig.legend(h[::-1], l[::-1], frameon=False, loc="lower center", ncol=2, fontsize=6.5, handlelength=1.6, columnspacing=1.2,
+               bbox_to_anchor=(0.5, 0.0))
+    fig.tight_layout(pad=0.3, rect=(0, 0.09, 1, 1))
+else:
+    axes[1].legend(h[::-1], l[::-1], frameon=False, loc="upper left", fontsize=6.5 if PAPER else 7.5)
+    fig.tight_layout(pad=0.3 if PAPER else 1.08)
 out = "/share/portal/kk837/task_curriculum_nov25/outputs/plots/traintest_v14_v18" + ("_box2_vs_ours" if os.environ.get("NO_STRIPS") else "") + ("_" + os.environ["ONLY"].replace(",", "_") if os.environ.get("ONLY") else "") + ("_" + os.environ["VBD_SET"] if os.environ.get("VBD_SET") else "") + ("_" + CLOTH if CLOTH != "handkerchief" else "") + (f"_smooth{SMOOTH}" if SMOOTH else "") + ("_oursboth" if os.environ.get("OURS_BOTH") else "") + (f"_to{MAX_EP}" if MAX_EP else "") + (f"_every{STEP_EP}" if STEP_EP else "")
 out = os.environ.get("OUT", out)
 for ext in ["png", "pdf"]: fig.savefig(f"{out}.{ext}", dpi=250)
