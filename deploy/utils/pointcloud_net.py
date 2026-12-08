@@ -12,7 +12,8 @@ cloud and how it becomes the network's input is the task's: rigid2deform/pc_obs.
     points (M, D), mask (M) -> PointNet -> feature (64) ------------------------------+
                                                                                      v
         concat -> LSTM(1024) -> LayerNorm -> MLP 1024, 1024, 512, 512 (ELU) -> mu (27)
-        -> nan_to_num -> clamp(-1, 1) = the action (deterministic: no sampling)
+        -> nan_to_num -> clamp(-1, 1) = the action                (policy.stochastic: false)
+        -> nan_to_num -> + exp(logstd) * N(0, I) -> clamp(-1, 1)  (true: as training's rollouts; RL-tuned only)
 
 A checkpoint is {model (state dict), env (the env settings it was trained with, training's
 student_env: obs.pointcloud = the cloud's goal, n_points, ref_step, fk_points; the DR groups), net_args, ...};
@@ -86,15 +87,18 @@ def from_rl(ckpt: dict, path: Path) -> dict:
     pc_rl = _pc_rl()
     inner = ckpt.get(0, ckpt)
     settings = {"env": meta["env"]} if "env" in meta else {"pc_args": meta["pc_args"]}
+    sigma = inner["model"]["a2c_network.sigma"].float()   # log std: (blocks, A) for coef_cond, (A,) fixed
     return {"model": pc_rl.student_from_rl(inner["model"]), **settings,
             "net_args": pc_rl.net_args_from_layout(meta.get("layout", {})), "iter": inner.get("epoch"),
-            "from_rl": True}
+            "from_rl": True, "logstd": sigma[-1] if sigma.dim() == 2 else sigma}   # [-1]: student_from_rl's block
 
 
 class PointCloudNet:
     """A loaded point-cloud policy with its LSTM memory, for policy_net.load_policy_net.
 
     net.act((proprio, points, mask)) -> (27,) action, once per step, in order; net.reset() forgets.
+    stochastic: sample it as training's rollouts do (rl_games continuous_a2c_logstd, clip_actions 1.0):
+    clamp(mu + exp(logstd) * N(0, I), -1, 1), logstd the checkpoint's (ckpt["logstd"], from_rl).
     net.cloud: the cloud the checkpoint was trained on, its env's obs.pointcloud (rigid2deform/pc_obs.py
     builds it); net.env: the whole env settings (student_env's format);
     net.n_proprio, net.point_dim: the input sizes.
@@ -102,7 +106,7 @@ class PointCloudNet:
 
     kind = "pointcloud"
 
-    def __init__(self, ckpt: dict, num_actions: int) -> None:
+    def __init__(self, ckpt: dict, num_actions: int, stochastic: bool = False) -> None:
         if "env" not in ckpt and "pc_args" not in ckpt:
             raise SystemExit("[policy_net] a point-cloud checkpoint with no env / pc_args (an RL-tuned one goes "
                              "through from_rl first)")
@@ -135,6 +139,17 @@ class PointCloudNet:
         if missing or unexpected:
             raise SystemExit(f"[policy_net] checkpoint vs network: missing {missing}, unexpected {unexpected}")
         self.model.eval()
+        self.std = None
+        if stochastic:
+            if "logstd" not in ckpt:
+                raise SystemExit("[policy_net] policy.stochastic=true, but a distilled student has no learned std "
+                                 "(only an RL-tuned checkpoint, rl_games + <name>.json, has)")
+            self.std = ckpt["logstd"].float().exp()[None]
+            if self.std.shape[-1] != n_out:
+                raise SystemExit(f"[policy_net] logstd of {self.std.shape[-1]} actions, the network {n_out}")
+            s = self.std[0]
+            print(f"[policy_net] stochastic: a = clamp(mu + std * N(0, I), -1, 1), std median arm "
+                  f"{s[:7].median():.2f}, hand {s[7:].median():.2f}", flush=True)
         self.reset()
 
     def reset(self) -> None:
@@ -147,7 +162,10 @@ class PointCloudNet:
         x = torch.as_tensor(np.asarray(points), dtype=torch.float32)[None]
         m = torch.as_tensor(np.asarray(mask), dtype=torch.bool)[None]
         mu, _, self.state = self.model.step(p, x, m, self.state)
-        a = torch.nan_to_num(mu, nan=0.0, posinf=1.0, neginf=-1.0).clamp(-1.0, 1.0)
+        a = torch.nan_to_num(mu, nan=0.0, posinf=1.0, neginf=-1.0)
+        if self.std is not None:   # the raw mu + noise, then one clamp: rl_games' preprocess_actions
+            a = a + self.std * torch.randn_like(a)
+        a = a.clamp(-1.0, 1.0)
         return a[0].numpy().astype(np.float64)
 
     def warm_up(self) -> None:

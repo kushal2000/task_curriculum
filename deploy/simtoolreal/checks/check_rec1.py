@@ -35,7 +35,7 @@ def quat_err(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def main() -> None:
-    cfg = load_config(path=Path(__file__).resolve().parents[1] / "config.yaml")
+    cfg = load_config(sys.argv[1:] + ["policy.stochastic=false"], path=Path(__file__).resolve().parents[1] / "config.yaml")
     spec = load_spec(repo_path(cfg.spec_path))
     model = load_robot_model(spec)
     with np.load(repo_path(REC)) as f:

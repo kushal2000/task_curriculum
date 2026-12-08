@@ -19,6 +19,11 @@ Two kinds of network, told apart by the checkpoint itself (checkpoint_kind):
 
 Both run on the CPU, one thread, one robot; both are LSTMs (net.reset() at an episode's start). Both
 networks are the training code's own, loaded by path (training_module): player.py, distillation/student.py.
+
+policy.stochastic: false = the mean action (mu, clamped to [-1, 1]); true = sampled as training's rollouts
+sample it (rl_games continuous_a2c_logstd + clip_actions 1.0): a = clamp(mu + exp(logstd) * N(0, I), -1, 1),
+a new draw every step, logstd the checkpoint's own (the SAPG block the net runs). Only a checkpoint with a
+learned std: rl_games (keypoints, or an RL-tuned point-cloud one); a distilled student has none and is refused.
 """
 
 import time
@@ -61,6 +66,7 @@ def load_policy_net(cfg, num_actions: int, kinds: tuple[str, ...] = KINDS):
     # same PC, it took 21 ms median, 50 ms p99, and the loop fell to 30 Hz. 1 thread under that load: 2.3 ms.
     torch.set_num_threads(1)
     path = repo_path(cfg.policy.checkpoint)
+    stochastic = bool(cfg.policy.stochastic)
     ckpt = _read_checkpoint(path)
     kind = _kind(ckpt)
     if kind not in kinds:
@@ -69,8 +75,8 @@ def load_policy_net(cfg, num_actions: int, kinds: tuple[str, ...] = KINDS):
         from .pointcloud_net import PointCloudNet, from_rl, is_rl_checkpoint
         if is_rl_checkpoint(ckpt):                       # RL-tuned: converted, its env from <name>.json
             ckpt = from_rl(ckpt, path)
-        return PointCloudNet(ckpt, num_actions)
-    return KeypointNet(path, repo_path(cfg.policy.config), cfg.policy.expl_coef, num_actions)
+        return PointCloudNet(ckpt, num_actions, stochastic=stochastic)
+    return KeypointNet(path, repo_path(cfg.policy.config), cfg.policy.expl_coef, num_actions, stochastic=stochastic)
 
 
 class KeypointNet:
@@ -83,18 +89,24 @@ class KeypointNet:
 
     kind = "keypoints"
 
-    def __init__(self, checkpoint: Path, config: Path, expl_coef: float, num_actions: int) -> None:
+    def __init__(self, checkpoint: Path, config: Path, expl_coef: float, num_actions: int,
+                 stochastic: bool = False) -> None:
         player = training_module("isaacsimenvs/scripts/evaluation/player.py", "_play_player")
         self.player = player.PretrainedPlayer(config_path=config, checkpoint_path=checkpoint, num_envs=1,
                                               device="cpu", num_observations=NUM_OBS, num_actions=num_actions,
                                               expl_coef=expl_coef)
+        self.stochastic = stochastic   # rl_games' own sampling: Normal(mu, exp(sigma of expl_coef's block)), clamped
+        if stochastic:
+            print("[policy_net] stochastic: a = clamp(mu + std * N(0, I), -1, 1), rl_games' sampling, "
+                  f"the std of the expl_coef={expl_coef} block", flush=True)
 
     def reset(self) -> None:
         self.player.reset_rnn()
 
     def act(self, obs: np.ndarray) -> np.ndarray:
         with torch.no_grad():
-            action = self.player.get_action(torch.from_numpy(np.asarray(obs, np.float32))[None], deterministic=True)
+            action = self.player.get_action(torch.from_numpy(np.asarray(obs, np.float32))[None],
+                                          deterministic=not self.stochastic)
         return action[0].numpy().astype(np.float64)
 
     def warm_up(self) -> None:

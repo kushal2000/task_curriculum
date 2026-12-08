@@ -64,6 +64,8 @@ policy:
     cotracker: deploy/rigid2deform/policy/flat7RW_base.pth
   config: pretrained_policy/config.yaml   # keypoint checkpoints only (rl_games' network config)
   expl_coef: 0.0            # keypoint checkpoints only: SAPG block; 0 = the last block (task reward only)
+  stochastic: false         # true: sample as training's rollouts, clamp(mu + exp(logstd) * N(0, I), -1, 1), the
+                            #   checkpoint's own std (rl_games: keypoint or RL-tuned pc; a distilled student: refused)
   joint_state_max_age_s: 0.05   # stop when the newest joint_state is older (robot.py died / stalled)
 
 # ---------------------------------------------------------------------------------------- robot

@@ -134,7 +134,7 @@ def check_time(g, net, steps: int = 300) -> None:
 
 
 def check_one(checkpoint: str, golden: str) -> None:
-    cfg = load_config([f"policy.checkpoint={checkpoint}"], path=CONFIG)
+    cfg = load_config([f"policy.checkpoint={checkpoint}", "policy.stochastic=false"], path=CONFIG)   # golden = mu
     net = load_policy_net(cfg, num_actions=27, kinds=("pointcloud",))
     g = np.load(repo_path(golden))
     student = training_module(STUDENT_PY, "_pc_student")
