@@ -17,9 +17,10 @@ and recorder.
 
 task=fold, a point-cloud checkpoint (run_fold_cloud): a distilled point-cloud student. Its perception
 (perception/pc_node.py) sends point_cloud: the live cloud, at most 1024 points already sampled (a
-network with fewer live points, 512: a random n_points of them, pc_obs.live_points), base frame, t = its older camera
-frame, cameras = the ones it came from (perception's perception.pointcloud.cameras; they must be the
-checkpoint's, pc_obs.cameras_of: checked in the first message, before any target), manipuland_only =
+network with fewer live points, 512: a random n_points of them, pc_obs.live_pick, sent back in
+goal_pose as taken_idx), base frame, t = its older camera frame, cameras = the ones it came from
+(perception's perception.pointcloud.cameras; they must be the checkpoint's, pc_obs.cameras_of: checked
+in the first message, before any target), manipuland_only =
 the robot's points dropped (perception.pointcloud.manipuland_only; it must be the checkpoint's, checked
 there too); and in every message the same non-live group, taken once at the start (a network with fewer
 non-live slots, n_ref 64: a random n_ref of them, pc_obs.non_live_points), which one the checkpoint's
@@ -61,6 +62,7 @@ from deploy.utils.robot_model import load_robot_model                           
 from deploy.utils.spec import env_to_base, load_spec                                                 # noqa: E402
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+REF_RESEND_STEPS = 60   # goal_pose carries the (frozen) reference / goal the network took once a second
 
 
 def run_fold_keypoints(cfg, spec, model, net, pub) -> None:
@@ -203,6 +205,20 @@ def non_live_group(msg: dict, pc: dict) -> dict:
             "describe": f"goal {len(xyz)} points (the folded sheet)"}
 
 
+def taken_points(pick: np.ndarray, group: dict, step: int, ref_step: int) -> dict:
+    """What the network took this step, for goal_pose (the viewer's "only the points the policy takes"):
+    taken_idx, the live points' rows in the cloud of cloud_seq (pc_obs.live_pick; indices, as the points
+    themselves would double a recording); and, every REF_RESEND_STEPS from ref_step, the reference / goal
+    group as featurize got it (taken_ref_xyz base frame, 0.1 mm; taken_ref_moving in mode label)."""
+    out = {"taken_idx": pick}
+    ref = group.get("ref_base", group.get("goal_base"))   # group is {} before ref_step
+    if ref is not None and (step - ref_step) % REF_RESEND_STEPS == 0:
+        out["taken_ref_xyz"] = np.round(ref, 4)
+        if "ref_moving" in group:
+            out["taken_ref_moving"] = group["ref_moving"]
+    return out
+
+
 def check_cameras(pc: dict, cameras, where: str) -> None:
     """SystemExit unless the live cloud comes from the cameras the checkpoint's was trained on."""
     want = pc_obs.cameras_of(pc)
@@ -284,7 +300,9 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
             # 2. observation -> network -> targets
             proprio = build_proprio(spec, model, joints["q"], joints["dq"], prev_targets)
             group = non_live["group"] if step >= ref_step else {}
-            points, mask = pc_obs.featurize(pc_obs.live_points(cloud["xyz"], pc, rng), pc, **group)
+            xyz = np.asarray(cloud["xyz"])
+            pick = pc_obs.live_pick(len(xyz), pc, rng)
+            points, mask = pc_obs.featurize(xyz[pick], pc, **group)
             action = net.act((proprio, points, mask))
             targets = action_to_targets(spec, prev_targets, action)
             prev_targets = targets
@@ -297,6 +315,7 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
                 "seq": step, "t": now, "goal_index": 0, "pos": centre, "quat_wxyz": IDENTITY,
                 "cloud_points": int(mask[:n_live].sum()), "cloud_seq": cloud["seq"],
                 "cloud_age": age(cloud), "reference_in": bool(step >= ref_step), "reference_seq": ref_seq,
+                **taken_points(pick, group, step, ref_step),
                 "status": (f"point-cloud policy · live cloud **{int(mask[:n_live].sum())}** points, "
                            f"{1000 * age(cloud):.0f} ms old · {name} "
                            f"{int(mask[n_live:].sum()) if step >= ref_step else 0} points "

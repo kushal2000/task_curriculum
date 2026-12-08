@@ -18,7 +18,7 @@ Supported so far, no fk points.
 
 What the checkpoint's cloud also says, and who follows it:
   n_points  the live group's slots (1024, or 512 ...; at most N_POINTS). The perception node sends at
-            most N_POINTS whatever the network; policy.py takes a random n_points of them (live_points),
+            most N_POINTS whatever the network; policy.py takes a random n_points of them (live_pick),
             as training draws n_points of what the cameras see: the node needs not know
   cameras   which cameras the live cloud comes from (training's names: a = the left camera,
             left_camera_nov7, b = the right one; no key: both). cameras_of translates them to ours, left |
@@ -145,11 +145,12 @@ def config_cameras(cfg) -> tuple[str, ...]:
     return tuple(c for c in CAMERAS if c in names)
 
 
-def live_points(xyz: np.ndarray, pc: dict, rng: np.random.Generator) -> np.ndarray:
-    """The live cloud as the network takes it: a random n_live(pc) of xyz when it has more (the node's
-    order may follow the voxel grid: its first ones would be one part of the scene), else xyz as is."""
+def live_pick(count: int, pc: dict, rng: np.random.Generator) -> np.ndarray:
+    """The rows of the node's ``count`` live points the network takes: a random n_live(pc) of them when
+    there are more (the node's order may follow the voxel grid: its first ones would be one part of the
+    scene), else all."""
     n = n_live(pc)
-    return xyz if len(xyz) <= n else xyz[rng.choice(len(xyz), n, replace=False)]
+    return np.arange(count) if count <= n else rng.choice(count, n, replace=False)
 
 
 def non_live_points(group: dict, pc: dict, rng: np.random.Generator) -> dict:
@@ -180,7 +181,7 @@ def featurize(live_base: np.ndarray, pc: dict, ref_base: np.ndarray | None = Non
     """(M, D) float32 points and (M,) bool mask, groups in training's order and sizes (the table above).
 
     live_base (K, 3): the live cloud in the robot base frame, already cropped, table-free and
-        downsampled; K <= n_live(pc) (more are cut off: live_points first; missing slots masked;
+        downsampled; K <= n_live(pc) (more are cut off: live_pick first; missing slots masked;
         non-finite rows masked).
     mode label: ref_base (R, 3) + ref_moving (R,) bool: the reference cloth cloud and which half each
         point is on. mode goal: goal_base (R, 3): the goal cloud. R <= n_ref(pc) (more are cut off:

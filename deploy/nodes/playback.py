@@ -64,6 +64,20 @@ def load_recording(path: Path) -> tuple[dict, dict]:
                     if cams is not None:
                         msg["cams"] = cams[msg["index"], :msg["n"]]
                     msg.update(reference)
+    # goal_pose's taken_idx (policy.py taken_points) names rows of the cloud of its cloud_seq: that cloud
+    # rides along (viewer.draw remembers it), and the last taken reference / goal (sent once a second)
+    # is carried forward, so a seek shows both.
+    by_seq = {int(m["seq"]): m for m in topics.get(CLOUD_TOPIC, []) if "seq" in m and len(m.get("xyz", ()))}
+    ref = None
+    for msg in topics.get("goal_pose", []):
+        if "taken_idx" not in msg:
+            continue
+        if int(msg.get("cloud_seq", -1)) in by_seq:
+            msg["taken_cloud"] = by_seq[int(msg["cloud_seq"])]
+        if "taken_ref_xyz" in msg:
+            ref = {k: msg[k] for k in ("taken_ref_xyz", "taken_ref_moving") if k in msg}
+        elif ref is not None:
+            msg.update(ref)
     return config, {k: (np.array([m["t"] for m in msgs]), msgs) for k, msgs in topics.items()}
 
 
