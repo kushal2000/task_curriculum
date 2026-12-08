@@ -77,6 +77,35 @@ FRAME_TOPIC, FRAME_PORT = "camera_frame", "camera_frame_port"
 CLOUD_TOPIC, CLOUD_PORT = "point_cloud", "point_cloud_port"
 
 
+class _DropWhenGone:
+    """sys.stdout / sys.stderr that drop what they cannot write. Once the terminal is closed, a print
+    raises OSError (EIO); in a node stopping, that skipped the rest of its cleanup (the recorder's mp4
+    and npz are written after its "saved" line). Every process that imports this module gets it."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text):
+        try:
+            return self._stream.write(text)
+        except OSError:
+            return len(text)
+
+    def flush(self):
+        try:
+            self._stream.flush()
+        except OSError:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is not None and not isinstance(getattr(sys, _name), _DropWhenGone):
+        setattr(sys, _name, _DropWhenGone(getattr(sys, _name)))
+
+
 def open_publisher(port: int) -> zmq.Socket:
     """Start publishing on tcp://*:port."""
     sock = zmq.Context.instance().socket(zmq.PUB)
@@ -190,9 +219,26 @@ def start_node(script: str | Path, *overrides: str) -> subprocess.Popen:
     """Start another node: a shared one by name ("viewer.py", in deploy/nodes/) or any script by path
     (a task's policy.py), with this process's command-line overrides (so both read the same config),
     then `overrides` (these win; a task's run.py adds config=<its config>). Its own session: a Ctrl-C
-    in the terminal reaches only this process, which ends the child with stop_node."""
+    in the terminal reaches only this process, which ends the child with stop_node. If this process
+    dies without doing so (kill -9, a crash), the child gets SIGINT, as Ctrl-C: no node outlives it."""
     path = Path(script) if Path(script).is_absolute() else NODES_DIR / script
-    return subprocess.Popen([sys.executable, str(path), *sys.argv[1:], *overrides], start_new_session=True)
+    return subprocess.Popen([sys.executable, str(path), *sys.argv[1:], *overrides], start_new_session=True,
+                            preexec_fn=_sigint_when_parent_dies)
+
+
+_PR_SET_PDEATHSIG = 1
+_libc = None
+
+
+def _sigint_when_parent_dies() -> None:
+    """In the child, before exec: Linux sends it SIGINT when the process that started it ends."""
+    if _libc is not None:
+        _libc.prctl(_PR_SET_PDEATHSIG, signal.SIGINT)
+
+
+if sys.platform == "linux":
+    import ctypes
+    _libc = ctypes.CDLL(None, use_errno=True)       # loaded here: the child only calls it
 
 
 def stop_node(proc: subprocess.Popen | None, sig=signal.SIGINT, timeout_s: float = 10.0) -> None:

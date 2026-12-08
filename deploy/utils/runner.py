@@ -24,7 +24,8 @@ While it runs:
   - robot.py exits (home reached, or the Flexiv E-stop / enabling button / a fault): the policy
     stops too;
   in both cases the viewer and the recorder stay up. Ctrl-C ends everything: policy, robot (holds,
-  then stops: the hand goes limp), recorder, viewer.
+  then stops: the hand goes limp), recorder, viewer. So does closing the terminal or a kill; a kill -9
+  of run.py sends each node SIGINT (link.start_node), so they all stop without its order.
 """
 
 import signal
@@ -64,6 +65,8 @@ def run(config_path: Path, policy_script: Path, check=None) -> None:
         print(placement_text(load_rollout(repo_path(cfg.openloop.path), load_spec(repo_path(cfg.spec_path)))),
               flush=True)
     nodes = {}
+    for sig in (signal.SIGHUP, signal.SIGTERM):        # terminal closed / kill: stop as for Ctrl-C
+        signal.signal(sig, _interrupt)
     try:
         if cfg.run.viewer:
             nodes["viewer"] = start_node("viewer.py", config_arg)
@@ -78,7 +81,10 @@ def run(config_path: Path, policy_script: Path, check=None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        print("[run] stopping ...", flush=True)
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):   # a 2nd Ctrl-C must not cut this short:
+            signal.signal(sig, signal.SIG_IGN)                       # the nodes left would outlive run.py
+        print("[run] stopping ... (Ctrl-C again is ignored: each node gets up to 10 s, then is killed)",
+              flush=True)
         stop_node(nodes.get("watch"))
         stop_node(nodes.get("policy"))                  # stops sending targets
         stop_node(nodes.get("robot"))                   # holds, then stops arm and hand
@@ -87,6 +93,10 @@ def run(config_path: Path, policy_script: Path, check=None) -> None:
             stop_node(nodes["recorder"], signal.SIGTERM)
         stop_node(nodes.get("viewer"))
         print("[run] done", flush=True)
+
+
+def _interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
 
 
 def confirm(cfg, nodes: dict, config_arg: str) -> None:
