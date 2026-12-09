@@ -27,7 +27,7 @@ controller writes, at every 1 ms step, only while enabled (limp before enable an
 
 NOT simulated: the objects on the table; sensor noise (the real hand's qvel is noisy); the arm's joint
 friction and Flexiv's own friction compensation (the vendor model, not identified); stiffening of a
-joint since the hand's fit (2026-10-09; index_S1 since 2026-11-08); faults and stalls.
+joint since the hand's fit; faults and stalls.
 """
 from __future__ import annotations
 
@@ -96,6 +96,13 @@ def build_world(sc, wc):
     world = mujoco.MjSpec.from_file(str(default_mujoco_model_path("Rizon4s")))
     world.option.timestep = 1e-3
     world.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    # The hand's joint friction is a soft constraint: under a steady load (gravity, its springs) a joint
+    # creeps through it, where the real one sticks. noslip_iterations > 0 removes the slip (MuJoCo's
+    # noslip pass, on the friction rows); friction_solimp stiffens the constraint (null: the fit's).
+    world.option.noslip_iterations = int(sc.get("noslip_iterations") or 0)
+    if sc.get("friction_solimp") is not None:
+        for joint in hand.joints:
+            joint.solimp_friction = [float(v) for v in sc.friction_solimp]
     for key in ("tolerance", "iterations", "jacobian"):       # the hand's solver settings, as in its fit
         setattr(world.option, key, getattr(hand.option, key))
     for actuator in list(world.actuators):     # the arm is torque driven (qfrc_applied), as aioflexiv's sim

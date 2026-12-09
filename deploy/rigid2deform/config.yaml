@@ -79,7 +79,8 @@ robot:
   hand_sn: null             # serial for hand: dry_run
   mujoco_viewer: false      # arm: mujoco only
   sim:                      # arm: sim, hand: sim: deploy/sim/robot_sim.py, under the real controllers
-    hand_fit: deploy/sim/wuji_hand2_WH2KA01260825022_fit.json  # aiowuji sysid fit of this hand (2026-10-09)
+    hand_fit: deploy/sim/wuji_hand2_WH2KA01260825022_fit_2026-12-08.json  # aiowuji sysid fit of this hand:
+                            #   fingers 2026-12-08, thumb 2026-10-09 (the json's note)
     hand_mass_kg: 1.013     # hand + mount, as Flexiv's payload; the vendor model's 0.692 kg + the rest
     pip_upper_deg: {index: 102.0, middle: 98.5, ring: 103.5, pinky: 100.0}  # PIP hard stops, measured
                             #   2026-11-09 (the model's range: 120)
@@ -94,6 +95,9 @@ robot:
     table: ${workspace}     # the table the hand and the arm touch
     realtime: true          # 1 kHz physics at wall-clock speed
     initial_q_deg: null     # where the world starts (27, spec order); null: home (spec default_q)
+    noslip_iterations: 10   # > 0: joint friction holds (MuJoCo's noslip pass) instead of creeping under a load:
+                            #   the real fingers do (open hand at rest, 2026-12-08: creep 0.69 -> 0.04 deg vs real)
+    friction_solimp: null   # the hand joints' friction constraint solimp; null: the fit's ([0.9, 0.95, 0.001, 0.5, 2])
 
   arm_gain_scale: 1.0       # real arm kp, kd = sim kp, kd x this
   # Sim hand gains are Nm/rad; the Wuji firmware takes A/rad and applies ~1.95x the documented law:
