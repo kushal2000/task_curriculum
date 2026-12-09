@@ -31,7 +31,8 @@ mode says (pc_obs.mode_of):
          was): goal_xyz (R <= 192, 3) base frame
 Each step: build_proprio (103) + pc_obs.featurize (live + that group, which the network gets only
 from step ref_step on, 12: training masked it before) -> the network -> action_to_targets.
-There is no success test (no tracked sheet): the run stops on timeout (fold.timeout_steps),
+There is no success test (no tracked sheet), except on the sim's sheet (perception.source=sim:
+training's, robot.sim.sheet.success_tolerance_m): the run stops on timeout (fold.timeout_steps),
 run.duration_s, a safety trip, or a stale joint_state / point_cloud (perception.max_age_s). Publishes
 joint_target, and goal_pose with a status line for the viewer (its pose: where the moving half lands,
 the reference's stationary half's centre or the goal cloud's centre; identity orientation).
@@ -173,6 +174,28 @@ def run_fold_keypoints(cfg, spec, model, net, pub) -> None:
           f"(success at most {geom['max_footprint']:.2f})", flush=True)
 
 
+def wait_for_sim_reset(sub_state, sub_cloud, pub, episode: int, timeout_s: float = 120.0) -> tuple[dict, dict]:
+    """Ask robot.py for the sim's next episode (sim_reset, again every second) and wait for it: a ready
+    joint_state and a point_cloud (with its new goal / reference) of that episode."""
+    state = cloud = None
+    t_end, ask = time.time() + timeout_s, 0.0
+    while state is None or cloud is None:
+        now = time.time()
+        if now > t_end:
+            raise SystemExit(f"[policy] no sim reset for episode {episode} after {timeout_s:.0f} s")
+        if now >= ask:
+            send(pub, "sim_reset", {"seq": episode, "t": now, "episode": episode})
+            ask = now + 1.0
+        new = recv_latest(sub_state)
+        if new is not None and new.get("ready") and new.get("episode") == episode:
+            state = new
+        got = recv_cloud(sub_cloud, newest=True)
+        if got is not None and got.get("sim_episode") == episode:
+            cloud = got
+        time.sleep(0.01)
+    return state, cloud
+
+
 def non_live_group(msg: dict, pc: dict) -> dict:
     """point_cloud's reference (mode label) or goal (mode goal), as pc_obs.featurize's keyword arguments
     ("group"), with "centre" (where the moving half lands, base frame) and "describe"; SystemExit if the
@@ -254,32 +277,17 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
     sub_state = open_subscriber(bus.host, bus.joint_state_port, "joint_state")
     sub_cloud = open_subscriber(bus.host, bus[CLOUD_PORT], CLOUD_TOPIC, latest_only=False)
 
-    print(f"[policy] fold (point cloud): waiting for robot.py ready (hand home) and {CLOUD_TOPIC} ...", flush=True)
-    joints, cloud = wait_for_inputs(sub_state, sub_cloud, recv_object=lambda s: recv_cloud(s, newest=True),
-                                    what=CLOUD_TOPIC)
-    # older recordings' messages carry no cameras: they all came from both
-    check_cameras(pc, cloud.get("cameras", pc_obs.CAMERAS), CLOUD_TOPIC)
-    check_manipuland_only(pc, cloud, CLOUD_TOPIC)
+    # the sim with a sheet: run.episodes of them, robot.py resetting the robot and the sheet between them
+    episodes = int(cfg.run.get("episodes") or 1) if cfg.robot.arm == "sim" and cfg.robot.sim.sheet.enabled else 1
     rng = np.random.default_rng()
-    non_live = non_live_group(cloud, pc)   # frozen for the run: taken once, at the start
-    non_live["group"] = pc_obs.non_live_points(non_live["group"], pc, rng)
-    ref_seq = cloud["seq"]
-    centre, name = non_live["centre"], non_live["name"]   # goal_pose: where the moving half lands
-    print(f"[policy] fold (point cloud, mode {pc_obs.mode_of(pc)}): {non_live['describe']}, the network gets it from "
-          f"step {ref_step} ({pc_obs.n_ref(pc)} of them); live cloud {len(cloud['xyz'])} points (the network "
-          f"takes {n_live}, camera(s) {', '.join(pc_obs.cameras_of(pc))}"
-          f"{', the cloth alone' if pc_obs.manipuland_only(pc) else ''})", flush=True)
 
-    prev_targets = joints["q"].copy()
-    net.warm_up()
-
-    stop_reason = "duration"
-    step = 0
-    n_ages, sum_age = 0, 0.0
-    print(f"[policy] running for {cfg.run.duration_s} s (episode {timeout_steps * dt:.0f} s; no success test: "
-          "stop it yourself); Ctrl-C stops", flush=True)
-    t_next = time.perf_counter()
-    try:
+    def play(joints: dict, cloud: dict, non_live: dict) -> tuple[str, int, float | None]:
+        """One episode from (joints, cloud): (why it stopped, steps, the mean point_cloud age)."""
+        ref_seq = cloud["seq"]
+        centre, name = non_live["centre"], non_live["name"]   # goal_pose: where the moving half lands
+        prev_targets = joints["q"].copy()
+        stop_reason, step, n_ages, sum_age = "duration", 0, 0, 0.0
+        t_next = time.perf_counter()
         for step in range(max_steps):
             # 1. newest inputs
             joints = recv_latest(sub_state) or joints
@@ -295,6 +303,10 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
                 break
             if step >= timeout_steps:
                 stop_reason = "episode timeout"
+                break
+            if cloud.get("sim_folded"):               # perception.source=sim: training's success test held
+                stop_reason = (f"folded: the sim sheet's corners {100 * cloud['sim_fold_error']:.1f} cm from "
+                               f"their targets, footprint {cloud['sim_footprint']:.2f}")
                 break
 
             # 2. observation -> network -> targets
@@ -319,16 +331,57 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
                 "status": (f"point-cloud policy · live cloud **{int(mask[:n_live].sum())}** points, "
                            f"{1000 * age(cloud):.0f} ms old · {name} "
                            f"{int(mask[n_live:].sum()) if step >= ref_step else 0} points "
-                           f"({'in' if step >= ref_step else f'from step {ref_step}'}) · no success test")})
+                           f"({'in' if step >= ref_step else f'from step {ref_step}'}) · "
+                           + (f"sim sheet: corners **{100 * cloud['sim_fold_error']:.1f} cm** off, footprint "
+                              f"{cloud['sim_footprint']:.2f}" if "sim_fold_error" in cloud else "no success test")
+                           + (f" · episode {episode + 1} of {episodes}" if episodes > 1 else ""))})
 
             t_next = wait_step(t_next, dt, step)   # -> 60 Hz
+        return stop_reason, step, (sum_age / n_ages if n_ages else None)
+
+    results = []
+    try:
+        for episode in range(episodes):
+            if episode == 0:
+                print(f"[policy] fold (point cloud): waiting for robot.py ready (hand home) and {CLOUD_TOPIC} ...",
+                      flush=True)
+                joints, cloud = wait_for_inputs(sub_state, sub_cloud, recv_object=lambda s: recv_cloud(s, newest=True),
+                                                what=CLOUD_TOPIC)
+                # older recordings' messages carry no cameras: they all came from both
+                check_cameras(pc, cloud.get("cameras", pc_obs.CAMERAS), CLOUD_TOPIC)
+                check_manipuland_only(pc, cloud, CLOUD_TOPIC)
+            else:
+                print(f"[policy] episode {episode + 1} of {episodes}: asking robot.py for a sim reset ...", flush=True)
+                joints, cloud = wait_for_sim_reset(sub_state, sub_cloud, pub, episode)
+            non_live = non_live_group(cloud, pc)   # frozen for the episode: taken once, at its start
+            non_live["group"] = pc_obs.non_live_points(non_live["group"], pc, rng)
+            print(f"[policy] fold (point cloud, mode {pc_obs.mode_of(pc)}): {non_live['describe']}, the network gets it "
+                  f"from step {ref_step} ({pc_obs.n_ref(pc)} of them); live cloud {len(cloud['xyz'])} points (the "
+                  f"network takes {n_live}, camera(s) {', '.join(pc_obs.cameras_of(pc))}"
+                  f"{', the cloth alone' if pc_obs.manipuland_only(pc) else ''})", flush=True)
+            if episode == 0:
+                net.warm_up()
+                test = ("the sim sheet's fold test ends it" if "sim_fold_error" in cloud
+                        else "no success test: stop it yourself")
+                print(f"[policy] running for {cfg.run.duration_s} s (episode {timeout_steps * dt:.0f} s; {test}"
+                      f"{f'; {episodes} episodes' if episodes > 1 else ''}); Ctrl-C stops", flush=True)
+            stop_reason, step, mean = play(joints, cloud, non_live)
+            results.append((stop_reason, step * dt))
+            mean_age = f", point_cloud {1000 * mean:.0f} ms old on average" if mean is not None else ""
+            which = f" episode {episode + 1} of {episodes}" if episodes > 1 else ""
+            print(f"[policy]{which} stopped ({stop_reason}) after {step * dt:.1f} s{mean_age}", flush=True)
+            if stop_reason.startswith(("joint_state", CLOUD_TOPIC)):   # a node is gone: no more episodes
+                break
     except KeyboardInterrupt:
-        stop_reason = "Ctrl-C"
+        print("[policy] stopped (Ctrl-C)", flush=True)
     finally:
         pub.close(linger=0)
-
-    mean_age = f", point_cloud {1000 * sum_age / n_ages:.0f} ms old on average" if n_ages else ""
-    print(f"[policy] stopped ({stop_reason}) after {step * dt:.1f} s{mean_age}", flush=True)
+    if episodes > 1 and results:
+        folded = [t for why, t in results if why.startswith("folded")]
+        print(f"[policy] {len(folded)} of {len(results)} episodes folded"
+              + (f", in {np.mean(folded):.1f} s on average" if folded else "") + "; the others: "
+              + (", ".join(why.split(":")[0] for why, _ in results if not why.startswith("folded")) or "none"),
+              flush=True)
 
 
 # config.yaml `task` -> the loop of each kind of network (policy_net.py) -> fn(cfg, spec, model, net, pub)

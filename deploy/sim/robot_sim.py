@@ -100,11 +100,23 @@ def build_world(sc, wc):
     # creeps through it, where the real one sticks. noslip_iterations > 0 removes the slip (MuJoCo's
     # noslip pass, on the friction rows); friction_solimp stiffens the constraint (null: the fit's).
     world.option.noslip_iterations = int(sc.get("noslip_iterations") or 0)
-    if sc.get("friction_solimp") is not None:
+    solimp = sc.get("friction_solimp")
+    if sc.sheet.enabled and sc.sheet.kind == "cloth":         # no noslip with the cloth (below): stiffer instead
+        solimp = sc.sheet.cloth.friction_solimp
+    if solimp is not None:
         for joint in hand.joints:
-            joint.solimp_friction = [float(v) for v in sc.friction_solimp]
+            joint.solimp_friction = [float(v) for v in solimp]
     for key in ("tolerance", "iterations", "jacobian"):       # the hand's solver settings, as in its fit
         setattr(world.option, key, getattr(hand.option, key))
+    if sc.sheet.enabled and sc.sheet.kind == "cloth":
+        # the cloth's hundreds of contact and edge rows: noslip's matrix over them costs ~1 ms a step, and
+        # Newton's iterations refactor its ~270 dofs (up to 8 ms a step with the hand pressing on it): its
+        # own noslip, solver, tolerance and iterations keep the step under 1 ms (real time)
+        cl = sc.sheet.cloth
+        world.option.noslip_iterations = int(cl.noslip_iterations or 0)
+        world.option.solver = {"newton": mujoco.mjtSolver.mjSOL_NEWTON, "cg": mujoco.mjtSolver.mjSOL_CG,
+                               "pgs": mujoco.mjtSolver.mjSOL_PGS}[str(cl.solver).lower()]
+        world.option.tolerance, world.option.iterations = float(cl.tolerance), int(cl.iterations)
     for actuator in list(world.actuators):     # the arm is torque driven (qfrc_applied), as aioflexiv's sim
         # The model gives each joint's rotor inertia to the class its MOTOR uses, which no joint uses:
         # the joints would have none (and j7, link7 + hand alone, goes unstable under the 1 kHz PD).
@@ -143,7 +155,9 @@ def build_world(sc, wc):
                                  contype=0, conaffinity=every, rgba=[0.08, 0.08, 0.08, 1.0],
                                  solref=[float(v) for v in foam.solref], solimp=[float(v) for v in foam.solimp])
     if sc.sheet.enabled:
-        _add_sheet(world, sc.sheet, top)
+        if sc.sheet.kind not in ("plates", "cloth"):
+            raise SystemExit(f"[sim] robot.sim.sheet.kind={sc.sheet.kind}: plates | cloth")
+        (_add_sheet if sc.sheet.kind == "plates" else _add_cloth)(world, sc.sheet, top)
 
     # The vendor hand model + mount is lighter than the real hand (Flexiv's payload): the rest, as a
     # point mass at the model hand's centre of mass (fingers straight), on the mount.
@@ -194,6 +208,62 @@ def _add_sheet(world, sh, table_top: float) -> None:
                     geom.priority = 2
 
 
+def _add_cloth(world, sh, table_top: float) -> None:
+    """A deformable cloth (robot.sim.sheet.kind=cloth): MuJoCo's flex, a sh.cloth.count grid of vertices
+    (each a body on three slide joints) over the same side x side*aspect sheet as the plates', its mass
+    density x area, triangles between them; its edges held at length (equality constraints), no bending
+    stiffness (MuJoCo 3.17: a 2-D flex's edges cannot be springs, and its elasticity integrates only with
+    integrator=discrete, where the arm and hand need implicitfast). Built flat around (pose x, y), unrotated:
+    the vertex bodies' rest positions; SimWorld._place_sheet lays it at the episode's pose. Contact: as the
+    plates' (friction, priority over the table, the fingertips' over it), cloth.radius its half-thickness,
+    contact_margin its margin; no self-collision."""
+    import mujoco
+    c = sh.cloth
+    nx, ny = (int(v) for v in c.count)
+    size, along = float(sh.size), float(sh.aspect) * float(sh.size)
+    x, y, _ = (float(v) for v in sh.pose)
+    r = float(c.radius)
+    mass = float(sh.density) * size * along
+    edge = '<edge equality="true" damping="{}"/>'.format(float(c.damping))
+    xml = f"""<mujoco><worldbody>
+      <flexcomp name="cloth" type="grid" dim="2" count="{nx} {ny} 1" spacing="{size / (nx - 1)} {along / (ny - 1)} 0.1"
+                radius="{r}" mass="{mass}" rgba="0.95 0.55 0.15 1">
+        <contact condim="3" friction="{float(sh.friction)} 0.005 0.0001" priority="1" selfcollide="none"
+                 contype="{CONTACT_SHEET}" conaffinity="{CONTACT_HAND | CONTACT_ARM}" margin="{float(sh.contact_margin)}"
+                 solref="{float(c.solref[0])} {float(c.solref[1])}"/>
+        {edge}
+      </flexcomp></worldbody></mujoco>"""
+    frame = world.worldbody.add_frame(pos=[x, y, table_top + float(sh.contact_margin) + r])
+    world.attach(mujoco.MjSpec.from_string(xml), frame=frame, prefix="sheet/")
+    for body in world.bodies:                                    # the fingertips: training's fingertip friction
+        if body.name.startswith(HAND) and ("distal" in body.name or "tip" in body.name):
+            for geom in body.geoms:
+                if geom.contype:
+                    geom.friction = [float(sh.fingertip_friction), 0.005, 0.0001]
+                    geom.priority = 2
+
+
+def cloth_layout(model) -> SimpleNamespace:
+    """The cloth's vertices (kind=cloth): vert_body (V,) bodies, slide (V, 3) qpos addresses (x, y, z),
+    slide_v (V, 3) dof addresses, rest (V, 3) world rest positions, local (V, 2) rest x, y about the
+    sheet's centre (x: across the fold, + = the half that folds over), centre (3,)."""
+    import mujoco
+    f = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_FLEX, "sheet/cloth")
+    start, n = model.flex_vertadr[f], model.flex_vertnum[f]
+    vert_body = model.flex_vertbodyid[start:start + n].copy()
+    slide, slide_v = np.zeros((n, 3), int), np.zeros((n, 3), int)
+    for i, b in enumerate(vert_body):
+        j0, nj = model.body_jntadr[b], model.body_jntnum[b]
+        assert nj == 3, f"cloth vertex body {b}: {nj} joints"
+        for k in range(3):
+            axis = int(np.argmax(np.abs(model.jnt_axis[j0 + k])))
+            slide[i, axis], slide_v[i, axis] = model.jnt_qposadr[j0 + k], model.jnt_dofadr[j0 + k]
+    rest = model.body_pos[vert_body].copy()               # vertex bodies hang off the world
+    centre = rest.mean(axis=0)
+    return SimpleNamespace(vert_body=vert_body, slide=slide, slide_v=slide_v, rest=rest,
+                           local=(rest - centre)[:, :2], centre=centre)
+
+
 class SimWorld:
     """The model, stepped at 1 kHz in real time on its own thread. Commands in, snapshots out."""
 
@@ -216,6 +286,18 @@ class SimWorld:
         self.realtime = bool(sc.realtime)
 
         self.data.qpos[self.arm_q], self.data.qpos[self.hand_q] = q_arm, q_hand
+        # the sheet: where it lies (x, y, yaw deg), the episode it lies there for (reset_sheet)
+        self.episode, self.sheet, self.sheet_pose = 0, None, None
+        if sc.sheet.enabled:
+            sh = sc.sheet
+            self.sheet = SimpleNamespace(cfg=sh, rng=np.random.default_rng(sh.get("pose_seed")))
+            if sh.kind == "plates":
+                self.sheet.__dict__.update(free=m.jnt_qposadr[joint("sheet/free")], free_v=m.jnt_dofadr[joint("sheet/free")],
+                                           hinge=m.jnt_qposadr[joint("sheet/hinge")], hinge_v=m.jnt_dofadr[joint("sheet/hinge")],
+                                           z=float(m.body_pos[m.body("sheet/stationary").id][2]))
+            else:
+                self.sheet.cloth = cloth_layout(m)
+            self._place_sheet(self._draw_sheet_pose())
         mujoco.mj_forward(self.model, self.data)
         self.lock = threading.Lock()
         self.tick = threading.Condition()
@@ -289,14 +371,52 @@ class SimWorld:
                                     hand_q=d.qpos[self.hand_q].copy(), hand_qd=d.qvel[self.hand_v].copy(),
                                     hand_effort=self.hand_effort.copy(), hand_enabled=self.hand_enabled.copy())
 
+    # ---- the sheet
+    def _draw_sheet_pose(self) -> tuple[float, float, float]:
+        """sheet.pose, or (sheet.random) a draw around it: x, y +- random_xy_m, yaw +- random_yaw_deg."""
+        sh = self.sheet.cfg
+        x, y, yaw = (float(v) for v in sh.pose)
+        if sh.random:
+            g, r, a = self.sheet.rng, float(sh.random_xy_m), float(sh.random_yaw_deg)
+            x, y, yaw = x + g.uniform(-r, r), y + g.uniform(-r, r), yaw + g.uniform(-a, a)
+        return x, y, yaw
+
+    def _place_sheet(self, pose) -> None:
+        """The sheet flat and at rest at pose (x, y: the fold line's centre, base frame; yaw deg)."""
+        s, d = self.sheet, self.data
+        x, y, yaw = pose
+        if s.cfg.kind == "plates":
+            d.qpos[s.free:s.free + 7] = [x, y, s.z, *_quat_rpy(0.0, 0.0, np.radians(yaw))]
+            d.qpos[s.hinge] = 0.0
+            d.qvel[s.free_v:s.free_v + 6] = 0.0
+            d.qvel[s.hinge_v] = 0.0
+        else:                                     # each vertex: its rest offset turned by yaw, about (x, y)
+            c, a = s.cloth, np.radians(yaw)
+            rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+            want = np.c_[c.local @ rot.T + [x, y], c.rest[:, 2]]
+            d.qpos[c.slide] = want - c.rest
+            d.qvel[c.slide_v] = 0.0
+        self.sheet_pose = [round(float(v), 4) for v in pose]
+
+    def reset_sheet(self, episode: int) -> list[float]:
+        """A new episode: the sheet flat at a new pose (_draw_sheet_pose). The robot must be clear of it."""
+        pose = self._draw_sheet_pose()
+        with self.lock:
+            self._place_sheet(pose)
+            self._mj.mj_forward(self.model, self.data)
+            self.episode = int(episode)
+        return self.sheet_pose
+
     def _publish_state(self, port: int, hz: float) -> None:
-        """sim_state {seq, t, qpos (every joint of the world)} at hz, for the sim's perception."""
+        """sim_state {seq, t, qpos (every joint of the world), episode, sheet_pose} at hz, for the sim's
+        perception."""
         from deploy.utils.link import open_publisher, send
         pub = open_publisher(port)
         try:
             while not self._stop.wait(1.0 / hz):
                 with self.lock:
-                    msg = {"seq": self.seq, "t": float(self.data.time), "qpos": self.data.qpos.tolist()}
+                    msg = {"seq": self.seq, "t": float(self.data.time), "qpos": self.data.qpos.tolist(),
+                           "episode": self.episode, "sheet_pose": self.sheet_pose}
                 send(pub, "sim_state", msg)
         finally:
             pub.close(linger=0)
