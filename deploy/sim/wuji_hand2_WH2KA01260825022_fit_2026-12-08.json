@@ -1,0 +1,1409 @@
+{
+ "created": "2026-12-08",
+ "hand_sn": "WH2KA01260825022",
+ "firmware": "2.10.0",
+ "handedness": "right",
+ "runs": [
+  "sysid-20261209T014659Z:palm-down (all fingers, --flex 35)",
+  "sysid-20261209T010212Z:palm-down (index, about home)"
+ ],
+ "model": "wuji_hand2_right.xml",
+ "firmware_law": {
+  "kp_scale": 1.966224521868161,
+  "kd_scale": 1.943752075083976,
+  "lag_steps": 2,
+  "residual_A": 0.011563882727894579,
+  "samples": 2938503,
+  "residual_by_lag_A": {
+   "0": 0.01348,
+   "1": 0.01254,
+   "2": 0.01156,
+   "3": 0.01198,
+   "4": 0.01241,
+   "5": 0.0137,
+   "6": 0.01494
+  }
+ },
+ "settings": {
+  "mount": null,
+  "gravity": null,
+  "fingers": [
+   "thumb",
+   "index",
+   "middle",
+   "ring",
+   "pinky"
+  ],
+  "holdout": [],
+  "gear": null,
+  "gear_from": null,
+  "fit_gear": true,
+  "window": 2.0,
+  "popsize": 32,
+  "generations": 150,
+  "patience": 25,
+  "friction_timeconst": 0.002,
+  "seed": 0,
+  "out": "logs/sysid-20261009T211407Z/fit-all",
+  "no_plots": false
+ },
+ "units": {
+  "model": "armature kg m^2, damping N m s/rad, frictionloss N m, stiffness N m/rad, springref rad, gear N m/A",
+  "current_units": "the same divided by gear: A s^2/rad, A s/rad, A, A/rad"
+ },
+ "joints": {
+  "thumb_S1": {
+   "mjcf_joint": "r_thumb_cmc_flex",
+   "gear": 0.43901852721616114,
+   "armature": 0.00013471752490616307,
+   "damping": 4.39018527216161e-06,
+   "frictionloss": 0.05381576893726061,
+   "stiffness": 0.08429977443682089,
+   "springref": 0.06190397282930205,
+   "current_units": {
+    "armature": 0.0003068606825329531,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.12258199962199579,
+    "stiffness": 0.19201871723129788,
+    "springref": 0.06190397282930205
+   },
+   "initial_current_units": {
+    "armature": 0.0005581754670634838,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.10014427646759111,
+    "stiffness": 0.2045963254736398,
+    "springref": 0.05822922760590525
+   }
+  },
+  "thumb_S2": {
+   "mjcf_joint": "r_thumb_cmc_abd",
+   "gear": 0.20418222878287362,
+   "armature": 6.800514798353266e-05,
+   "damping": 8.07484122896724e-06,
+   "frictionloss": 0.045209781066916054,
+   "stiffness": 0.06435961182247378,
+   "springref": 0.269088318553996,
+   "current_units": {
+    "armature": 0.0003330610523203222,
+    "damping": 3.954722836116157e-05,
+    "frictionloss": 0.22141878525085507,
+    "stiffness": 0.3152067259042092,
+    "springref": 0.269088318553996
+   },
+   "initial_current_units": {
+    "armature": 0.0006011593838899989,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.1546121689272835,
+    "stiffness": 0.36724703633286376,
+    "springref": 0.11196210450583452
+   }
+  },
+  "thumb_S3": {
+   "mjcf_joint": "r_thumb_mcp",
+   "gear": 0.2546334340560982,
+   "armature": 7.132313627819623e-05,
+   "damping": 2.546334340560981e-06,
+   "frictionloss": 0.022532098097108412,
+   "stiffness": 0.024009178455559915,
+   "springref": 0.2372968681681949,
+   "current_units": {
+    "armature": 0.00028010122293085465,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.08848837223844051,
+    "stiffness": 0.09428918297614627,
+    "springref": 0.2372968681681949
+   },
+   "initial_current_units": {
+    "armature": 0.00038023369775283923,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.07819659936084192,
+    "stiffness": 0.10893797506222112,
+    "springref": 0.2678357918997531
+   }
+  },
+  "thumb_S4": {
+   "mjcf_joint": "r_thumb_ip",
+   "gear": 0.22190327552307068,
+   "armature": 0.00023846367882884671,
+   "damping": 2.3586234175974342e-06,
+   "frictionloss": 0.052554095488506314,
+   "stiffness": 0.019695408843782965,
+   "springref": 0.28915073714986506,
+   "current_units": {
+    "armature": 0.001074628926800381,
+    "damping": 1.0629060846612941e-05,
+    "frictionloss": 0.23683334716274798,
+    "stiffness": 0.08875672879256478,
+    "springref": 0.28915073714986506
+   },
+   "initial_current_units": {
+    "armature": 0.0006154504614367415,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.19260246470688963,
+    "stiffness": 0.12050157014753833,
+    "springref": 0.12499652940405852
+   }
+  },
+  "index_S1": {
+   "mjcf_joint": "r_index_finger_mcp_flex",
+   "gear": 0.5986004675098878,
+   "armature": 0.00015252108931774615,
+   "damping": 5.986004675098877e-06,
+   "frictionloss": 0.07815275479680427,
+   "stiffness": 0.05588217821954804,
+   "springref": 0.2746336424369169,
+   "current_units": {
+    "armature": 0.0002547961413264796,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.13055912756284863,
+    "stiffness": 0.09335471863563982,
+    "springref": 0.2746336424369169
+   },
+   "initial_current_units": {
+    "armature": 0.000550484897431524,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.10626970159231756,
+    "stiffness": 0.08204813065008108,
+    "springref": 0.3303957619041841
+   }
+  },
+  "index_S2": {
+   "mjcf_joint": "r_index_finger_mcp_abd",
+   "gear": 0.23241019880339275,
+   "armature": 6.131729441543993e-05,
+   "damping": 0.001418577329737853,
+   "frictionloss": 0.024916444231711445,
+   "stiffness": 0.027964528809718683,
+   "springref": 0.0638865106119512,
+   "current_units": {
+    "armature": 0.0002638322015606176,
+    "damping": 0.006103765398599816,
+    "frictionloss": 0.10720891062439775,
+    "stiffness": 0.1203240174213493,
+    "springref": 0.0638865106119512
+   },
+   "initial_current_units": {
+    "armature": 0.001028693800472621,
+    "damping": 0.013628912705661949,
+    "frictionloss": 0.09357990467742609,
+    "stiffness": 0.10517406997658822,
+    "springref": 0.09435329100148578
+   }
+  },
+  "index_S3": {
+   "mjcf_joint": "r_index_finger_pip",
+   "gear": 0.17948754247336599,
+   "armature": 2.481797562371792e-05,
+   "damping": 1.7948754247336595e-06,
+   "frictionloss": 0.01610062108208421,
+   "stiffness": 0.005965293685657921,
+   "springref": 0.18324852235077274,
+   "current_units": {
+    "armature": 0.00013827129884181594,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.08970327890289861,
+    "stiffness": 0.033235140464097146,
+    "springref": 0.18324852235077274
+   },
+   "initial_current_units": {
+    "armature": 0.00035576649101221963,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.09417126366364993,
+    "stiffness": 0.026325493498459644,
+    "springref": 0.14870657951243835
+   }
+  },
+  "index_S4": {
+   "mjcf_joint": "r_index_finger_dip",
+   "gear": 0.1349745954924257,
+   "armature": 3.135843084914985e-05,
+   "damping": 1.3497459549242565e-06,
+   "frictionloss": 0.008890418382667872,
+   "stiffness": 0.0013766160393098921,
+   "springref": 0.5306320126758458,
+   "current_units": {
+    "armature": 0.00023232839287086124,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.06586734600117229,
+    "stiffness": 0.010199075124378818,
+    "springref": 0.5306320126758458
+   },
+   "initial_current_units": {
+    "armature": 0.0003697653594502063,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.06869186288053317,
+    "stiffness": 0.00723649682946033,
+    "springref": 0.46108203057979646
+   }
+  },
+  "middle_S1": {
+   "mjcf_joint": "r_middle_finger_mcp_flex",
+   "gear": 0.6611058260611473,
+   "armature": 0.00013502739879910295,
+   "damping": 6.611058260611471e-06,
+   "frictionloss": 0.06561727003764682,
+   "stiffness": 0.04122219440927094,
+   "springref": 0.5246317380460102,
+   "current_units": {
+    "armature": 0.00020424475700598943,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.09925380695643381,
+    "stiffness": 0.06235339757156851,
+    "springref": 0.5246317380460102
+   },
+   "initial_current_units": {
+    "armature": 0.0006231285864122541,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.08176928123575954,
+    "stiffness": 0.05697159011882909,
+    "springref": 0.4414642291652105
+   }
+  },
+  "middle_S2": {
+   "mjcf_joint": "r_middle_finger_mcp_abd",
+   "gear": 0.20088245343459565,
+   "armature": 2.2862594848635744e-05,
+   "damping": 0.0008096902910762762,
+   "frictionloss": 0.02138390852340909,
+   "stiffness": 0.02434781566775472,
+   "springref": 0.043062192830113866,
+   "current_units": {
+    "armature": 0.00011381081053990345,
+    "damping": 0.0040306670753595675,
+    "frictionloss": 0.1064498574056463,
+    "stiffness": 0.12120429261723453,
+    "springref": 0.043062192830113866
+   },
+   "initial_current_units": {
+    "armature": 0.0008464818329438348,
+    "damping": 0.009464668273174626,
+    "frictionloss": 0.09013536273959634,
+    "stiffness": 0.10355744106168836,
+    "springref": 0.04350207538784484
+   }
+  },
+  "middle_S3": {
+   "mjcf_joint": "r_middle_finger_pip",
+   "gear": 0.16357559267965466,
+   "armature": 1.697954612630509e-05,
+   "damping": 1.6357559267965463e-06,
+   "frictionloss": 0.013092690002077224,
+   "stiffness": 0.00742116741396046,
+   "springref": 0.22125869643988952,
+   "current_units": {
+    "armature": 0.00010380244294488187,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.08004060867270009,
+    "stiffness": 0.0453684274798504,
+    "springref": 0.22125869643988952
+   },
+   "initial_current_units": {
+    "armature": 0.00033486004759588305,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.08456336147257842,
+    "stiffness": 0.029353020092620887,
+    "springref": 0.04936561304383233
+   }
+  },
+  "middle_S4": {
+   "mjcf_joint": "r_middle_finger_dip",
+   "gear": 0.11381022665424248,
+   "armature": 2.1743079750142886e-05,
+   "damping": 1.1381022665424246e-06,
+   "frictionloss": 0.006246131073772773,
+   "stiffness": 0.0002682887064907345,
+   "springref": 0.02361845262296143,
+   "current_units": {
+    "armature": 0.00019104680123517155,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.0548819843119075,
+    "stiffness": 0.0023573339090677712,
+    "springref": 0.02361845262296143
+   },
+   "initial_current_units": {
+    "armature": 0.00035564437437936574,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.053532140669169795,
+    "stiffness": 0.0024082172219389354,
+    "springref": 0.096116855340512
+   }
+  },
+  "ring_S1": {
+   "mjcf_joint": "r_ring_finger_mcp_flex",
+   "gear": 0.5566927037286277,
+   "armature": 8.814328831306465e-05,
+   "damping": 5.566927037286275e-06,
+   "frictionloss": 0.06026168452891733,
+   "stiffness": 0.036800965869663055,
+   "springref": 0.1879569091948453,
+   "current_units": {
+    "armature": 0.00015833383071611455,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.10824945993596718,
+    "stiffness": 0.0661064275194857,
+    "springref": 0.1879569091948453
+   },
+   "initial_current_units": {
+    "armature": 0.0005901219784045858,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.10283426486347176,
+    "stiffness": 0.0693871548279483,
+    "springref": 0.3106695934959991
+   }
+  },
+  "ring_S2": {
+   "mjcf_joint": "r_ring_finger_mcp_abd",
+   "gear": 0.20533870527299003,
+   "armature": 3.7177926379167516e-05,
+   "damping": 0.0018201815537965506,
+   "frictionloss": 0.01834504211757101,
+   "stiffness": 0.023958952683190274,
+   "springref": 0.025105490257910642,
+   "current_units": {
+    "armature": 0.00018105659295816087,
+    "damping": 0.008864288646296315,
+    "frictionloss": 0.08934040025810999,
+    "stiffness": 0.11668015852801718,
+    "springref": 0.025105490257910642
+   },
+   "initial_current_units": {
+    "armature": 0.000805966798402799,
+    "damping": 0.004854304764947587,
+    "frictionloss": 0.08442826298165035,
+    "stiffness": 0.08981787624138321,
+    "springref": 0.05428360910865075
+   }
+  },
+  "ring_S3": {
+   "mjcf_joint": "r_ring_finger_pip",
+   "gear": 0.1685661747416786,
+   "armature": 1.539394271585221e-05,
+   "damping": 1.6856617474167856e-06,
+   "frictionloss": 0.010172881654968942,
+   "stiffness": 0.004568017495619295,
+   "springref": 0.143097598949422,
+   "current_units": {
+    "armature": 9.132284540147427e-05,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.060349483937441814,
+    "stiffness": 0.027099253468969162,
+    "springref": 0.143097598949422
+   },
+   "initial_current_units": {
+    "armature": 0.0004382388828872261,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.05928210236175181,
+    "stiffness": 0.01739013874743988,
+    "springref": -0.11738089390257092
+   }
+  },
+  "ring_S4": {
+   "mjcf_joint": "r_ring_finger_dip",
+   "gear": 0.16347098736887541,
+   "armature": 3.50620029381304e-05,
+   "damping": 1.6347098736887537e-06,
+   "frictionloss": 0.010517624773009366,
+   "stiffness": 0.001318106454052585,
+   "springref": 0.5741089950253787,
+   "current_units": {
+    "armature": 0.0002144845608536781,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.06433939711440137,
+    "stiffness": 0.008063243975386608,
+    "springref": 0.5741089950253787
+   },
+   "initial_current_units": {
+    "armature": 0.0003976047088436741,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.06808370944936602,
+    "stiffness": 0.0034608587168473482,
+    "springref": 0.0018904806270248562
+   }
+  },
+  "pinky_S1": {
+   "mjcf_joint": "r_pinky_mcp_flex",
+   "gear": 0.4776970816829867,
+   "armature": 2.8167977500092456e-05,
+   "damping": 8.314870832810997e-06,
+   "frictionloss": 0.023728365102742396,
+   "stiffness": 0.04162566908551241,
+   "springref": 0.35151112209194163,
+   "current_units": {
+    "armature": 5.896619129606809e-05,
+    "damping": 1.7406157901397817e-05,
+    "frictionloss": 0.04967240959300901,
+    "stiffness": 0.08713821097432699,
+    "springref": 0.35151112209194163
+   },
+   "initial_current_units": {
+    "armature": 0.0005024976148949448,
+    "damping": 9.999999999999997e-06,
+    "frictionloss": 0.0473380132312263,
+    "stiffness": 0.0779529257805251,
+    "springref": 0.3192491339933417
+   }
+  },
+  "pinky_S2": {
+   "mjcf_joint": "r_pinky_mcp_abd",
+   "gear": 0.10904943071242544,
+   "armature": 2.6518943253719872e-05,
+   "damping": 0.002915263689148808,
+   "frictionloss": 0.013085331960060322,
+   "stiffness": 0.02636559897716123,
+   "springref": 0.07231368433389776,
+   "current_units": {
+    "armature": 0.000243182775741884,
+    "damping": 0.02673341502200647,
+    "frictionloss": 0.1199945004258453,
+    "stiffness": 0.24177658521381945,
+    "springref": 0.07231368433389776
+   },
+   "initial_current_units": {
+    "armature": 0.0011070063189555443,
+    "damping": 0.03368034757280384,
+    "frictionloss": 0.10245576503367818,
+    "stiffness": 0.20750610823110124,
+    "springref": 0.04378928096823823
+   }
+  },
+  "pinky_S3": {
+   "mjcf_joint": "r_pinky_pip",
+   "gear": 0.10018253626788022,
+   "armature": 1.753411471942702e-05,
+   "damping": 0.0010661834063048021,
+   "frictionloss": 0.010965126006776562,
+   "stiffness": 0.0032628740857970017,
+   "springref": -0.16300994171434624,
+   "current_units": {
+    "armature": 0.0001750216691713831,
+    "damping": 0.010642407809020841,
+    "frictionloss": 0.10945147143666516,
+    "stiffness": 0.03256929009136216,
+    "springref": -0.16300994171434624
+   },
+   "initial_current_units": {
+    "armature": 0.0006489547460309774,
+    "damping": 0.0033400717275321617,
+    "frictionloss": 0.09924407892707054,
+    "stiffness": 0.02525594248087213,
+    "springref": -0.33051844013067716
+   }
+  },
+  "pinky_S4": {
+   "mjcf_joint": "r_pinky_dip",
+   "gear": 0.15699540928937786,
+   "armature": 4.7139744904046395e-05,
+   "damping": 0.003805597635234093,
+   "frictionloss": 0.012928625159828717,
+   "stiffness": 0.0002954144958508654,
+   "springref": 0.260484526988483,
+   "current_units": {
+    "armature": 0.0003002619319725282,
+    "damping": 0.024240184171369753,
+    "frictionloss": 0.08235033889429437,
+    "stiffness": 0.0018816760132543114,
+    "springref": 0.260484526988483
+   },
+   "initial_current_units": {
+    "armature": 0.0005575995707108424,
+    "damping": 0.029691509497860022,
+    "frictionloss": 0.06913134397417757,
+    "stiffness": 0.011971307741346129,
+    "springref": 0.3173567152217867
+   }
+  }
+ },
+ "fit": {
+  "thumb": {
+   "generations": 150,
+   "seconds": 196.1,
+   "window_rms_mrad": {
+    "initial": 24.058,
+    "fitted": 17.768
+   },
+   "trials": [
+    {
+     "file": "sysid-20260930T173832Z/trial_0001.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      9.66,
+      18.68,
+      6.61,
+      13.31
+     ],
+     "rollout_rms_mrad": [
+      9.83,
+      21.76,
+      6.68,
+      13.95
+     ],
+     "rollout_rms_mrad_initial": [
+      14.6,
+      21.12,
+      12.25,
+      18.08
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0002.npz",
+     "kp": 3.0,
+     "kd": 0.05,
+     "held_out": false,
+     "window_rms_mrad": [
+      5.78,
+      13.98,
+      5.28,
+      17.48
+     ],
+     "rollout_rms_mrad": [
+      5.82,
+      13.97,
+      5.34,
+      17.58
+     ],
+     "rollout_rms_mrad_initial": [
+      9.04,
+      14.67,
+      7.46,
+      18.68
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0003.npz",
+     "kp": 6.0,
+     "kd": 0.1,
+     "held_out": false,
+     "window_rms_mrad": [
+      3.47,
+      8.4,
+      4.24,
+      7.22
+     ],
+     "rollout_rms_mrad": [
+      3.49,
+      8.41,
+      4.24,
+      7.24
+     ],
+     "rollout_rms_mrad_initial": [
+      4.73,
+      6.79,
+      4.88,
+      6.72
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0001.npz",
+     "kp": 0.5,
+     "kd": 0.015,
+     "held_out": false,
+     "window_rms_mrad": [
+      25.95,
+      35.56,
+      12.04,
+      21.57
+     ],
+     "rollout_rms_mrad": [
+      26.14,
+      41.48,
+      12.33,
+      44.69
+     ],
+     "rollout_rms_mrad_initial": [
+      35.44,
+      60.89,
+      21.86,
+      63.26
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0002.npz",
+     "kp": 0.75,
+     "kd": 0.02,
+     "held_out": false,
+     "window_rms_mrad": [
+      17.14,
+      43.73,
+      13.15,
+      16.12
+     ],
+     "rollout_rms_mrad": [
+      17.23,
+      46.68,
+      13.23,
+      17.41
+     ],
+     "rollout_rms_mrad_initial": [
+      26.44,
+      51.2,
+      18.36,
+      20.78
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0003.npz",
+     "kp": 1.0,
+     "kd": 0.025,
+     "held_out": false,
+     "window_rms_mrad": [
+      13.09,
+      27.82,
+      10.24,
+      20.02
+     ],
+     "rollout_rms_mrad": [
+      13.2,
+      29.87,
+      10.28,
+      20.69
+     ],
+     "rollout_rms_mrad_initial": [
+      23.57,
+      31.48,
+      15.92,
+      26.58
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0004.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      9.7,
+      18.71,
+      6.87,
+      21.0
+     ],
+     "rollout_rms_mrad": [
+      9.74,
+      19.02,
+      6.9,
+      21.29
+     ],
+     "rollout_rms_mrad_initial": [
+      16.58,
+      20.15,
+      11.88,
+      28.13
+     ]
+    }
+   ]
+  },
+  "index": {
+   "generations": 124,
+   "seconds": 173.1,
+   "window_rms_mrad": {
+    "initial": 15.364,
+    "fitted": 12.159
+   },
+   "trials": [
+    {
+     "file": "sysid-20260930T173832Z/trial_0004.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      15.9,
+      5.44,
+      6.6,
+      4.28
+     ],
+     "rollout_rms_mrad": [
+      16.07,
+      5.52,
+      6.75,
+      4.35
+     ],
+     "rollout_rms_mrad_initial": [
+      16.64,
+      12.78,
+      9.24,
+      4.81
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0005.npz",
+     "kp": 3.0,
+     "kd": 0.05,
+     "held_out": false,
+     "window_rms_mrad": [
+      10.54,
+      4.17,
+      5.02,
+      2.89
+     ],
+     "rollout_rms_mrad": [
+      10.52,
+      4.17,
+      5.05,
+      2.91
+     ],
+     "rollout_rms_mrad_initial": [
+      9.92,
+      9.91,
+      5.88,
+      3.2
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0006.npz",
+     "kp": 6.0,
+     "kd": 0.1,
+     "held_out": false,
+     "window_rms_mrad": [
+      4.46,
+      2.37,
+      3.24,
+      2.67
+     ],
+     "rollout_rms_mrad": [
+      4.47,
+      2.38,
+      3.27,
+      2.67
+     ],
+     "rollout_rms_mrad_initial": [
+      4.65,
+      5.88,
+      3.78,
+      2.74
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0005.npz",
+     "kp": 0.5,
+     "kd": 0.015,
+     "held_out": false,
+     "window_rms_mrad": [
+      36.53,
+      7.48,
+      17.4,
+      14.86
+     ],
+     "rollout_rms_mrad": [
+      38.41,
+      7.55,
+      20.27,
+      14.82
+     ],
+     "rollout_rms_mrad_initial": [
+      39.73,
+      20.73,
+      24.41,
+      19.41
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0006.npz",
+     "kp": 0.75,
+     "kd": 0.02,
+     "held_out": false,
+     "window_rms_mrad": [
+      23.19,
+      7.26,
+      11.9,
+      9.84
+     ],
+     "rollout_rms_mrad": [
+      23.47,
+      7.48,
+      12.27,
+      9.9
+     ],
+     "rollout_rms_mrad_initial": [
+      29.78,
+      15.57,
+      16.68,
+      10.97
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0007.npz",
+     "kp": 1.0,
+     "kd": 0.025,
+     "held_out": false,
+     "window_rms_mrad": [
+      20.17,
+      6.36,
+      8.62,
+      6.46
+     ],
+     "rollout_rms_mrad": [
+      20.53,
+      6.42,
+      8.8,
+      6.54
+     ],
+     "rollout_rms_mrad_initial": [
+      23.33,
+      11.95,
+      11.87,
+      7.42
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0008.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      15.33,
+      5.24,
+      6.99,
+      5.09
+     ],
+     "rollout_rms_mrad": [
+      15.4,
+      5.41,
+      7.31,
+      5.15
+     ],
+     "rollout_rms_mrad_initial": [
+      18.34,
+      12.09,
+      9.15,
+      5.8
+     ]
+    }
+   ]
+  },
+  "middle": {
+   "generations": 110,
+   "seconds": 152.1,
+   "window_rms_mrad": {
+    "initial": 12.147,
+    "fitted": 10.178
+   },
+   "trials": [
+    {
+     "file": "sysid-20260930T173832Z/trial_0007.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      13.91,
+      6.73,
+      6.93,
+      9.56
+     ],
+     "rollout_rms_mrad": [
+      13.89,
+      6.8,
+      7.02,
+      9.77
+     ],
+     "rollout_rms_mrad_initial": [
+      14.98,
+      14.64,
+      9.57,
+      11.13
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0008.npz",
+     "kp": 3.0,
+     "kd": 0.05,
+     "held_out": false,
+     "window_rms_mrad": [
+      7.51,
+      4.1,
+      4.18,
+      3.14
+     ],
+     "rollout_rms_mrad": [
+      7.65,
+      4.1,
+      4.33,
+      3.19
+     ],
+     "rollout_rms_mrad_initial": [
+      7.76,
+      9.17,
+      5.22,
+      3.56
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0009.npz",
+     "kp": 6.0,
+     "kd": 0.1,
+     "held_out": false,
+     "window_rms_mrad": [
+      4.27,
+      2.58,
+      3.04,
+      2.57
+     ],
+     "rollout_rms_mrad": [
+      4.35,
+      2.59,
+      3.14,
+      2.57
+     ],
+     "rollout_rms_mrad_initial": [
+      4.71,
+      6.04,
+      3.61,
+      2.79
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0009.npz",
+     "kp": 0.5,
+     "kd": 0.015,
+     "held_out": false,
+     "window_rms_mrad": [
+      25.36,
+      8.36,
+      15.94,
+      14.03
+     ],
+     "rollout_rms_mrad": [
+      26.45,
+      9.07,
+      17.36,
+      14.03
+     ],
+     "rollout_rms_mrad_initial": [
+      27.7,
+      16.64,
+      17.86,
+      16.05
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0010.npz",
+     "kp": 0.75,
+     "kd": 0.02,
+     "held_out": false,
+     "window_rms_mrad": [
+      20.96,
+      6.79,
+      10.03,
+      8.19
+     ],
+     "rollout_rms_mrad": [
+      21.17,
+      7.02,
+      10.27,
+      8.21
+     ],
+     "rollout_rms_mrad_initial": [
+      23.82,
+      11.84,
+      10.96,
+      9.14
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0011.npz",
+     "kp": 1.0,
+     "kd": 0.025,
+     "held_out": false,
+     "window_rms_mrad": [
+      14.98,
+      6.98,
+      7.5,
+      6.65
+     ],
+     "rollout_rms_mrad": [
+      15.01,
+      7.05,
+      7.7,
+      6.7
+     ],
+     "rollout_rms_mrad_initial": [
+      16.17,
+      11.66,
+      8.44,
+      6.86
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0012.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      11.1,
+      5.31,
+      6.4,
+      4.69
+     ],
+     "rollout_rms_mrad": [
+      11.24,
+      5.35,
+      6.6,
+      4.77
+     ],
+     "rollout_rms_mrad_initial": [
+      12.25,
+      11.42,
+      7.84,
+      4.78
+     ]
+    }
+   ]
+  },
+  "ring": {
+   "generations": 150,
+   "seconds": 208.8,
+   "window_rms_mrad": {
+    "initial": 11.574,
+    "fitted": 8.546
+   },
+   "trials": [
+    {
+     "file": "sysid-20260930T173832Z/trial_0010.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      9.79,
+      7.19,
+      6.29,
+      5.69
+     ],
+     "rollout_rms_mrad": [
+      10.73,
+      7.27,
+      6.35,
+      5.7
+     ],
+     "rollout_rms_mrad_initial": [
+      13.26,
+      14.75,
+      6.84,
+      7.11
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0011.npz",
+     "kp": 3.0,
+     "kd": 0.05,
+     "held_out": false,
+     "window_rms_mrad": [
+      6.07,
+      4.53,
+      3.62,
+      3.42
+     ],
+     "rollout_rms_mrad": [
+      6.09,
+      4.54,
+      3.65,
+      3.43
+     ],
+     "rollout_rms_mrad_initial": [
+      6.59,
+      9.43,
+      4.34,
+      4.1
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0012.npz",
+     "kp": 6.0,
+     "kd": 0.1,
+     "held_out": false,
+     "window_rms_mrad": [
+      3.27,
+      3.12,
+      2.37,
+      2.4
+     ],
+     "rollout_rms_mrad": [
+      3.28,
+      3.12,
+      2.41,
+      2.41
+     ],
+     "rollout_rms_mrad_initial": [
+      3.92,
+      6.41,
+      3.71,
+      2.9
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0013.npz",
+     "kp": 0.5,
+     "kd": 0.015,
+     "held_out": false,
+     "window_rms_mrad": [
+      20.58,
+      12.03,
+      9.4,
+      11.2
+     ],
+     "rollout_rms_mrad": [
+      21.64,
+      13.92,
+      10.85,
+      11.25
+     ],
+     "rollout_rms_mrad_initial": [
+      25.73,
+      19.89,
+      15.09,
+      19.23
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0014.npz",
+     "kp": 0.75,
+     "kd": 0.02,
+     "held_out": false,
+     "window_rms_mrad": [
+      14.73,
+      8.7,
+      7.61,
+      7.73
+     ],
+     "rollout_rms_mrad": [
+      14.85,
+      8.8,
+      7.76,
+      7.79
+     ],
+     "rollout_rms_mrad_initial": [
+      16.3,
+      13.31,
+      10.37,
+      10.58
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0015.npz",
+     "kp": 1.0,
+     "kd": 0.025,
+     "held_out": false,
+     "window_rms_mrad": [
+      14.43,
+      7.79,
+      5.87,
+      6.19
+     ],
+     "rollout_rms_mrad": [
+      14.41,
+      7.88,
+      5.97,
+      6.21
+     ],
+     "rollout_rms_mrad_initial": [
+      15.04,
+      12.58,
+      6.92,
+      7.37
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0016.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      9.33,
+      6.88,
+      4.87,
+      5.51
+     ],
+     "rollout_rms_mrad": [
+      9.37,
+      6.96,
+      4.9,
+      5.51
+     ],
+     "rollout_rms_mrad_initial": [
+      10.62,
+      12.53,
+      5.85,
+      5.73
+     ]
+    }
+   ]
+  },
+  "pinky": {
+   "generations": 150,
+   "seconds": 209.4,
+   "window_rms_mrad": {
+    "initial": 10.681,
+    "fitted": 7.793
+   },
+   "trials": [
+    {
+     "file": "sysid-20260930T173832Z/trial_0013.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      8.05,
+      8.83,
+      8.43,
+      6.02
+     ],
+     "rollout_rms_mrad": [
+      8.05,
+      9.16,
+      8.69,
+      6.05
+     ],
+     "rollout_rms_mrad_initial": [
+      10.65,
+      10.33,
+      10.35,
+      8.05
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0014.npz",
+     "kp": 3.0,
+     "kd": 0.05,
+     "held_out": false,
+     "window_rms_mrad": [
+      4.34,
+      5.3,
+      4.7,
+      3.57
+     ],
+     "rollout_rms_mrad": [
+      4.35,
+      5.32,
+      4.79,
+      3.63
+     ],
+     "rollout_rms_mrad_initial": [
+      5.59,
+      6.43,
+      5.48,
+      4.61
+     ]
+    },
+    {
+     "file": "sysid-20260930T173832Z/trial_0015.npz",
+     "kp": 6.0,
+     "kd": 0.1,
+     "held_out": false,
+     "window_rms_mrad": [
+      2.52,
+      3.17,
+      3.13,
+      2.27
+     ],
+     "rollout_rms_mrad": [
+      2.54,
+      3.18,
+      3.19,
+      2.28
+     ],
+     "rollout_rms_mrad_initial": [
+      3.17,
+      3.82,
+      2.88,
+      2.96
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0017.npz",
+     "kp": 0.5,
+     "kd": 0.015,
+     "held_out": false,
+     "window_rms_mrad": [
+      13.33,
+      10.28,
+      9.97,
+      10.38
+     ],
+     "rollout_rms_mrad": [
+      13.33,
+      12.4,
+      10.27,
+      11.3
+     ],
+     "rollout_rms_mrad_initial": [
+      21.74,
+      13.02,
+      15.9,
+      20.85
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0018.npz",
+     "kp": 0.75,
+     "kd": 0.02,
+     "held_out": false,
+     "window_rms_mrad": [
+      9.85,
+      8.16,
+      9.04,
+      8.52
+     ],
+     "rollout_rms_mrad": [
+      9.82,
+      9.15,
+      9.3,
+      8.46
+     ],
+     "rollout_rms_mrad_initial": [
+      15.27,
+      11.06,
+      12.4,
+      12.42
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0019.npz",
+     "kp": 1.0,
+     "kd": 0.025,
+     "held_out": false,
+     "window_rms_mrad": [
+      9.78,
+      9.74,
+      8.41,
+      8.5
+     ],
+     "rollout_rms_mrad": [
+      9.82,
+      10.05,
+      8.45,
+      8.48
+     ],
+     "rollout_rms_mrad_initial": [
+      14.0,
+      12.25,
+      11.84,
+      9.51
+     ]
+    },
+    {
+     "file": "sysid-20261009T211407Z/trial_0020.npz",
+     "kp": 1.5,
+     "kd": 0.03,
+     "held_out": false,
+     "window_rms_mrad": [
+      6.86,
+      6.9,
+      6.69,
+      6.34
+     ],
+     "rollout_rms_mrad": [
+      6.88,
+      7.01,
+      6.7,
+      6.46
+     ],
+     "rollout_rms_mrad_initial": [
+      9.05,
+      8.2,
+      8.4,
+      7.12
+     ]
+    }
+   ]
+  }
+ },
+ "note": "index, middle, ring, pinky refit 2026-12-08 from the two palm-down runs in `runs` (sysid_fit --gear-from the 2026-10-09 fit, whose gears and firmware_law are kept); thumb_S1-S4 still the 2026-10-09 fit (today's thumb data, 14-56 deg only, put it 3.6 deg off at home). The 2026-10-09 fit: wuji_hand2_WH2KA01260825022_fit.json"
+}
