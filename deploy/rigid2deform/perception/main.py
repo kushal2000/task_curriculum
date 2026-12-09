@@ -4,6 +4,7 @@
     ~/miniconda3/envs/foundationpose/bin/python deploy/rigid2deform/perception/main.py mode=foundationpose
     ~/miniconda3/envs/cotracker/bin/python deploy/rigid2deform/perception/main.py mode=cotracker object.name=[cloth] fold.sheet_size=0.15
     .venv_deploy/bin/python deploy/rigid2deform/perception/main.py perception.source=fake [mode=...]
+    .venv_deploy/bin/python deploy/rigid2deform/perception/main.py perception.source=sim robot.sim.sheet.enabled=true [mode=pc_goal]
 
 | mode           | perception.source=camera                                      | fake (no camera, any env)  |
 |----------------|---------------------------------------------------------------|----------------------------|
@@ -38,6 +39,13 @@ def main() -> None:
     cfg = load_config(path=CONFIG)
     mode = resolve(cfg)
     fake = cfg.perception.source == "fake"
+    if cfg.perception.source == "sim":            # the physics sim's sheet (robot.arm=sim, robot.sim.sheet)
+        if kind_of(mode) != "pointcloud":
+            raise SystemExit(f"[perception] perception.source=sim: point-cloud modes only (pc_label | pc_goal), not {mode}")
+        print(f"[perception] mode={mode} (sim)", flush=True)
+        from deploy.rigid2deform.perception import pc_sim_node
+        pc_sim_node.main()
+        return
     print(f"[perception] mode={mode}" + (" (fake)" if fake else ""), flush=True)
     if kind_of(mode) == "pointcloud":
         if fake:

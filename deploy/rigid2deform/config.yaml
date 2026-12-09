@@ -95,6 +95,29 @@ robot:
     table: ${workspace}     # the table the hand and the arm touch
     realtime: true          # 1 kHz physics at wall-clock speed
     initial_q_deg: null     # where the world starts (27, spec order); null: home (spec default_q)
+    state_port: 5568        # with a sheet: robot.py -> sim_state (every joint of the world) for pc_sim_node.py
+    state_hz: 60.0
+    sheet:                  # training's rigid cloth on the table (robot_sim._add_sheet; seen by
+                            #   perception/pc_sim_node.py: perception.source=sim). Values: isaacsimenvs khai/dev
+                            #   tasks/cloth/config/task.yaml defaults (the stage-4 recipe is not in the repo)
+      enabled: false
+      size: 0.115           # m, across the fold (training: 0.10-0.25). The real sheet (2026-12-08 runs' goal): 11.3 x 12.6 cm
+      aspect: 1.1           # along the fold line / size (training: 0.5, 0.75, 1)
+      thickness: 0.001      # m, the slab
+      density: 2.0          # kg/m^2
+      pose: [0.015, -0.514, -92.0]   # the fold line's centre x, y (base frame, m) and the fold direction's yaw (deg; the
+                            #   moving half's side; 0 = +x, -90 = away from the robot): the real sheet's (2026-12-08
+                            #   runs: folds away from the robot). Training: centre (0, -0.51) +- 0.10, any yaw
+      hinge_damping: 0.05   # N m s / rad; no spring
+      hinge_armature: 0.001 # kg m^2
+      contact_margin: 0.007 # m: PhysX rest offset (training 7 +- 3 mm): the sheet rests / is touched this far off its faces
+      friction: 0.354       # the sheet against the table and the arm
+      fingertip_friction: 0.612
+      cloud_spacing_m: 0.004   # pc_sim_node.py: the sheet's sample points (its mid-plane, as training's)
+      depth_noise_m: 0.002  # along the camera ray, Gaussian std (training: 1-4 mm per episode)
+      drop_frac: 0.1        # points dropped at random (training: 0-0.3 per episode)
+      seed: 0
+      report_s: 1.0         # pc_sim_node.py prints the fold angle and the hand-sheet contacts this often
     noslip_iterations: 10   # > 0: joint friction holds (MuJoCo's noslip pass) instead of creeping under a load:
                             #   the real fingers do (open hand at rest, 2026-12-08: creep 0.69 -> 0.04 deg vs real)
     friction_solimp: null   # the hand joints' friction constraint solimp; null: the fit's ([0.9, 0.95, 0.001, 0.5, 2])
@@ -260,6 +283,7 @@ fold:
 # ----------------------------------------------------------------------------------- perception
 perception:
   source: camera            # perception/main.py runs: camera (the objects' perception node) | fake (perception/fake_sheet.py: a still sheet)
+                            #   | sim (point cloud: perception/pc_sim_node.py, the physics sim's sheet: robot.sim.sheet)
   max_age_s: 0.2            # policy.py treats older poses as "object lost" (cotracker: its own, below); also an
                             #   older point_cloud (a point-cloud policy) stops the run
 
@@ -435,8 +459,13 @@ workspace:
   table_top_z: 0.33
   table_x: [-0.75, 0.75]
   table_y: [-1.31, -0.31]
-  clearance_m: 0.01         # no robot point lower than this above the table top where it is over the table
-  press_m: 0.05             # a target (not the measured pose) may have the hand this far below that: pressing
+  clearance_m: 0.01         # no arm point (link1-7, r_mount) lower than this above the table top where it is over the table
+  hand_clearance_m: -0.015  # ... no hand point lower than this: negative = into the black foam on the table (its top is
+                            #   table_top_z: the flat cloth reads 1.8 mm above it). 2026-12-08 real fold runs
+                            #   (intersect_from_v18_seg7): the fingertips pressed down to -0.6 cm
+  press_m: 0.08             # a target (not the measured pose) may have the hand this far below hand_clearance_m:
+                            #   pressing (2026-12-08 real runs: finger targets down to 6.9 cm below the top; their
+                            #   arm / mount targets stayed >= 3.7 cm above it)
   edge_m: 0.03              # "over the table": within the table's x-y area grown by this (its edge)
   hand_inset_m: 0.02        # the hand stays over the table, this far inside its edges
   ceiling_m: 0.60           # the hand at most this above the table top

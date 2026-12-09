@@ -48,7 +48,7 @@ ARM_JOINTS = tuple(f"joint{i}" for i in range(1, 8))
 ARM_BODIES = ("base", *(f"link{i}" for i in range(1, 8)))
 HAND = "hand/"                           # the hand's names in the world: hand/r_thumb_cmc_flex, ...
 _READY, _ENABLED = 1, 2                  # wuji_sdk joint ext_state
-CONTACT_HAND, CONTACT_ARM = 1, 2         # contype bits: the table's conaffinity has both
+CONTACT_HAND, CONTACT_ARM, CONTACT_SHEET = 1, 2, 4   # contype bits: the table's conaffinity has all three
 
 
 # ------------------------------------------------------------------------------------------ the world
@@ -132,7 +132,9 @@ def build_world(sc, wc):
     (x0, x1), (y0, y1), top = map(float, wc.table_x), map(float, wc.table_y), float(wc.table_top_z)
     world.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
                              size=[(x1 - x0) / 2, (y1 - y0) / 2, 0.025], pos=[(x0 + x1) / 2, (y0 + y1) / 2, top - 0.025],
-                             contype=0, conaffinity=CONTACT_HAND | CONTACT_ARM, rgba=[0.55, 0.43, 0.33, 1.0])
+                             contype=0, conaffinity=CONTACT_HAND | CONTACT_ARM | CONTACT_SHEET, rgba=[0.55, 0.43, 0.33, 1.0])
+    if sc.sheet.enabled:
+        _add_sheet(world, sc.sheet, top)
 
     # The vendor hand model + mount is lighter than the real hand (Flexiv's payload): the rest, as a
     # point mass at the model hand's centre of mass (fingers straight), on the mount.
@@ -149,6 +151,38 @@ def build_world(sc, wc):
                        inertia=[1e-6, 1e-6, 1e-6], explicitinertial=True)
         model = world.compile()
     return model, fit["firmware_law"]
+
+
+def _add_sheet(world, sh, table_top: float) -> None:
+    """Training's rigid cloth, two plates (isaacsimenvs tasks/cloth, rigid backend; khai/dev task.yaml):
+    a side x side*aspect sheet of two slab-thick plates, the stationary one (sheet/stationary, x < 0, free
+    on the table) and the one that folds over (sheet/moving, x > 0) on a hinge along the crease at the
+    mid-plane (sheet/hinge: + lifts it up and over; no spring, damping, armature as training's). Mass:
+    areal density x area. Contact: training's PhysX rest offset as MuJoCo's margin (contacts held that far
+    off the slab: it rests, and is touched, margin off its faces); friction training's priority model
+    (the sheet 0.354 against the table and the arm, the fingertips 0.612); the plates do not collide with
+    each other. Placed flat at sh.pose (x, y in the base frame, yaw deg of the fold direction)."""
+    import mujoco
+    half, width, slab = float(sh.size) / 2, float(sh.aspect) * float(sh.size) / 2, float(sh.thickness)
+    x, y, yaw = (float(v) for v in sh.pose)
+    mass = float(sh.density) * half * 2 * width                  # each plate: half the sheet
+    look = dict(type=mujoco.mjtGeom.mjGEOM_BOX, size=[half / 2, width, slab / 2], mass=mass,
+                contype=CONTACT_SHEET, conaffinity=CONTACT_HAND | CONTACT_ARM, condim=3, priority=1,
+                friction=[float(sh.friction), 0.005, 0.0001], margin=float(sh.contact_margin), gap=0.0)
+    root = world.worldbody.add_body(name="sheet/stationary", pos=[x, y, table_top + float(sh.contact_margin) + slab / 2],
+                                    quat=_quat_rpy(0, 0, np.radians(yaw)))
+    root.add_freejoint(name="sheet/free")
+    root.add_geom(name="sheet/stationary", pos=[-half / 2, 0, 0], rgba=[0.2, 0.45, 0.85, 1.0], **look)
+    moving = root.add_body(name="sheet/moving")
+    moving.add_joint(name="sheet/hinge", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, -1, 0], limited=True,
+                     range=[-np.pi, np.pi], damping=float(sh.hinge_damping), armature=float(sh.hinge_armature))
+    moving.add_geom(name="sheet/moving", pos=[half / 2, 0, 0], rgba=[0.95, 0.55, 0.15, 1.0], **look)
+    for body in world.bodies:                                    # the fingertips: training's fingertip friction
+        if body.name.startswith(HAND) and ("distal" in body.name or "tip" in body.name):
+            for geom in body.geoms:
+                if geom.contype:
+                    geom.friction = [float(sh.fingertip_friction), 0.005, 0.0001]
+                    geom.priority = 2
 
 
 class SimWorld:
@@ -193,6 +227,9 @@ class SimWorld:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="sim-world", daemon=True)
         self._thread.start()
+        if sc.sheet.enabled:                  # perception/pc_sim_node.py sees the sheet from this
+            threading.Thread(target=self._publish_state, args=(int(sc.state_port), float(sc.state_hz)),
+                             name="sim-state", daemon=True).start()
         atexit.register(self.close)
 
     # ---- physics thread
@@ -242,6 +279,18 @@ class SimWorld:
                                     arm_q=d.qpos[self.arm_q].copy(), arm_qd=d.qvel[self.arm_v].copy(),
                                     hand_q=d.qpos[self.hand_q].copy(), hand_qd=d.qvel[self.hand_v].copy(),
                                     hand_effort=self.hand_effort.copy(), hand_enabled=self.hand_enabled.copy())
+
+    def _publish_state(self, port: int, hz: float) -> None:
+        """sim_state {seq, t, qpos (every joint of the world)} at hz, for the sim's perception."""
+        from deploy.utils.link import open_publisher, send
+        pub = open_publisher(port)
+        try:
+            while not self._stop.wait(1.0 / hz):
+                with self.lock:
+                    msg = {"seq": self.seq, "t": float(self.data.time), "qpos": self.data.qpos.tolist()}
+                send(pub, "sim_state", msg)
+        finally:
+            pub.close(linger=0)
 
     # ---- the arm's side
     def set_arm_torque(self, tau: np.ndarray) -> None:

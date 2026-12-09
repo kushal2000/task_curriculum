@@ -7,9 +7,10 @@ angles, by forward kinematics of the robot's surface samples (the ones perceptio
     for q in ws.path(q0, q1): ...               # joint-space samples of a move, to check it before it starts
 
 Rules (robot base frame, config `workspace`):
-  - table: a sample over the table (its x-y area grown by edge_m) at least clearance_m above its top;
-           with press=True (a target, not a measured pose) the hand's down to press_m below the top: to
-           press on the cloth, a policy sends finger targets the table stops short of
+  - table: a sample over the table (its x-y area grown by edge_m) at least clearance_m above its top
+           (the arm: link1-7, r_mount), hand_clearance_m the hand (negative: it may press that far into
+           the foam on the table); with press=True (a target, not a measured pose) the hand's another
+           press_m lower: to press on the cloth, a policy sends finger targets the table stops short of
   - hand:  every sample of the hand (not link1-7 / r_mount, robot_points.ARM_LINKS) within the table's
            x-y area shrunk by hand_inset_m, and at most ceiling_m above the table top
 The arm near the base is not over the table: only the table rule can apply to it.
@@ -34,7 +35,6 @@ class Workspace:
         e, i = float(wc.edge_m), float(wc.hand_inset_m)
         self.over_lo, self.over_hi = np.array([x0 - e, y0 - e]), np.array([x1 + e, y1 + e])
         self.hand_lo, self.hand_hi = np.array([x0 + i, y0 + i]), np.array([x1 - i, y1 - i])
-        self.floor = self.top + float(wc.clearance_m)
         self.press = float(wc.press_m)
         self.ceiling = self.top + float(wc.ceiling_m)
 
@@ -43,6 +43,8 @@ class Workspace:
         self.links = surf.links
         self.link, self.offset = surf.link[keep], surf.offset[keep]
         self.hand = ~surf.arm[keep]
+        # (P,) each sample's lowest height: the arm's clearance, the hand's own
+        self.floor = self.top + np.where(self.hand, float(wc.hand_clearance_m), float(wc.clearance_m))
         self.fk = _MatrixFK(load_robot_model(spec), self.links)
 
     def points(self, q: np.ndarray) -> np.ndarray:
