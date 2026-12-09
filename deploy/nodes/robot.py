@@ -7,7 +7,8 @@ robot.mode  home        arm, then hand, to home (spec default_q, the training st
             free_drive  arm movable by hand (kp 0, Flexiv compensates gravity), with a soft wall before
                         each joint limit (deploy/utils/free_drive.py); hand never enabled
             policy      the arm must be at home; the hand is brought home; then forward policy.py's
-                        joint_target, with two safety checks (check_tracking, check_target_step)
+                        joint_target, with three safety checks (check_tracking, check_target_step,
+                        check_workspace: the config's `workspace`, deploy/utils/workspace.py)
             openloop    as policy, but the targets come from a sim rollout (openloop.path, made by
                         simtoolreal/checks/record_lift.py), sent one per policy step with no feedback; this node
                         then also publishes joint_target, goal_pose and sim_object_pose itself
@@ -39,17 +40,30 @@ from deploy.utils.free_drive import blend_gains, wall_gains                     
 from deploy.utils.link import age, open_publisher, open_subscriber, recv_latest, send   # noqa: E402
 from deploy.utils.openloop import load_rollout                                          # noqa: E402
 from deploy.utils.spec import load_spec                                                 # noqa: E402
+from deploy.utils.workspace import Workspace                                            # noqa: E402
 
 MODES = ("policy", "home", "free_drive", "openloop")
 WATCH = "watch"                           # run.py's before-'go' mode, not one to run by itself
 AT_HOME_MODES = ("policy", "openloop")   # refuse to start with the arm away from home
 ARM, HAND = slice(0, 7), slice(7, None)   # spec joint order: 7 arm joints, then 20 hand joints
 ARM_STOPPED = "arm torque loop stopped (E-stop, enabling button or fault)"
+SIM_ARMS = ("mujoco", "sim")             # robot.arm values that are not the real arm
 
 
 # ---------------------------------------------------------------------------------- arm and hand
 
 def open_arm(cfg, spec):
+    """aioflexiv FlexivController: the real arm, aioflexiv's MuJoCo arm (mujoco: no hand on it), or the
+    arm of the arm + hand world (sim: deploy/sim/robot_sim.py)."""
+    if cfg.arm == "none":                 # deploy/basic_control.py only: no arm connected
+        from deploy.utils.absent_arm import AbsentArm
+        lo, hi = spec["joint_lower"][ARM], spec["joint_upper"][ARM]
+        return AbsentArm(spec["default_q"][ARM], lo, hi)
+    if cfg.arm == "sim":
+        if cfg.hand != "sim":
+            raise SystemExit("[robot] robot.arm=sim needs robot.hand=sim (the hand is part of its world)")
+        from deploy.sim.robot_sim import open_sim_arm
+        return open_sim_arm(cfg, cfg.sim.table, spec)
     from aioflexiv import FlexivController
     kwargs = {}
     if cfg.arm == "mujoco":
@@ -65,9 +79,12 @@ def set_arm_gains(arm, cfg, spec) -> None:
 
 
 def open_hand(cfg, spec, never_enable: bool = False):
-    """aiowuji WujiController, or a FakeHand. never_enable: connect but never enable (as dry_run)."""
-    if cfg.hand == "fake":
-        return FakeHand(spec["default_q"][HAND])
+    """aiowuji WujiController (the real hand, or sim: the hand of the arm + hand world), or a FakeHand.
+    never_enable: connect but never enable (as dry_run)."""
+    if cfg.hand in ("fake", "none"):      # none (deploy/basic_control.py): no hand connected
+        return FakeHand(spec["default_q"][HAND], absent=cfg.hand == "none")
+    if cfg.hand == "sim" and cfg.arm != "sim":
+        raise SystemExit("[robot] robot.hand=sim needs robot.arm=sim (the hand is part of its world)")
     from aiowuji import JOINT_NAMES, WujiController
     serial = cfg.hand_sn if cfg.hand == "dry_run" else (None if cfg.hand == "auto" else str(cfg.hand))
     effort = np.full(len(JOINT_NAMES), float(cfg.hand_effort_limit))
@@ -79,9 +96,12 @@ def open_hand(cfg, spec, never_enable: bool = False):
     if set(hand_kt) != set(JOINT_NAMES):
         raise SystemExit(f"[robot] robot.hand_kt needs exactly the aiowuji joints {JOINT_NAMES}; got {sorted(hand_kt)}")
     kt = np.array([float(hand_kt[n]) for n in JOINT_NAMES])     # N m/A
-    return WujiController(serial, kp=spec["stiffness"][HAND] / (cfg.hand_kp_scale * kt),
-                          kd=spec["damping"][HAND] / (cfg.hand_kd_scale * kt), effort_limit=effort,
-                          dry_run=cfg.hand == "dry_run" or never_enable)
+    kp, kd = spec["stiffness"][HAND] / (cfg.hand_kp_scale * kt), spec["damping"][HAND] / (cfg.hand_kd_scale * kt)
+    dry_run = cfg.hand == "dry_run" or never_enable
+    if cfg.hand == "sim":
+        from deploy.sim.robot_sim import open_sim_hand
+        return open_sim_hand(cfg, cfg.sim.table, spec, kp, kd, effort, dry_run)
+    return WujiController(serial, kp=kp, kd=kd, effort_limit=effort, dry_run=dry_run)
 
 
 def read_q(arm, hand) -> np.ndarray | None:
@@ -105,6 +125,22 @@ def hold(arm, hand) -> np.ndarray | None:
     if q is not None:
         command(arm, hand, q)
     return q
+
+
+async def shut_down(arm, hand, tag: str) -> None:
+    """Hold, disable the hand, stop the arm. The arm is held and stopped even if the hand has failed
+    (e.g. its link dropped: its stop then raises, unable to confirm the disable)."""
+    try:
+        hold(arm, hand)
+    except RuntimeError:                  # the hand stopped: hold the arm alone
+        if arm.running:
+            arm.set_now("q_desired", np.asarray(arm.state["qpos"], float))
+    try:
+        await hand.stop()                 # disables it: the fingers go limp
+    except Exception as error:
+        print(f"[{tag}] hand stop failed: {error}", flush=True)
+    finally:
+        await arm.stop()
 
 
 def clip_hand(q: np.ndarray) -> np.ndarray:
@@ -192,6 +228,26 @@ def check_target_step(cfg, spec, commanded: np.ndarray, new: np.ndarray) -> str 
     return None
 
 
+def check_workspace(ws, target: np.ndarray, q: np.ndarray) -> str | None:
+    """A new target (the hand may press below the table top) and the measured pose then, inside the
+    workspace: the hand over the table, nothing below its top. Checked before sending, at policy rate."""
+    if ws is None:
+        return None
+    if (why := ws.check(target, press=True)[1]) is not None:
+        return f"workspace, target: {why}"
+    if (why := ws.check(q)[1]) is not None:
+        return f"workspace, measured: {why}"
+    return None
+
+
+def open_workspace(cfg, spec):
+    """The config's workspace, or None (and say so) if it has none."""
+    if "workspace" not in cfg:
+        print(f"[robot] {cfg.config} has no `workspace`: NO workspace check", flush=True)
+        return None
+    return Workspace(spec, cfg.workspace)
+
+
 # ----------------------------------------------------------------------------------------- modes
 
 async def go_home(cfg, spec, arm, hand) -> str:
@@ -271,8 +327,8 @@ async def hand_to_home(rc, spec, arm, hand, mode: str) -> str | None:
     return None
 
 
-async def follow_policy(cfg, spec, arm, hand, status: dict) -> str:
-    """Forward joint_target to the robot until Ctrl-C, with the two safety checks.
+async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
+    """Forward joint_target to the robot until Ctrl-C, with the three safety checks.
     No new target for target_timeout_s: hold. A safety trip: hold, ignore every later target."""
     rc = cfg.robot
     if (why := await hand_to_home(rc, spec, arm, hand, "policy")) is not None:
@@ -290,7 +346,8 @@ async def follow_policy(cfg, spec, arm, hand, status: dict) -> str:
             if not status.get("tripped"):
                 trip = check_tracking(rc, spec, commanded, q)
                 if trip is None and fresh and target["seq"] != last_seq:
-                    trip = check_target_step(rc, spec, commanded, target["targets"])
+                    trip = (check_target_step(rc, spec, commanded, target["targets"])
+                            or check_workspace(ws, target["targets"], q))
                     last_seq = target["seq"]
                 if trip:
                     status["tripped"] = trip
@@ -327,8 +384,8 @@ def send_openloop(pub, roll: dict, k: int, seq: int, targets: bool = True) -> No
                                   "quat_wxyz": roll["object_quat"][k], "step": k})
 
 
-async def play_openloop(cfg, spec, arm, hand, status: dict) -> str:
-    """Send the rollout's joint targets, target k from k * dt after the start, with the two safety
+async def play_openloop(cfg, spec, arm, hand, status: dict, ws) -> str:
+    """Send the rollout's joint targets, target k from k * dt after the start, with the three safety
     checks; after the last one, keep holding it (the object stays lifted) until Ctrl-C.
     A safety trip: hold the measured pose, send nothing more."""
     rc = cfg.robot
@@ -359,7 +416,7 @@ async def play_openloop(cfg, spec, arm, hand, status: dict) -> str:
             if not status.get("tripped"):
                 trip = check_tracking(rc, spec, commanded, q)
                 if trip is None and tick != sent:
-                    trip = check_target_step(rc, spec, commanded, targets[k])
+                    trip = check_target_step(rc, spec, commanded, targets[k]) or check_workspace(ws, targets[k], q)
                 if trip:
                     status["tripped"] = trip
                     print(f"[robot] SAFETY TRIP at {tick * dt:.2f} s: {trip}. Holding. Ctrl-C to end.", flush=True)
@@ -400,7 +457,7 @@ class ArmReader:
 async def watch(cfg, spec) -> None:
     """Publish joint_state from the read-only arm and the never-enabled hand until Ctrl-C."""
     rc = cfg.robot
-    if rc.arm == "mujoco":
+    if rc.arm in SIM_ARMS:
         raise SystemExit("[robot] robot.mode=watch needs the real arm")
     arm = ArmReader(rc.arm)
     hand = open_hand(rc, spec, never_enable=True)
@@ -413,8 +470,10 @@ async def watch(cfg, spec) -> None:
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
-        await hand.stop()
-        del arm.robot                     # disconnects
+        try:
+            await hand.stop()
+        finally:
+            del arm.robot                 # disconnects
 
 
 # ------------------------------------------------------------------------------------------ main
@@ -428,6 +487,9 @@ async def main() -> None:
     if rc.mode == WATCH:
         return await watch(cfg, spec)
 
+    ws = open_workspace(cfg, spec) if rc.mode in AT_HOME_MODES else None   # before the arm's loop: ~1 s
+    if "none" in (rc.arm, rc.hand):
+        raise SystemExit("[robot] robot.arm/hand=none is for deploy/basic_control.py; robot.py needs both")
     arm = open_arm(rc, spec)
     hand = open_hand(rc, spec, never_enable=rc.mode == "free_drive")
     await arm.start()                     # holds where it is
@@ -448,19 +510,14 @@ async def main() -> None:
         elif rc.mode == "free_drive":
             reason = await free_drive(cfg, spec, arm, hand)
         elif rc.mode == "openloop":
-            reason = await play_openloop(cfg, spec, arm, hand, status)
+            reason = await play_openloop(cfg, spec, arm, hand, status, ws)
         else:
-            reason = await follow_policy(cfg, spec, arm, hand, status)
+            reason = await follow_policy(cfg, spec, arm, hand, status, ws)
     except (KeyboardInterrupt, asyncio.CancelledError):
         reason = "Ctrl-C"
     finally:
         publisher.cancel()
-        try:
-            hold(arm, hand)
-        except RuntimeError:              # the hand already stopped
-            pass
-        await hand.stop()                 # disables it: the fingers go limp
-        await arm.stop()
+        await shut_down(arm, hand, "robot")
         print(f"[robot] stopped: {reason}", flush=True)
 
 

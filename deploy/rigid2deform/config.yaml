@@ -72,10 +72,25 @@ policy:
 robot:
   mode: policy              # policy | home | free_drive (deploy/nodes/robot.py's docstring); openloop needs
                             #   an openloop section, which this task has not
-  arm: mujoco               # robot serial number | mujoco (aioflexiv's MuJoCo Rizon)
-  hand: fake                # hand serial number | auto | dry_run (connected, never enabled) | fake (no hand)
+  arm: sim                  # robot serial number | sim (the arm + hand world below; needs hand: sim)
+                            #   | mujoco (aioflexiv's MuJoCo Rizon 4, no hand on it)
+  hand: sim                 # hand serial number | auto | dry_run (connected, never enabled) | sim (needs
+                            #   arm: sim) | fake (no hand: joints jump along a line to their targets)
   hand_sn: null             # serial for hand: dry_run
-  mujoco_viewer: false
+  mujoco_viewer: false      # arm: mujoco only
+  sim:                      # arm: sim, hand: sim: deploy/sim/robot_sim.py, under the real controllers
+    hand_fit: deploy/sim/wuji_hand2_WH2KA01260825022_fit.json  # aiowuji sysid fit of this hand (2026-10-09)
+    hand_mass_kg: 1.013     # hand + mount, as Flexiv's payload; the vendor model's 0.692 kg + the rest
+    pip_upper_deg: {index: 102.0, middle: 98.5, ring: 103.5, pinky: 100.0}  # PIP hard stops, measured
+                            #   2026-11-09 (the model's range: 120)
+    arm_limits_deg:         # the real arm's (aioflexiv status), 5 deg inside the spec's
+      [[-160, 160], [-130, 130], [-170, 170], [-107, 154], [-170, 170], [-80, 260], [-170, 170]]
+    tool_payload:           # what Flexiv compensates gravity for: its active tool, WujiHand2Right
+      name: WujiHand2Right
+      mass: 1.013
+      com: [-0.004, -0.005, -0.0395]   # m, flange frame (its z is off on purpose; the real hand's is +0.09)
+    table: ${workspace}     # the table the hand and the arm touch
+    realtime: true          # 1 kHz physics at wall-clock speed
 
   arm_gain_scale: 1.0       # real arm kp, kd = sim kp, kd x this
   # Sim hand gains are Nm/rad; the Wuji firmware takes A/rad and applies ~1.95x the documented law:
@@ -403,6 +418,32 @@ perception:
   # centre on the 0.33 m table, 5 mm plates. The plates (or points) are sent where they lie in it (fold.fake_fold_deg).
   fake_pose_base: [0.0, -0.51, 0.3325, 1.0, 0.0, 0.0, 0.0]
   fake_hz: 30.0
+
+# ---------------------------------------------------------------------------------------- workspace
+# deploy/utils/workspace.py: where the robot may be. robot.py (policy, openloop) checks each new target and
+# the measured pose then: outside, a safety trip (hold, targets ignored); basic_control.py checks each move's
+# path before it starts. Robot base frame, m. The table: calibrate_compare.py's (1.5 x 1.0 m, the top
+# 0.33 above the base = training's table top); measure it again there if the table moved.
+workspace:
+  table_top_z: 0.33
+  table_x: [-0.75, 0.75]
+  table_y: [-1.31, -0.31]
+  clearance_m: 0.01         # no robot point lower than this above the table top where it is over the table
+  press_m: 0.05             # a target (not the measured pose) may have the hand this far below that: pressing
+  edge_m: 0.03              # "over the table": within the table's x-y area grown by this (its edge)
+  hand_inset_m: 0.02        # the hand stays over the table, this far inside its edges
+  ceiling_m: 0.60           # the hand at most this above the table top
+  surface_urdf: assets/flexiv_wuji/rizon4s_right_wuji_real_limits.urdf   # its baked surface samples
+  voxel_m: 0.01             # ... thinned to one per voxel (per link)
+
+# ---------------------------------------------------------------------------------------- control
+# deploy/basic_control.py (typed commands) and its page, deploy/control_gui.py (sliders, buttons, the robot and
+# a ghost of where the sliders would put it, green inside the workspace, red outside)
+control:
+  gui: true                 # basic_control also starts the page: http://<robot PC>:gui_port
+  gui_port: 8095
+  command_port: 5565        # the page -> basic_control: command lines, as typed
+  status_port: 5566         # basic_control -> the page: what it is doing, the last refusal
 
 # ---------------------------------------------------------------------------------------- record
 # recorder.py: started by run.py when record.name is set, e.g. run.py record.name=eraser_try1
