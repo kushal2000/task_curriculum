@@ -2,8 +2,10 @@
 buttons, the robot and a ghost of the slider pose). Same arm / hand setup and gains as deploy/nodes/robot.py
 (rigid2deform's config), and the same end: hold, then stop (the hand goes limp).
 
-    .venv_deploy/bin/python deploy/basic_control.py                       # MuJoCo arm + fake hand
-    .venv_deploy/bin/python deploy/basic_control.py robot.arm=Rizon4s-063533 robot.hand=WH2KA01260825022
+    .venv_deploy/bin/python deploy/basic_control.py                       # the real arm + hand (control.arm, .hand)
+    .venv_deploy/bin/python deploy/basic_control.py robot.hand=none       # the real arm, no hand connected
+    .venv_deploy/bin/python deploy/basic_control.py robot.arm=none        # the real hand, no arm connected
+    .venv_deploy/bin/python deploy/basic_control.py robot.arm=sim robot.hand=sim   # the physics sim
     # then http://<robot PC>:8095 (control.gui_port; control.gui=false: no page)
 
 Commands (angles in degrees; joint numbers / names as `q` prints them), typed or from the page:
@@ -99,8 +101,17 @@ async def read_page(sock: zmq.Socket, queue: asyncio.Queue) -> None:
         await asyncio.sleep(0.02)
 
 
+def load():
+    """The config + the command line; robot.arm / robot.hand default to control.arm / control.hand (the
+    real robot), not to robot: (the sim, which run.py uses)."""
+    given = {o.split("=", 1)[0] for o in sys.argv[1:] if "=" in o}
+    base = load_config([], path=CONFIG)
+    defaults = [f"robot.{k}={base.control[k]}" for k in ("arm", "hand") if f"robot.{k}" not in given]
+    return load_config(defaults + sys.argv[1:], path=CONFIG)
+
+
 async def main() -> None:
-    cfg = load_config(path=CONFIG)
+    cfg = load()
     rc, cc = cfg.robot, cfg.control
     spec = load_spec(repo_path(cfg.spec_path))
     real = [f"arm {rc.arm}"] * (rc.arm not in (*SIM_ARMS, "none")) + \

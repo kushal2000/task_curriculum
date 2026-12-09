@@ -16,10 +16,11 @@ The world (build_world) is
   - the table (the workspace config's), which the hand and the arm touch; arm links do not collide
     with each other or with the hand.
 
-The arm, as the Flexiv: FlexivController's torques + gravity compensation computed for the arm with the
-TOOL PAYLOAD Flexiv has (robot.sim.tool_payload, the real WujiHand2Right: 1.013 kg at its CoM), not for
-the hand's true mass, as the real arm does; brakes (the joints held where they are) until a controller
-runs and after it stops.
+The arm, as the Flexiv: FlexivController's torques + gravity compensation (robot.sim.gravity_comp):
+exact (for the arm + the hand as it is in this world, at home) or tool_payload (for the payload Flexiv
+has, robot.sim.tool_payload, as if it were wrong about the hand); brakes (the joints held where they
+are) until a controller runs and after it stops. exact matches the real arm: on 2026-12-08 it held home
+within 0.12 deg, tool_payload sagged j6 1.0, j4 0.7 deg.
 The hand, as its firmware: aiowuji.sim.firmware_effort (the measured law: ~1.97 x kp, ~1.94 x kd, the
 target used 2 ms after it is sent, clipped to the effort limit) on the gains and effort limits the
 controller writes, at every 1 ms step, only while enabled (limp before enable and after disable).
@@ -265,18 +266,39 @@ _WORLD: SimWorld | None = None
 
 
 def sim_world(rc, wc, spec) -> SimWorld:
-    """The one world of this process (the arm and the hand share it); made at home, spec default_q."""
+    """The one world of this process (the arm and the hand share it); made at robot.sim.initial_q_deg
+    (27, spec order), or at home (spec default_q) if that is null."""
     global _WORLD
     if _WORLD is None:
-        q = spec["default_q"]
+        start = rc.sim.get("initial_q_deg")
+        q = spec["default_q"] if start is None else np.radians(np.asarray(start, float))
         _WORLD = SimWorld(rc.sim, wc, q[:7], q[7:])
     return _WORLD
 
 
 # -------------------------------------------------------------------------------------------- the arm
-def _payload(sc) -> dict:
+def _true_payload(world: SimWorld) -> tuple[float, list[float]]:
+    """The hand + mount in the world: its mass and centre of mass in the Flexiv flange frame (link7, z
+    0.124, pi about z: aioflexiv's attachment_site), at the world's current pose."""
+    import mujoco
+    m, d = world.model, mujoco.MjData(world.model)
+    with world.lock:
+        d.qpos[:] = world.data.qpos
+    mujoco.mj_forward(m, d)
+    hand, link7 = m.body("r_mount").id, m.body("link7").id
+    rot = d.xmat[link7].reshape(3, 3) @ np.diag([-1.0, -1.0, 1.0])     # pi about z
+    origin = d.xpos[link7] + d.xmat[link7].reshape(3, 3) @ np.array([0.0, 0.0, 0.124])
+    return float(m.body_subtreemass[hand]), (rot.T @ (d.subtree_com[hand] - origin)).tolist()
+
+
+def _payload(sc, world: SimWorld) -> dict:
     p = sc.tool_payload
-    return {"name": str(p.name), "mass": float(p.mass), "com": [float(v) for v in p.com],
+    mass, com = (float(p.mass), [float(v) for v in p.com])
+    if sc.gravity_comp == "exact":
+        mass, com = _true_payload(world)
+    elif sc.gravity_comp != "tool_payload":
+        raise SystemExit(f"robot.sim.gravity_comp={sc.gravity_comp}: exact | tool_payload")
+    return {"name": str(p.name), "mass": mass, "com": com,
             # Flexiv's has zero inertia, MuJoCo needs some; gravity compensation does not use it
             "inertia": [1e-6, 1e-6, 1e-6, 0.0, 0.0, 0.0], "tcp_location": [0.0] * 6 + [1.0]}
 
@@ -294,7 +316,7 @@ def open_sim_arm(rc, wc, spec):
         def __init__(self, world: SimWorld) -> None:
             super().__init__(mujoco_model_path=default_mujoco_model_path("Rizon4s"), mujoco_viewer=False,
                              mujoco_realtime=False, mujoco_initial_qpos=world.snap.arm_q,
-                             mujoco_tool_payload=_payload(rc.sim))
+                             mujoco_tool_payload=_payload(rc.sim, world))
             self.world = world
 
         def start(self) -> None:
