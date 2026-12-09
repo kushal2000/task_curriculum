@@ -85,12 +85,15 @@ robot:
                             #   2026-11-09 (the model's range: 120)
     arm_limits_deg:         # the real arm's (aioflexiv status), 5 deg inside the spec's
       [[-160, 160], [-130, 130], [-170, 170], [-107, 154], [-170, 170], [-80, 260], [-170, 170]]
+    gravity_comp: exact     # exact: for the sim hand's true mass + CoM (as the real arm behaves: it holds home
+                            #   within 0.12 deg, 2026-12-08) | tool_payload: for tool_payload below (sags ~1 deg)
     tool_payload:           # what Flexiv compensates gravity for: its active tool, WujiHand2Right
       name: WujiHand2Right
       mass: 1.013
       com: [-0.004, -0.005, -0.0395]   # m, flange frame (its z is off on purpose; the real hand's is +0.09)
     table: ${workspace}     # the table the hand and the arm touch
     realtime: true          # 1 kHz physics at wall-clock speed
+    initial_q_deg: null     # where the world starts (27, spec order); null: home (spec default_q)
 
   arm_gain_scale: 1.0       # real arm kp, kd = sim kp, kd x this
   # Sim hand gains are Nm/rad; the Wuji firmware takes A/rad and applies ~1.95x the documented law:
@@ -440,6 +443,8 @@ workspace:
 # deploy/basic_control.py (typed commands) and its page, deploy/control_gui.py (sliders, buttons, the robot and
 # a ghost of where the sliders would put it, green inside the workspace, red outside)
 control:
+  arm: Rizon4s-063533       # basic_control's robot.arm and robot.hand unless given on its command line: the
+  hand: WH2KA01260825022    #   real ones (robot.py / run.py keep robot: above). Sim: robot.arm=sim robot.hand=sim
   gui: true                 # basic_control also starts the page: http://<robot PC>:gui_port
   gui_port: 8095
   command_port: 5565        # the page -> basic_control: command lines, as typed
