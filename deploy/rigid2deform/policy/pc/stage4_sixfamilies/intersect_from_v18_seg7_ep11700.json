@@ -1,0 +1,122 @@
+{
+ "env": {
+  "obs": {
+   "object": "pointcloud",
+   "pointcloud": {
+    "n_points": 64,
+    "goal": "goal_fixed",
+    "ref_step": 12,
+    "fk_points": 0,
+    "chunk": 1024,
+    "cameras": "ab",
+    "manipuland_only": true,
+    "n_cloth_cand": 768,
+    "use_warp": true,
+    "n_ref": 64,
+    "labels": false,
+    "split_goal": true,
+    "pointnet_widths": [
+     32,
+     64,
+     128
+    ],
+    "compile_pointnet": true,
+    "critic_grid_side": 7
+   }
+  },
+  "domain_randomization": {
+   "proprio": {
+    "delay_max": 3,
+    "joint_pos_noise_std": 0.0,
+    "joint_vel_noise_std": 0.0
+   },
+   "pointcloud": {
+    "delay_max": 6,
+    "cam_pos_noise": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "calib_xyz": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "calib_rot_deg": 0.0,
+    "depth_noise_std_range": [
+     0.001,
+     0.004
+    ],
+    "drop_prob_range": [
+     0.0,
+     0.3
+    ],
+    "near_table_drop_episode_prob": 0.0,
+    "near_table_drop_height_range": [
+     0.0,
+     0.0
+    ],
+    "near_table_drop_prob_range": [
+     0.0,
+     0.0
+    ],
+    "outlier_frac_range": [
+     0.0,
+     0.0
+    ],
+    "outlier_shift_range": [
+     0.02,
+     0.05
+    ],
+    "cloth_weight_range": [
+     1.0,
+     1.0
+    ],
+    "wrinkle_std_range": [
+     0.0,
+     0.0
+    ],
+    "wrinkle_wavelength_range": [
+     0.03,
+     0.1
+    ],
+    "height_offset_range": [
+     0.0,
+     0.0
+    ],
+    "flying_frac_range": [
+     0.0,
+     0.0
+    ],
+    "flying_cloth_margin": 0.05,
+    "flying_height_range": [
+     -0.002,
+     0.035
+    ],
+    "flying_robot_share": 0.2,
+    "flying_robot_shift_range": [
+     0.01,
+     0.04
+    ]
+   },
+   "action": {
+    "delay_max": 2,
+    "noise_std": 0.0
+   }
+  }
+ },
+ "layout": {
+  "n_proprio": 103,
+  "num_points": 128,
+  "point_dim": 3,
+  "split_goal": true,
+  "n_live": 64,
+  "widths": [
+   32,
+   64,
+   128
+  ],
+  "compile": true
+ },
+ "teacher": null
+}
