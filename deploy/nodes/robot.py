@@ -191,7 +191,7 @@ async def publish_joint_state(cfg, spec, arm, hand, status: dict) -> None:
             now = time.time()
             dq = np.r_[arm.state["qvel"], hand_velocity(q[HAND], now, memo, spec["policy_dt"])]
             send(pub, "joint_state", {"seq": seq, "t": now, "q": q, "dq": dq, "tripped": status.get("tripped"),
-                                     "ready": bool(status.get("ready"))})
+                                     "ready": bool(status.get("ready")), "episode": status.get("episode", 0)})
             seq += 1
             await ticker.wait()
     finally:
@@ -327,13 +327,36 @@ async def hand_to_home(rc, spec, arm, hand, mode: str) -> str | None:
     return None
 
 
+async def sim_reset(cfg, spec, arm, hand, world, status: dict, episode: int) -> np.ndarray:
+    """The sim's next episode (policy.py asks: sim_reset): the hand home (lets go), then the arm, the trip
+    cleared, the sheet flat at a new pose (robot_sim.SimWorld.reset_sheet). Returns what is commanded."""
+    rc, home, v = cfg.robot, spec["default_q"], cfg.robot.move_speed
+    status["ready"] = False
+    print(f"[robot] sim reset for episode {episode}: hand, then arm, home ...", flush=True)
+    await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
+    await arm.move(home[ARM], max_velocity=v, max_acceleration=2.0 * v, max_jerk=10.0 * v)
+    set_arm_gains(arm, rc, spec)
+    pose = world.reset_sheet(episode)
+    status.pop("tripped", None)
+    status["episode"], status["ready"] = episode, True
+    print(f"[robot] sim reset: the sheet at x {pose[0]:+.3f}, y {pose[1]:+.3f}, fold direction {pose[2]:+.0f} deg; "
+          f"episode {episode} ready", flush=True)
+    return hold(arm, hand)
+
+
 async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
     """Forward joint_target to the robot until Ctrl-C, with the three safety checks.
-    No new target for target_timeout_s: hold. A safety trip: hold, ignore every later target."""
+    No new target for target_timeout_s: hold. A safety trip: hold, ignore every later target.
+    In the sim with a sheet, a sim_reset from policy.py starts its next episode (sim_reset())."""
     rc = cfg.robot
     if (why := await hand_to_home(rc, spec, arm, hand, "policy")) is not None:
         return why
 
+    world, resets = None, None
+    if rc.arm == "sim" and rc.sim.sheet.enabled:
+        from deploy.sim import robot_sim
+        world = robot_sim._WORLD
+        resets = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "sim_reset")
     sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "joint_target")
     commanded = read_q(arm, hand)         # what the robot is being sent (at start: where it is)
     status["ready"] = True                # policy.py starts only now, from this pose (not mid hand-move)
@@ -341,6 +364,12 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
     ticker = Ticker(rc.rate_hz)
     try:
         while (q := read_q(arm, hand)) is not None:
+            reset = recv_latest(resets) if resets is not None else None
+            if reset is not None and reset["episode"] != status.get("episode", 0):
+                commanded = await sim_reset(cfg, spec, arm, hand, world, status, int(reset["episode"]))
+                target, last_seq, following = None, None, False
+                recv_latest(sub)          # drop the last episode's last target
+                continue
             target = recv_latest(sub) or target
             fresh = target is not None and age(target) < rc.target_timeout_s
             if not status.get("tripped"):
@@ -367,6 +396,8 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
         return ARM_STOPPED
     finally:
         sub.close(linger=0)
+        if resets is not None:
+            resets.close(linger=0)
 
 
 def send_openloop(pub, roll: dict, k: int, seq: int, targets: bool = True) -> None:

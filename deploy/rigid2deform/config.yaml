@@ -40,7 +40,10 @@ bus:
 run:
   viewer: true              # start viewer.py; it stays open after robot and policy stop
   confirm_hardware: true    # type 'go' before real hardware moves
-  duration_s: 300.0         # policy time to run (the episode's own timeout usually ends it first)
+  duration_s: 300.0         # policy time to run, each episode (the episode's own timeout usually ends it first)
+  episodes: 1               # the sim with a sheet (robot.sim.sheet.enabled): this many episodes, each ended by the fold,
+                            #   the timeout or a safety trip; between them robot.py brings the hand, then the arm,
+                            #   home and lays the sheet flat again (robot.sim.sheet.random: at a new random pose)
 
 # --------------------------------------------------------------------------------------- policy
 # The five runs in policy/ (flat7RW_base, _fricition, _sysid, _allDR, box2RW_allDR; the README says
@@ -109,10 +112,33 @@ robot:
                             #   perception/pc_sim_node.py: perception.source=sim). Values: isaacsimenvs khai/dev
                             #   tasks/cloth/config/task.yaml defaults (the stage-4 recipe is not in the repo)
       enabled: false
+      kind: plates          # plates: training's rigid cloth (two plates on a hinge) | cloth: a deformable one
+                            #   (MuJoCo flex, `cloth`)
+      cloth:                # kind=cloth
+        count: [7, 7]       # vertices across the fold (odd: a column on the fold line), along it. 9 x 9: real time
+                            #   only with fewer solver iterations, which blow it up under a pressing hand
+        damping: 0.001      # edge damping (edges are held at length; no bending stiffness: robot_sim._add_cloth)
+        radius: 0.001       # m, half its thickness (contact)
+        solref: [0.005, 1.0]   # its contacts' softness
+        # with the cloth the world's solver changes, to keep each 1 ms step under 1 ms with the hand pressing on it
+        # (Newton 1e-10 + noslip 10: 1.4-8 ms a step). Tested (real controllers, the hand pressed into the cloth
+        # and swept): CG 20 iterations blows the cloth up (94 m/s); 60 holds it (0.2 m/s) and keeps real time 7 x 7
+        noslip_iterations: 0   # replaces robot.sim.noslip_iterations (noslip alone: ~1 ms a step over the cloth)
+        solver: cg          # newton | cg | pgs, replaces the hand fit's (newton)
+        tolerance: 1.0e-6   # replaces the fit's 1e-10
+        iterations: 60      # replaces the fit's 50
+        friction_solimp: [0.99, 0.999, 0.001, 0.5, 2.0]   # replaces robot.sim.friction_solimp: without noslip the hand's
+                            #   joints creep through their friction; stiffer, they mostly hold. Replaying the
+                            #   2026-12-08 real moves: hand 0.41 deg RMS (the plates' settings), 0.96 with these
+                            #   solver settings and the fit's solimp, 0.53 with this
       size: 0.115           # m, across the fold (training: 0.10-0.25). The real sheet (2026-12-08 runs' goal): 11.3 x 12.6 cm
       aspect: 1.1           # along the fold line / size (training: 0.5, 0.75, 1)
       thickness: 0.001      # m, the slab
       density: 2.0          # kg/m^2
+      random: false         # each episode's sheet at a random pose around `pose`: x, y +- random_xy_m, yaw +-
+      random_xy_m: 0.10     #   random_yaw_deg (training: +- 0.10 m, any yaw); drawn with pose_seed (null: a new
+      random_yaw_deg: 180.0 #   draw every run)
+      pose_seed: null
       pose: [0.015, -0.514, -92.0]   # the fold line's centre x, y (base frame, m) and the fold direction's yaw (deg; the
                             #   moving half's side; 0 = +x, -90 = away from the robot): the real sheet's (2026-12-08
                             #   runs: folds away from the robot). Training: centre (0, -0.51) +- 0.10, any yaw
@@ -126,6 +152,11 @@ robot:
       drop_frac: 0.1        # points dropped at random (training: 0-0.3 per episode)
       seed: 0
       report_s: 1.0         # pc_sim_node.py prints the fold angle and the hand-sheet contacts this often
+      success_tolerance_m: 0.005   # the sim run ends (policy.py) the first step training's success test holds
+                            #   (rigid: success_steps 1): every corner of the moving half within this of its
+                            #   fold target (training's rigid keypoint_tolerance is 0.015: ~167 deg; 0.005:
+                            #   ~175 deg) and the footprint at most
+      max_folded_footprint: 0.65   # this x the unfolded size (across the fold)
     noslip_iterations: 10   # > 0: joint friction holds (MuJoCo's noslip pass) instead of creeping under a load:
                             #   the real fingers do (open hand at rest, 2026-12-08: creep 0.69 -> 0.04 deg vs real)
     friction_solimp: null   # the hand joints' friction constraint solimp; null: the fit's ([0.9, 0.95, 0.001, 0.5, 2])
