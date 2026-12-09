@@ -231,7 +231,10 @@ _libc = None
 
 
 def _sigint_when_parent_dies() -> None:
-    """In the child, before exec: Linux sends it SIGINT when the process that started it ends."""
+    """In the child, before exec: Linux sends it SIGINT when the process that started it ends. And SIGINT
+    acts (KeyboardInterrupt) even if the parent ignores it, as a shell's background job does: stop_node
+    and this both stop a node with it."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     if _libc is not None:
         _libc.prctl(_PR_SET_PDEATHSIG, signal.SIGINT)
 

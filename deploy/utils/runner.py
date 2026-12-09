@@ -70,7 +70,7 @@ def run(config_path: Path, policy_script: Path, check=None) -> None:
     try:
         if cfg.run.viewer:
             nodes["viewer"] = start_node("viewer.py", config_arg)
-        if cfg.robot.arm != "mujoco" and cfg.run.confirm_hardware:
+        if cfg.robot.arm not in ("mujoco", "sim") and cfg.run.confirm_hardware:
             confirm(cfg, nodes, config_arg)
         if cfg.record.name:
             nodes["recorder"] = start_node("recorder.py", config_arg)
