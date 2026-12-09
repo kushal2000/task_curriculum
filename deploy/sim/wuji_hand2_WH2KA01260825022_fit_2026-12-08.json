@@ -4,8 +4,9 @@
  "firmware": "2.10.0",
  "handedness": "right",
  "runs": [
-  "sysid-20261209T014659Z:palm-down (all fingers, --flex 35)",
-  "sysid-20261209T010212Z:palm-down (index, about home)"
+  "sysid-20261209T021102Z:palm-down (thumb, middle, ring, pinky about home)",
+  "sysid-20261209T014659Z:palm-down (all fingers, aiowuji sysid_ref_collect --flex 35)",
+  "sysid-20261209T010212Z:palm-down (index about home)"
  ],
  "model": "wuji_hand2_right.xml",
  "firmware_law": {
@@ -239,277 +240,277 @@
   "middle_S1": {
    "mjcf_joint": "r_middle_finger_mcp_flex",
    "gear": 0.6611058260611473,
-   "armature": 0.00013502739879910295,
-   "damping": 6.611058260611471e-06,
-   "frictionloss": 0.06561727003764682,
-   "stiffness": 0.04122219440927094,
-   "springref": 0.5246317380460102,
+   "armature": 0.00017204181344824117,
+   "damping": 1.0116616732882345e-05,
+   "frictionloss": 0.06888859757134909,
+   "stiffness": 0.05317846575354486,
+   "springref": 0.4867441254204411,
    "current_units": {
-    "armature": 0.00020424475700598943,
-    "damping": 9.999999999999997e-06,
-    "frictionloss": 0.09925380695643381,
-    "stiffness": 0.06235339757156851,
-    "springref": 0.5246317380460102
+    "armature": 0.00026023339481556556,
+    "damping": 1.5302567809993302e-05,
+    "frictionloss": 0.10420207303539541,
+    "stiffness": 0.0804386584677084,
+    "springref": 0.4867441254204411
    },
    "initial_current_units": {
-    "armature": 0.0006231285864122541,
+    "armature": 0.0006605486764422136,
     "damping": 9.999999999999997e-06,
-    "frictionloss": 0.08176928123575954,
-    "stiffness": 0.05697159011882909,
-    "springref": 0.4414642291652105
+    "frictionloss": 0.0878290290789766,
+    "stiffness": 0.09605806550243735,
+    "springref": 0.46473602318455154
    }
   },
   "middle_S2": {
    "mjcf_joint": "r_middle_finger_mcp_abd",
    "gear": 0.20088245343459565,
-   "armature": 2.2862594848635744e-05,
-   "damping": 0.0008096902910762762,
-   "frictionloss": 0.02138390852340909,
-   "stiffness": 0.02434781566775472,
-   "springref": 0.043062192830113866,
+   "armature": 2.3231898215431024e-05,
+   "damping": 0.0012733979940820921,
+   "frictionloss": 0.020740871975116343,
+   "stiffness": 0.020601679177411795,
+   "springref": 0.033104976167914066,
    "current_units": {
-    "armature": 0.00011381081053990345,
-    "damping": 0.0040306670753595675,
-    "frictionloss": 0.1064498574056463,
-    "stiffness": 0.12120429261723453,
-    "springref": 0.043062192830113866
+    "armature": 0.00011564921583853009,
+    "damping": 0.006339020518268867,
+    "frictionloss": 0.1032487985909096,
+    "stiffness": 0.10255589189186896,
+    "springref": 0.033104976167914066
    },
    "initial_current_units": {
-    "armature": 0.0008464818329438348,
-    "damping": 0.009464668273174626,
-    "frictionloss": 0.09013536273959634,
-    "stiffness": 0.10355744106168836,
-    "springref": 0.04350207538784484
+    "armature": 0.0008919520002513577,
+    "damping": 0.009035716324236472,
+    "frictionloss": 0.08820554500356746,
+    "stiffness": 0.0906578421554087,
+    "springref": 0.037367922682455194
    }
   },
   "middle_S3": {
    "mjcf_joint": "r_middle_finger_pip",
    "gear": 0.16357559267965466,
-   "armature": 1.697954612630509e-05,
-   "damping": 1.6357559267965463e-06,
-   "frictionloss": 0.013092690002077224,
-   "stiffness": 0.00742116741396046,
-   "springref": 0.22125869643988952,
+   "armature": 1.7373960010094993e-05,
+   "damping": 5.774561154338964e-06,
+   "frictionloss": 0.014334827398479312,
+   "stiffness": 0.0036271041666066854,
+   "springref": -0.2759661264324747,
    "current_units": {
-    "armature": 0.00010380244294488187,
-    "damping": 9.999999999999997e-06,
-    "frictionloss": 0.08004060867270009,
-    "stiffness": 0.0453684274798504,
-    "springref": 0.22125869643988952
+    "armature": 0.00010621364548022784,
+    "damping": 3.530209525603142e-05,
+    "frictionloss": 0.08763426843607738,
+    "stiffness": 0.022173871463268862,
+    "springref": -0.2759661264324747
    },
    "initial_current_units": {
-    "armature": 0.00033486004759588305,
+    "armature": 0.0003501604159379874,
     "damping": 9.999999999999997e-06,
-    "frictionloss": 0.08456336147257842,
-    "stiffness": 0.029353020092620887,
-    "springref": 0.04936561304383233
+    "frictionloss": 0.08751896011985483,
+    "stiffness": 0.021635926263985365,
+    "springref": -0.2153782452244019
    }
   },
   "middle_S4": {
    "mjcf_joint": "r_middle_finger_dip",
    "gear": 0.11381022665424248,
-   "armature": 2.1743079750142886e-05,
-   "damping": 1.1381022665424246e-06,
-   "frictionloss": 0.006246131073772773,
-   "stiffness": 0.0002682887064907345,
-   "springref": 0.02361845262296143,
+   "armature": 2.3359988373848525e-05,
+   "damping": 1.3368760385053407e-06,
+   "frictionloss": 0.006713771947537923,
+   "stiffness": 0.0002478847419298946,
+   "springref": -0.11793635881156395,
    "current_units": {
-    "armature": 0.00019104680123517155,
-    "damping": 9.999999999999997e-06,
-    "frictionloss": 0.0548819843119075,
-    "stiffness": 0.0023573339090677712,
-    "springref": 0.02361845262296143
+    "armature": 0.00020525386040058237,
+    "damping": 1.174653700116769e-05,
+    "frictionloss": 0.058990937325294,
+    "stiffness": 0.0021780533192590234,
+    "springref": -0.11793635881156395
    },
    "initial_current_units": {
-    "armature": 0.00035564437437936574,
+    "armature": 0.0003805294786059814,
     "damping": 9.999999999999997e-06,
-    "frictionloss": 0.053532140669169795,
-    "stiffness": 0.0024082172219389354,
-    "springref": 0.096116855340512
+    "frictionloss": 0.05627548513214601,
+    "stiffness": 0.0051080021941676355,
+    "springref": 0.16415148496803716
    }
   },
   "ring_S1": {
    "mjcf_joint": "r_ring_finger_mcp_flex",
    "gear": 0.5566927037286277,
-   "armature": 8.814328831306465e-05,
-   "damping": 5.566927037286275e-06,
-   "frictionloss": 0.06026168452891733,
-   "stiffness": 0.036800965869663055,
-   "springref": 0.1879569091948453,
+   "armature": 0.00010008332125704638,
+   "damping": 7.104410529738009e-05,
+   "frictionloss": 0.0628300529014728,
+   "stiffness": 0.039324010169563765,
+   "springref": 0.1841743089879591,
    "current_units": {
-    "armature": 0.00015833383071611455,
-    "damping": 9.999999999999997e-06,
-    "frictionloss": 0.10824945993596718,
-    "stiffness": 0.0661064275194857,
-    "springref": 0.1879569091948453
+    "armature": 0.00017978198849510023,
+    "damping": 0.00012761817214693033,
+    "frictionloss": 0.11286307954217542,
+    "stiffness": 0.07063863044401088,
+    "springref": 0.1841743089879591
    },
    "initial_current_units": {
-    "armature": 0.0005901219784045858,
+    "armature": 0.0006362688112796993,
     "damping": 9.999999999999997e-06,
-    "frictionloss": 0.10283426486347176,
-    "stiffness": 0.0693871548279483,
-    "springref": 0.3106695934959991
+    "frictionloss": 0.10709238898763633,
+    "stiffness": 0.07400652986566486,
+    "springref": 0.2801533717800951
    }
   },
   "ring_S2": {
    "mjcf_joint": "r_ring_finger_mcp_abd",
    "gear": 0.20533870527299003,
-   "armature": 3.7177926379167516e-05,
-   "damping": 0.0018201815537965506,
-   "frictionloss": 0.01834504211757101,
-   "stiffness": 0.023958952683190274,
-   "springref": 0.025105490257910642,
+   "armature": 2.8582555283976442e-05,
+   "damping": 0.0018062236329759438,
+   "frictionloss": 0.01805625216795391,
+   "stiffness": 0.01993763352396612,
+   "springref": 0.015708063107290574,
    "current_units": {
-    "armature": 0.00018105659295816087,
-    "damping": 0.008864288646296315,
-    "frictionloss": 0.08934040025810999,
-    "stiffness": 0.11668015852801718,
-    "springref": 0.025105490257910642
+    "armature": 0.00013919711457212618,
+    "damping": 0.00879631353755074,
+    "frictionloss": 0.08793399249278798,
+    "stiffness": 0.09709632432648191,
+    "springref": 0.015708063107290574
    },
    "initial_current_units": {
-    "armature": 0.000805966798402799,
-    "damping": 0.004854304764947587,
-    "frictionloss": 0.08442826298165035,
-    "stiffness": 0.08981787624138321,
-    "springref": 0.05428360910865075
+    "armature": 0.0008280427556318447,
+    "damping": 0.004894536090621717,
+    "frictionloss": 0.08072107474891271,
+    "stiffness": 0.07720099228532505,
+    "springref": 0.042915708100382005
    }
   },
   "ring_S3": {
    "mjcf_joint": "r_ring_finger_pip",
    "gear": 0.1685661747416786,
-   "armature": 1.539394271585221e-05,
-   "damping": 1.6856617474167856e-06,
-   "frictionloss": 0.010172881654968942,
-   "stiffness": 0.004568017495619295,
-   "springref": 0.143097598949422,
+   "armature": 1.5848910765656212e-05,
+   "damping": 1.9812981336549354e-05,
+   "frictionloss": 0.011240691672511436,
+   "stiffness": 0.0033873894796117906,
+   "springref": -0.08698376249244771,
    "current_units": {
-    "armature": 9.132284540147427e-05,
-    "damping": 9.999999999999997e-06,
-    "frictionloss": 0.060349483937441814,
-    "stiffness": 0.027099253468969162,
-    "springref": 0.143097598949422
+    "armature": 9.402189252941214e-05,
+    "damping": 0.00011753829833839447,
+    "frictionloss": 0.06668414757431246,
+    "stiffness": 0.02009530965985815,
+    "springref": -0.08698376249244771
    },
    "initial_current_units": {
-    "armature": 0.0004382388828872261,
-    "damping": 9.999999999999997e-06,
-    "frictionloss": 0.05928210236175181,
-    "stiffness": 0.01739013874743988,
-    "springref": -0.11738089390257092
+    "armature": 0.00044530959595092984,
+    "damping": 0.0013442744214512427,
+    "frictionloss": 0.06208096717243945,
+    "stiffness": 0.01855170936370385,
+    "springref": -0.12441217831396335
    }
   },
   "ring_S4": {
    "mjcf_joint": "r_ring_finger_dip",
    "gear": 0.16347098736887541,
-   "armature": 3.50620029381304e-05,
+   "armature": 3.23968082432006e-05,
    "damping": 1.6347098736887537e-06,
-   "frictionloss": 0.010517624773009366,
-   "stiffness": 0.001318106454052585,
-   "springref": 0.5741089950253787,
+   "frictionloss": 0.010209647086400831,
+   "stiffness": 0.0002802023932656635,
+   "springref": -0.32355543317052493,
    "current_units": {
-    "armature": 0.0002144845608536781,
+    "armature": 0.00019818078280824583,
     "damping": 9.999999999999997e-06,
-    "frictionloss": 0.06433939711440137,
-    "stiffness": 0.008063243975386608,
-    "springref": 0.5741089950253787
+    "frictionloss": 0.06245540722992372,
+    "stiffness": 0.0017140802644898781,
+    "springref": -0.32355543317052493
    },
    "initial_current_units": {
-    "armature": 0.0003976047088436741,
+    "armature": 0.0004327718962802286,
     "damping": 9.999999999999997e-06,
-    "frictionloss": 0.06808370944936602,
-    "stiffness": 0.0034608587168473482,
-    "springref": 0.0018904806270248562
+    "frictionloss": 0.06366814606211689,
+    "stiffness": 0.0035402318059603037,
+    "springref": -0.3056268974008872
    }
   },
   "pinky_S1": {
    "mjcf_joint": "r_pinky_mcp_flex",
    "gear": 0.4776970816829867,
-   "armature": 2.8167977500092456e-05,
-   "damping": 8.314870832810997e-06,
-   "frictionloss": 0.023728365102742396,
-   "stiffness": 0.04162566908551241,
-   "springref": 0.35151112209194163,
+   "armature": 3.118695517679869e-05,
+   "damping": 2.5837908173840272e-05,
+   "frictionloss": 0.02728813212447987,
+   "stiffness": 0.040252217370365995,
+   "springref": 0.2731114231678932,
    "current_units": {
-    "armature": 5.896619129606809e-05,
-    "damping": 1.7406157901397817e-05,
-    "frictionloss": 0.04967240959300901,
-    "stiffness": 0.08713821097432699,
-    "springref": 0.35151112209194163
+    "armature": 6.52860491986326e-05,
+    "damping": 5.408847816865467e-05,
+    "frictionloss": 0.057124343377481734,
+    "stiffness": 0.08426305898405824,
+    "springref": 0.2731114231678932
    },
    "initial_current_units": {
-    "armature": 0.0005024976148949448,
+    "armature": 0.0005477548317620587,
     "damping": 9.999999999999997e-06,
-    "frictionloss": 0.0473380132312263,
-    "stiffness": 0.0779529257805251,
-    "springref": 0.3192491339933417
+    "frictionloss": 0.05241790009389929,
+    "stiffness": 0.08367740042454173,
+    "springref": 0.29634090917727607
    }
   },
   "pinky_S2": {
    "mjcf_joint": "r_pinky_mcp_abd",
    "gear": 0.10904943071242544,
-   "armature": 2.6518943253719872e-05,
-   "damping": 0.002915263689148808,
-   "frictionloss": 0.013085331960060322,
-   "stiffness": 0.02636559897716123,
-   "springref": 0.07231368433389776,
+   "armature": 1.5716154410125734e-05,
+   "damping": 0.0029901996809707757,
+   "frictionloss": 0.011928459681926731,
+   "stiffness": 0.024067590446545068,
+   "springref": 0.05463938665084579,
    "current_units": {
-    "armature": 0.000243182775741884,
-    "damping": 0.02673341502200647,
-    "frictionloss": 0.1199945004258453,
-    "stiffness": 0.24177658521381945,
-    "springref": 0.07231368433389776
+    "armature": 0.00014411954567255698,
+    "damping": 0.02742058955682437,
+    "frictionloss": 0.10938580425406626,
+    "stiffness": 0.22070349463825975,
+    "springref": 0.05463938665084579
    },
    "initial_current_units": {
-    "armature": 0.0011070063189555443,
-    "damping": 0.03368034757280384,
-    "frictionloss": 0.10245576503367818,
-    "stiffness": 0.20750610823110124,
-    "springref": 0.04378928096823823
+    "armature": 0.001151571251239542,
+    "damping": 0.031867852445878884,
+    "frictionloss": 0.09609477978056796,
+    "stiffness": 0.1899492543195097,
+    "springref": 0.03470192013950814
    }
   },
   "pinky_S3": {
    "mjcf_joint": "r_pinky_pip",
    "gear": 0.10018253626788022,
-   "armature": 1.753411471942702e-05,
-   "damping": 0.0010661834063048021,
-   "frictionloss": 0.010965126006776562,
-   "stiffness": 0.0032628740857970017,
-   "springref": -0.16300994171434624,
+   "armature": 1.4955723567110569e-05,
+   "damping": 9.576838483197143e-05,
+   "frictionloss": 0.012381789410974588,
+   "stiffness": 0.0028028690085416803,
+   "springref": -0.3390120575985704,
    "current_units": {
-    "armature": 0.0001750216691713831,
-    "damping": 0.010642407809020841,
-    "frictionloss": 0.10945147143666516,
-    "stiffness": 0.03256929009136216,
-    "springref": -0.16300994171434624
+    "armature": 0.00014928473688388303,
+    "damping": 0.0009559389131045186,
+    "frictionloss": 0.12359229335007707,
+    "stiffness": 0.02797762078060221,
+    "springref": -0.3390120575985704
    },
    "initial_current_units": {
-    "armature": 0.0006489547460309774,
-    "damping": 0.0033400717275321617,
-    "frictionloss": 0.09924407892707054,
-    "stiffness": 0.02525594248087213,
-    "springref": -0.33051844013067716
+    "armature": 0.0006332314012089417,
+    "damping": 0.0013167265902311012,
+    "frictionloss": 0.10780198188867572,
+    "stiffness": 0.02932553117436585,
+    "springref": -0.2706513602563471
    }
   },
   "pinky_S4": {
    "mjcf_joint": "r_pinky_dip",
    "gear": 0.15699540928937786,
-   "armature": 4.7139744904046395e-05,
-   "damping": 0.003805597635234093,
-   "frictionloss": 0.012928625159828717,
-   "stiffness": 0.0002954144958508654,
-   "springref": 0.260484526988483,
+   "armature": 4.962183246785982e-05,
+   "damping": 0.003986564825628519,
+   "frictionloss": 0.014472003444988545,
+   "stiffness": 0.0010210844374953802,
+   "springref": 0.234414032756599,
    "current_units": {
-    "armature": 0.0003002619319725282,
-    "damping": 0.024240184171369753,
-    "frictionloss": 0.08235033889429437,
-    "stiffness": 0.0018816760132543114,
-    "springref": 0.260484526988483
+    "armature": 0.00031607186918692395,
+    "damping": 0.025392875139937265,
+    "frictionloss": 0.09218106128385822,
+    "stiffness": 0.006503912707493835,
+    "springref": 0.234414032756599
    },
    "initial_current_units": {
-    "armature": 0.0005575995707108424,
-    "damping": 0.029691509497860022,
-    "frictionloss": 0.06913134397417757,
-    "stiffness": 0.011971307741346129,
-    "springref": 0.3173567152217867
+    "armature": 0.0005375344493830209,
+    "damping": 0.02857938038606809,
+    "frictionloss": 0.0749296530756388,
+    "stiffness": 0.010527653811461344,
+    "springref": 0.17474875863160294
    }
   }
  },
@@ -1405,5 +1406,5 @@
    ]
   }
  },
- "note": "index, middle, ring, pinky refit 2026-12-08 from the two palm-down runs in `runs` (sysid_fit --gear-from the 2026-10-09 fit, whose gears and firmware_law are kept); thumb_S1-S4 still the 2026-10-09 fit (today's thumb data, 14-56 deg only, put it 3.6 deg off at home). The 2026-10-09 fit: wuji_hand2_WH2KA01260825022_fit.json"
+ "note": "index, middle, ring, pinky refit 2026-12-08 from the three palm-down runs in `runs` (each finger about home and about 35 deg flexion; sysid_fit --gear-from the 2026-10-09 fit, whose gears and firmware_law are kept). thumb_S1-S4 still the 2026-10-09 fit (fingers-up + palm-down): refit from palm-down alone it matched a real run worse (0.58 vs 0.44 deg RMS). The 2026-10-09 fit: wuji_hand2_WH2KA01260825022_fit.json"
 }
