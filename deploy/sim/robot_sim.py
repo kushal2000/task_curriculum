@@ -130,9 +130,18 @@ def build_world(sc, wc):
     frame.attach_body(hand.body("r_wrist"), HAND, "")
 
     (x0, x1), (y0, y1), top = map(float, wc.table_x), map(float, wc.table_y), float(wc.table_top_z)
+    every = CONTACT_HAND | CONTACT_ARM | CONTACT_SHEET
+    foam = sc.foam if sc.foam.enabled else None      # the black foam on the real table: its top is the table top
+    under = top - (float(foam.thickness) if foam is not None else 0.0)
     world.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
-                             size=[(x1 - x0) / 2, (y1 - y0) / 2, 0.025], pos=[(x0 + x1) / 2, (y0 + y1) / 2, top - 0.025],
-                             contype=0, conaffinity=CONTACT_HAND | CONTACT_ARM | CONTACT_SHEET, rgba=[0.55, 0.43, 0.33, 1.0])
+                             size=[(x1 - x0) / 2, (y1 - y0) / 2, 0.025], pos=[(x0 + x1) / 2, (y0 + y1) / 2, under - 0.025],
+                             contype=0, conaffinity=every, rgba=[0.55, 0.43, 0.33, 1.0])
+    if foam is not None:                             # soft: a finger pressing on it sinks in (solref, solimp)
+        h = float(foam.thickness) / 2
+        world.worldbody.add_geom(name="foam", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                 size=[(x1 - x0) / 2, (y1 - y0) / 2, h], pos=[(x0 + x1) / 2, (y0 + y1) / 2, top - h],
+                                 contype=0, conaffinity=every, rgba=[0.08, 0.08, 0.08, 1.0],
+                                 solref=[float(v) for v in foam.solref], solimp=[float(v) for v in foam.solimp])
     if sc.sheet.enabled:
         _add_sheet(world, sc.sheet, top)
 
