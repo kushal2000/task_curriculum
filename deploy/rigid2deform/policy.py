@@ -118,7 +118,7 @@ def run_fold_keypoints(cfg, spec, model, net, pub) -> None:
             if joints.get("tripped"):
                 stop_reason = f"robot safety trip: {joints['tripped']}"
                 break
-            if age(joints) > cfg.policy.joint_state_max_age_s:
+            if age(joints) > max_state_age:
                 stop_reason = f"joint_state {1000 * age(joints):.0f} ms old"
                 break
             if age(msg) > max_age:
@@ -174,17 +174,21 @@ def run_fold_keypoints(cfg, spec, model, net, pub) -> None:
           f"(success at most {geom['max_footprint']:.2f})", flush=True)
 
 
-def wait_for_sim_reset(sub_state, sub_cloud, pub, episode: int, timeout_s: float = 120.0) -> tuple[dict, dict]:
+def wait_for_sim_reset(sub_state, sub_cloud, pub, episode: int, pose=None,
+                       timeout_s: float = 120.0) -> tuple[dict, dict]:
     """Ask robot.py for the sim's next episode (sim_reset, again every second) and wait for it: a ready
     joint_state and a point_cloud (with its new goal / reference) of that episode."""
     state = cloud = None
     t_end, ask = time.time() + timeout_s, 0.0
-    while state is None or cloud is None:
+    payload = {"seq": episode, "episode": episode}
+    if pose is not None:
+        payload["pose"] = [float(v) for v in pose]
+    while state is None or cloud is None or age(state) > 0.04 or age(cloud) > 0.2:
         now = time.time()
         if now > t_end:
             raise SystemExit(f"[policy] no sim reset for episode {episode} after {timeout_s:.0f} s")
         if now >= ask:
-            send(pub, "sim_reset", {"seq": episode, "t": now, "episode": episode})
+            send(pub, "sim_reset", {**payload, "t": now})
             ask = now + 1.0
         new = recv_latest(sub_state)
         if new is not None and new.get("ready") and new.get("episode") == episode:
@@ -192,7 +196,7 @@ def wait_for_sim_reset(sub_state, sub_cloud, pub, episode: int, timeout_s: float
         got = recv_cloud(sub_cloud, newest=True)
         if got is not None and got.get("sim_episode") == episode:
             cloud = got
-        time.sleep(0.01)
+        time.sleep(0.005)
     return state, cloud
 
 
@@ -271,35 +275,79 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
     dt = spec["policy_dt"]
     max_steps = int(round(cfg.run.duration_s / dt))
     timeout_steps = cfg.fold.timeout_steps or spec["episode_length_steps"]
-    max_age = float(cfg.perception.max_age_s)
+    # Real hardware uses strict staleness cutoffs; sim allows brief physics/raycast spikes
+    max_age = (max(0.5, float(cfg.perception.max_age_s))
+               if cfg.robot.arm == "sim" else float(cfg.perception.max_age_s))
+    max_state_age = (max(0.5, float(cfg.policy.joint_state_max_age_s))
+                     if cfg.robot.arm == "sim" else float(cfg.policy.joint_state_max_age_s))
 
     bus = cfg.bus
     sub_state = open_subscriber(bus.host, bus.joint_state_port, "joint_state")
     sub_cloud = open_subscriber(bus.host, bus[CLOUD_PORT], CLOUD_TOPIC, latest_only=False)
 
     # the sim with a sheet: run.episodes of them, robot.py resetting the robot and the sheet between them
-    episodes = int(cfg.run.get("episodes") or 1) if cfg.robot.arm == "sim" and cfg.robot.sim.sheet.enabled else 1
+    # (run.episodes=0: interactive mode, waiting for viewer.py's Sim Scene controls between episodes)
+    sim_sheet = cfg.robot.arm == "sim" and cfg.robot.sim.sheet.enabled
+    raw_episodes = cfg.run.get("episodes")
+    interactive = sim_sheet and raw_episodes == 0
+    episodes = 1 if not sim_sheet else (0 if interactive else int(raw_episodes or 1))
+    ctrl_port = cfg.robot.sim.get("control_port") if sim_sheet else None
+    sub_ctrl = open_subscriber(bus.host, int(ctrl_port), "sim_control", latest_only=False) if ctrl_port else None
     rng = np.random.default_rng()
+    ctrl_state = {"paused": False, "auto_repeat": False, "pending_reset": None}
 
-    def play(joints: dict, cloud: dict, non_live: dict) -> tuple[str, int, float | None]:
-        """One episode from (joints, cloud): (why it stopped, steps, the mean point_cloud age)."""
+    def poll_control() -> None:
+        while sub_ctrl is not None and (msg := recv_latest(sub_ctrl)) is not None:
+            act = msg.get("action")
+            if act == "pause":
+                ctrl_state["paused"] = bool(msg.get("paused", True))
+            elif act == "auto_repeat":
+                ctrl_state["auto_repeat"] = bool(msg.get("enabled", False))
+            elif act in ("reset_run", "random_run"):
+                ctrl_state["pending_reset"] = {"pose": msg.get("pose"), "start_paused": False}
+                ctrl_state["paused"] = False
+            elif act == "place_only":
+                ctrl_state["pending_reset"] = {"pose": msg.get("pose"), "start_paused": True}
+                ctrl_state["paused"] = True
+
+    def play(joints: dict, cloud: dict, non_live: dict) -> tuple[str, int, float | None, dict, dict]:
+        """One episode from (joints, cloud): (why it stopped, steps, the mean point_cloud age, last joints, last cloud)."""
+        net.reset()                                           # fresh LSTM hidden state for every episode
         ref_seq = cloud["seq"]
         centre, name = non_live["centre"], non_live["name"]   # goal_pose: where the moving half lands
         prev_targets = joints["q"].copy()
         stop_reason, step, n_ages, sum_age = "duration", 0, 0, 0.0
+        was_paused = ctrl_state["paused"]
         t_next = time.perf_counter()
-        for step in range(max_steps):
-            # 1. newest inputs
+        while step < max_steps:
+            # 1. newest inputs + interactive controls
+            poll_control()
             joints = recv_latest(sub_state) or joints
             cloud = recv_cloud(sub_cloud, newest=True) or cloud
-            if joints.get("tripped"):
-                stop_reason = f"robot safety trip: {joints['tripped']}"
+            if ctrl_state["pending_reset"] is not None:
+                stop_reason = "user reset"
                 break
-            if age(joints) > cfg.policy.joint_state_max_age_s:
+            if age(joints) > max_state_age:
                 stop_reason = f"joint_state {1000 * age(joints):.0f} ms old"
                 break
             if age(cloud) > max_age:
                 stop_reason = f"{CLOUD_TOPIC} {1000 * age(cloud):.0f} ms old"
+                break
+            if ctrl_state["paused"]:
+                was_paused = True
+                now = time.time()
+                send(pub, "goal_pose", {
+                    "seq": step, "t": now, "goal_index": 0, "pos": centre, "quat_wxyz": IDENTITY,
+                    "status": f"**PAUSED** (episode {episode + 1}) · uncheck Pause or click Reset & Run in Sim Scene"})
+                time.sleep(dt)
+                t_next = time.perf_counter()
+                continue
+            if was_paused:
+                was_paused = False
+                prev_targets = joints["q"].copy()     # resume smoothly from measured pose
+                t_next = time.perf_counter()
+            if joints.get("tripped"):
+                stop_reason = f"robot safety trip: {joints['tripped']}"
                 break
             if step >= timeout_steps:
                 stop_reason = "episode timeout"
@@ -323,6 +371,8 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
             now = time.time()
             n_ages, sum_age = n_ages + 1, sum_age + age(cloud)
             send(pub, "joint_target", {"seq": step, "t": now, "targets": targets})
+            ep_label = (f" · episode {episode + 1}" if interactive
+                        else (f" · episode {episode + 1} of {episodes}" if episodes > 1 else ""))
             send(pub, "goal_pose", {
                 "seq": step, "t": now, "goal_index": 0, "pos": centre, "quat_wxyz": IDENTITY,
                 "cloud_points": int(mask[:n_live].sum()), "cloud_seq": cloud["seq"],
@@ -334,14 +384,16 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
                            f"({'in' if step >= ref_step else f'from step {ref_step}'}) · "
                            + (f"sim sheet: corners **{100 * cloud['sim_fold_error']:.1f} cm** off, footprint "
                               f"{cloud['sim_footprint']:.2f}" if "sim_fold_error" in cloud else "no success test")
-                           + (f" · episode {episode + 1} of {episodes}" if episodes > 1 else ""))})
+                           + ep_label)})
 
             t_next = wait_step(t_next, dt, step)   # -> 60 Hz
-        return stop_reason, step, (sum_age / n_ages if n_ages else None)
+            step += 1
+        return stop_reason, step, (sum_age / n_ages if n_ages else None), joints, cloud
 
     results = []
+    episode = 0
     try:
-        for episode in range(episodes):
+        while interactive or episode < episodes or ctrl_state["pending_reset"] is not None:
             if episode == 0:
                 print(f"[policy] fold (point cloud): waiting for robot.py ready (hand home) and {CLOUD_TOPIC} ...",
                       flush=True)
@@ -351,8 +403,14 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
                 check_cameras(pc, cloud.get("cameras", pc_obs.CAMERAS), CLOUD_TOPIC)
                 check_manipuland_only(pc, cloud, CLOUD_TOPIC)
             else:
-                print(f"[policy] episode {episode + 1} of {episodes}: asking robot.py for a sim reset ...", flush=True)
-                joints, cloud = wait_for_sim_reset(sub_state, sub_cloud, pub, episode)
+                req = ctrl_state["pending_reset"]
+                ctrl_state["pending_reset"] = None
+                pose = req["pose"] if req is not None else None
+                if req is not None:
+                    ctrl_state["paused"] = req["start_paused"]
+                which = f"episode {episode + 1}" if interactive else f"episode {episode + 1} of {episodes}"
+                print(f"[policy] {which}: asking robot.py for a sim reset ...", flush=True)
+                joints, cloud = wait_for_sim_reset(sub_state, sub_cloud, pub, episode, pose=pose)
             non_live = non_live_group(cloud, pc)   # frozen for the episode: taken once, at its start
             non_live["group"] = pc_obs.non_live_points(non_live["group"], pc, rng)
             print(f"[policy] fold (point cloud, mode {pc_obs.mode_of(pc)}): {non_live['describe']}, the network gets it "
@@ -363,20 +421,46 @@ def run_fold_cloud(cfg, spec, model, net, pub) -> None:
                 net.warm_up()
                 test = ("the sim sheet's fold test ends it" if "sim_fold_error" in cloud
                         else "no success test: stop it yourself")
+                mode_str = "; interactive mode (Sim Scene in viewer)" if interactive else (
+                    f"; {episodes} episodes" if episodes > 1 else "")
                 print(f"[policy] running for {cfg.run.duration_s} s (episode {timeout_steps * dt:.0f} s; {test}"
-                      f"{f'; {episodes} episodes' if episodes > 1 else ''}); Ctrl-C stops", flush=True)
-            stop_reason, step, mean = play(joints, cloud, non_live)
+                      f"{mode_str}); Ctrl-C stops", flush=True)
+            stop_reason, step, mean, joints, cloud = play(joints, cloud, non_live)
             results.append((stop_reason, step * dt))
             mean_age = f", point_cloud {1000 * mean:.0f} ms old on average" if mean is not None else ""
-            which = f" episode {episode + 1} of {episodes}" if episodes > 1 else ""
+            which = (f" episode {episode + 1}" if interactive
+                     else (f" episode {episode + 1} of {episodes}" if episodes > 1 else ""))
             print(f"[policy]{which} stopped ({stop_reason}) after {step * dt:.1f} s{mean_age}", flush=True)
             if stop_reason.startswith(("joint_state", CLOUD_TOPIC)):   # a node is gone: no more episodes
                 break
+            episode += 1
+            if interactive and ctrl_state["pending_reset"] is None and not ctrl_state["auto_repeat"]:
+                print("[policy] interactive: waiting for Reset & Run in viewer (Ctrl-C stops) ...", flush=True)
+                idle_seq, last_send = 0, 0.0
+                while ctrl_state["pending_reset"] is None and not ctrl_state["auto_repeat"]:
+                    poll_control()
+                    joints = recv_latest(sub_state) or joints
+                    cloud = recv_cloud(sub_cloud, newest=True) or cloud
+                    if age(joints) > max(1.0, cfg.policy.joint_state_max_age_s) or age(cloud) > max(1.0, max_age):
+                        stop_reason = "node stopped"
+                        break
+                    now = time.time()
+                    if now - last_send >= 0.1:
+                        send(pub, "goal_pose", {
+                            "seq": idle_seq, "t": now, "goal_index": 0, "pos": non_live["centre"],
+                            "quat_wxyz": IDENTITY,
+                            "status": f"**IDLE** ({stop_reason}) · click Reset & Run or Random & Run in Sim Scene"})
+                        idle_seq, last_send = idle_seq + 1, now
+                    time.sleep(0.01)
+                if stop_reason == "node stopped":
+                    break
     except KeyboardInterrupt:
         print("[policy] stopped (Ctrl-C)", flush=True)
     finally:
         pub.close(linger=0)
-    if episodes > 1 and results:
+        if sub_ctrl is not None:
+            sub_ctrl.close(linger=0)
+    if (interactive or episodes > 1) and results:
         folded = [t for why, t in results if why.startswith("folded")]
         print(f"[policy] {len(folded)} of {len(results)} episodes folded"
               + (f", in {np.mean(folded):.1f} s on average" if folded else "") + "; the others: "

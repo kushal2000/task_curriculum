@@ -32,6 +32,7 @@ writes it), or, without one, the object -> goal keypoint distance against Play's
 """
 
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -42,8 +43,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # repo root, for 
 from deploy.utils.config import REPO, load_config, object_meshes, repo_path                                 # noqa: E402
 from deploy.utils.observation import keypoint_distance                                       # noqa: E402
 from deploy.utils.link import (CLOUD_PORT, CLOUD_TOPIC, TOPIC_PORTS, age, decode_jpeg,      # noqa: E402
-                               open_subscriber, recv_cloud, recv_latest)
-from deploy.utils.spec import base_to_env, load_spec                                         # noqa: E402
+                               open_publisher, open_subscriber, recv_cloud, recv_latest, send)
+from deploy.utils.quat import quat_apply, quat_mul                                          # noqa: E402
+from deploy.utils.spec import base_to_env, env_to_base, load_spec                            # noqa: E402
 
 MESH_DIR = REPO / "assets" / "flexiv_wuji"   # the URDF's mesh paths are relative to it (fetch_assets.sh)
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
@@ -80,10 +82,10 @@ def build_scene(server, spec, mesh_paths: list[Path]) -> dict:
     ghost = ViserUrdf(server, load_urdf(), root_node_name=root.name + "/targets",
                       mesh_color_override=(0.15, 0.85, 0.35, 0.3))
     mesh = load_mesh(mesh_path)
-    obj = server.scene.add_mesh_trimesh("/object", mesh)
+    obj = server.scene.add_mesh_trimesh("/object", mesh, visible=False)
     points = server.scene.add_point_cloud("/object_points", points=np.zeros((1, 3), np.float32),
                                           colors=np.zeros((1, 3), np.uint8), point_size=0.006, visible=False)
-    server.scene.add_frame("/object/axes", axes_length=0.06, axes_radius=0.002)
+    obj_axes = server.scene.add_frame("/object/axes", axes_length=0.06, axes_radius=0.002, visible=False)
     cloud = server.scene.add_point_cloud("/point_cloud", points=np.zeros((1, 3), np.float32), colors=CLOUD_COLOR,
                                          point_size=0.004, visible=False)
     ref = {"points": server.scene.add_point_cloud("/point_cloud_ref", points=np.zeros((1, 3), np.float32),
@@ -98,8 +100,8 @@ def build_scene(server, spec, mesh_paths: list[Path]) -> dict:
           "lines": server.scene.add_line_segments("/keypoints/error", points=np.zeros((4, 2, 3), np.float32),
                                                   colors=KP_COLOR, thickness=0.002, visible=False)}
     goal = server.scene.add_mesh_simple("/goal", vertices=mesh.vertices, faces=mesh.faces,
-                                        color=(0.95, 0.6, 0.1), opacity=0.4)
-    server.scene.add_frame("/goal/axes", axes_length=0.06, axes_radius=0.002)
+                                        color=(0.95, 0.6, 0.1), opacity=0.4, visible=False)
+    goal_axes = server.scene.add_frame("/goal/axes", axes_length=0.06, axes_radius=0.002, visible=False)
     sim_obj = server.scene.add_mesh_simple("/sim_object", vertices=mesh.vertices, faces=mesh.faces,
                                            color=(0.2, 0.45, 0.95), opacity=0.4, visible=False)
     extras = []
@@ -107,26 +109,40 @@ def build_scene(server, spec, mesh_paths: list[Path]) -> dict:
         m = load_mesh(path)
         extras.append(server.scene.add_mesh_simple(f"/object_{i}", vertices=m.vertices, faces=m.faces,
                                                    color=EXTRA_COLORS[(i - 1) % len(EXTRA_COLORS)], visible=False))
-        server.scene.add_frame(f"/object_{i}/axes", axes_length=0.06, axes_radius=0.002)
-    # the live cloud's points by camera, and the reference / goal: a toggle applies at once (paused playback too)
-    show_left = server.gui.add_checkbox("left camera (blue)", True)
-    show_right = server.gui.add_checkbox("right camera (red)", True)
-    show_ref = server.gui.add_checkbox("reference / goal", True)
-    show_taken = server.gui.add_checkbox("only the points the policy takes (its n_points live + n_ref goal)", False)
+        server.scene.add_frame(f"/object_{i}/axes", axes_length=0.06, axes_radius=0.002, visible=False)
+    # Display toggles: one-click point cloud / goal / cameras / targets / axes (applies immediately)
+    with server.gui.add_folder("Display"):
+        show_pcl = server.gui.add_checkbox("point cloud (live)", True)
+        show_ref = server.gui.add_checkbox("goal / reference", True)
+        show_left = server.gui.add_checkbox("  left camera (blue)", True)
+        show_right = server.gui.add_checkbox("  right camera (red)", True)
+        show_taken = server.gui.add_checkbox("  only policy-taken points (n_points + n_ref)", False)
+        show_targets = server.gui.add_checkbox("joint targets (green)", True)
+        show_axes = server.gui.add_checkbox("coordinate axes / pose markers", False)
     # the newest of each, env frame: the node's cloud (xyz, bits) and reference / goal (xyz, colors); the
     # policy's taken points (goal_pose's taken_*), the same two
     last_cloud = {"full": None, "taken": None, "ref_full": None, "ref_taken": None, "outline": False}
-    scene = {"cloud": cloud, "cloud_ref": ref, "show_left": show_left, "show_right": show_right,
-             "show_ref": show_ref, "show_taken": show_taken, "last_cloud": last_cloud, "clouds": {}}
-    for box in (show_left, show_right, show_ref, show_taken):
+    scene = {"cloud": cloud, "cloud_ref": ref, "show_pcl": show_pcl, "show_left": show_left, "show_right": show_right,
+             "show_ref": show_ref, "show_taken": show_taken, "show_axes": show_axes,
+             "obj_axes": obj_axes, "goal_axes": goal_axes, "last_cloud": last_cloud, "clouds": {}}
+    for box in (show_pcl, show_left, show_right, show_ref, show_taken):
         box.on_update(lambda _: show_cloud(scene))
+
+    def _toggle_axes(_=None) -> None:
+        v = bool(show_axes.value)
+        obj_axes.visible = v
+        goal_axes.visible = v
+        if not v and last_cloud["full"] is not None:
+            goal.visible = False
+
+    show_axes.on_update(_toggle_axes)
 
     return scene | {
         "robot": robot, "ghost": ghost, "object": obj, "goal": goal, "sim_object": sim_obj, "extras": extras,
         "points": points, "keypoints": kp,
         # viser's joint order -> index in the spec's joint order
         "order": [list(spec["joint_names"]).index(j) for j in robot.get_actuated_joint_names()],
-        "show_targets": server.gui.add_checkbox("show joint targets (green)", True),
+        "show_targets": show_targets,
         "status": server.gui.add_markdown("waiting for messages ..."),
         "image": server.gui.add_image(np.zeros((48, 64, 3), np.uint8), label="camera"),
     }
@@ -154,7 +170,7 @@ def show_cloud(scene: dict) -> None:
     policy.py fed the network (none until a point-cloud policy runs; its goal from ref_step)."""
     last, taken = scene["last_cloud"], scene["show_taken"].value
     live = last["taken" if taken else "full"]
-    if live is None:
+    if live is None or not scene["show_pcl"].value:
         scene["cloud"].visible = False
     else:
         xyz, bits = live
@@ -214,11 +230,13 @@ def draw(server, scene: dict, spec, msgs: dict) -> None:
         scene["ghost"].show_visual = show
         if show:
             scene["ghost"].update_cfg(msgs["joint_target"]["targets"][order])
+        has_cloud = msgs.get(CLOUD_TOPIC) is not None
         for topic, name in (("object_pose", "object"), ("goal_pose", "goal"), ("sim_object_pose", "sim_object")):
             if msgs.get(topic) is not None:
                 handle = scene[name]
                 handle.position, handle.wxyz = base_to_env(spec, msgs[topic]["pos"], msgs[topic]["quat_wxyz"])
-                handle.visible = True
+                # In point-cloud mode, hide the dummy /goal marker box on the table unless axes/markers toggled on
+                handle.visible = bool(scene["show_axes"].value) if (name == "goal" and has_cloud) else True
         pts = msgs.get("object_points")
         if pts is not None and "points" in scene:
             seen = np.asarray(pts["visible"], dtype=bool)
@@ -305,6 +323,336 @@ def success_tolerance(cfg, spec) -> float:
     return (tol or spec["success_tolerance_final"]) * spec["keypoint_scale"]
 
 
+def add_sim_controls(server, cfg, spec, scene: dict):
+    """Interactive Sim Scene panel, live 3D sim sheet + foam visualization, and 3D sheet-pose gizmo
+    (robot.arm=sim, robot.sim.sheet.enabled). Publishes `sim_control` on robot.sim.control_port and
+    subscribes to `sim_state` on robot.sim.state_port. Returns a dict with close()/update() or None."""
+    if OmegaConf.select(cfg, "robot.arm", default=None) != "sim":
+        return None
+    if not OmegaConf.select(cfg, "robot.sim.sheet.enabled", default=False):
+        return None
+    port = OmegaConf.select(cfg, "robot.sim.control_port", default=None)
+    if not port:
+        return None
+
+    # In sim-sheet mode, show only the robot and live 3D sheet mesh by default (all toggles still available)
+    scene["show_pcl"].value = False
+    scene["show_ref"].value = False
+    scene["show_targets"].value = False
+    scene["ghost"].show_visual = False
+    show_cloud(scene)
+
+    import viser
+    from deploy.sim.robot_sim import build_world, cloth_layout
+
+    sc = cfg.robot.sim
+    sh = sc.sheet
+    wc = cfg.workspace
+    x_min, x_max = (float(v) for v in wc.table_x)
+    y_min, y_max = (float(v) for v in wc.table_y)
+    top_z = float(wc.table_top_z)
+    is_cloth = str(sh.kind) == "cloth"
+    is_vol = str(sh.kind) in ("beanie", "washcloth")
+    is_flex = is_cloth or is_vol
+    flex_cfg = sh[sh.kind] if is_flex else None
+    if is_vol and flex_cfg.get("pose") is not None:
+        base_pose = [float(v) for v in flex_cfg.pose]
+    else:
+        base_pose = [float(v) for v in sh.pose]
+    if is_vol:
+        _bscan = np.load(repo_path(flex_cfg.scan))
+        size, along = float(_bscan["L"]), float(_bscan["W"])
+    else:
+        size, along = float(sh.size), float(sh.aspect) * float(sh.size)
+    slab = float(sh.thickness)
+    init_thick = float(flex_cfg.radius) * 2.0 if is_flex else slab
+    init_margin = (float(flex_cfg.contact_margin) if is_flex and flex_cfg.get("contact_margin") is not None
+                   else float(sh.contact_margin))
+    init_fric = (float(flex_cfg.friction) if is_flex and flex_cfg.get("friction") is not None
+                 else float(sh.friction))
+    init_tfric = (float(flex_cfg.fingertip_friction) if is_flex and flex_cfg.get("fingertip_friction") is not None
+                  else float(sh.fingertip_friction))
+
+    # Build once to read exact MuJoCo joint addresses for live 3D sheet mesh rendering
+    sim_model, _ = build_world(sc, wc)
+
+    if is_vol:
+        cl = cloth_layout(sim_model)
+        scan = np.load(repo_path(flex_cfg.scan))
+        b_faces = np.asarray(scan["faces"], dtype=np.int32)
+        b_pts = np.asarray(scan["pts"], dtype=float)
+        tri_x = b_pts[b_faces, 0].mean(axis=1)
+        if str(sh.kind) == "beanie":
+            split_x, col_stat, col_mov = -0.032, (0.60, 0.37, 0.04), (0.73, 0.48, 0.07)
+        else:
+            c0 = tuple(float(v) for v in (flex_cfg.get("color") or [0.55, 0.49, 0.33]))
+            split_x, col_stat, col_mov = 0.0, tuple(v * 0.90 for v in c0), c0
+        stat_faces = b_faces[tri_x < split_x]
+        mov_faces = b_faces[tri_x >= split_x]
+        v_rest = _env_points(spec, cl.rest)
+        live_stat = server.scene.add_mesh_simple("/sim_sheet/stationary",
+                                                 vertices=v_rest, faces=stat_faces,
+                                                 color=col_stat, opacity=1.0, side="double",
+                                                 flat_shading=False, visible=False)
+        live_mov = server.scene.add_mesh_simple("/sim_sheet/moving",
+                                                vertices=v_rest, faces=mov_faces,
+                                                color=col_mov, opacity=1.0, side="double",
+                                                flat_shading=False, visible=False)
+        live_info = {"cloth": cl}
+    elif is_cloth:
+        import mujoco
+        cl = cloth_layout(sim_model)
+        fid = int(mujoco.mj_name2id(sim_model, mujoco.mjtObj.mjOBJ_FLEX, "sheet/cloth"))
+        ne = int(sim_model.flex_elemnum[fid])
+        ed0 = int(sim_model.flex_elemdataadr[fid])
+        elems = sim_model.flex_elem[ed0:ed0 + 3 * ne].reshape(ne, 3).copy()   # exact MuJoCo physics triangles
+        tri_x = cl.local[elems, 0].mean(axis=1)
+        stat_elems = elems[tri_x < 0.0]
+        mov_elems = elems[tri_x >= 0.0]
+
+        def prism_faces(n_tri: int) -> np.ndarray:
+            """Per-triangle closed prism faces: 6 verts per physics triangle (0..2 top, 3..5 bottom)."""
+            base = (np.arange(n_tri, dtype=np.int32) * 6)[:, None]
+            local = np.array([
+                [0, 1, 2], [3, 5, 4],                         # top, bottom
+                [0, 3, 4], [0, 4, 1],                         # side 0-1
+                [1, 4, 5], [1, 5, 2],                         # side 1-2
+                [2, 5, 3], [2, 3, 0],                         # side 2-0
+            ], dtype=np.int32)
+            return (base[:, :, None] + local[None, :, :]).reshape(-1, 3)
+
+        def extrude_tris(verts_env: np.ndarray, tri_idx: np.ndarray, thickness: float) -> np.ndarray:
+            """Offset each exact MuJoCo triangle by +-thickness/2 (= +-flex_radius) along its own face normal."""
+            p = verts_env[tri_idx]                            # (T, 3, 3)
+            n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+            n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-8)
+            off = (max(0.0005, thickness / 2.0) * n)[:, None, :]
+            return np.concatenate([p + off, p - off], axis=1).reshape(-1, 3).astype(np.float32)
+
+        v_rest = _env_points(spec, cl.rest)
+        live_stat = server.scene.add_mesh_simple("/sim_sheet/stationary",
+                                                 vertices=extrude_tris(v_rest, stat_elems, init_thick),
+                                                 faces=prism_faces(len(stat_elems)),
+                                                 color=(0.2, 0.45, 0.85), opacity=0.95, side="double",
+                                                 flat_shading=True, visible=False)
+        live_mov = server.scene.add_mesh_simple("/sim_sheet/moving",
+                                                vertices=extrude_tris(v_rest, mov_elems, init_thick),
+                                                faces=prism_faces(len(mov_elems)),
+                                                color=(0.95, 0.55, 0.15), opacity=0.95, side="double",
+                                                flat_shading=True, visible=False)
+        live_info = {"cloth": cl, "extrude": extrude_tris, "stat_elems": stat_elems, "mov_elems": mov_elems}
+    else:
+        half = size / 2.0
+        vis_h = slab                                          # exact physical plate thickness
+        live_stat = server.scene.add_box("/sim_sheet/stationary", dimensions=(half, along, vis_h),
+                                         color=(0.2, 0.45, 0.85), opacity=0.95, visible=False)
+        live_mov = server.scene.add_box("/sim_sheet/moving", dimensions=(half, along, vis_h),
+                                        color=(0.95, 0.55, 0.15), opacity=0.95, visible=False)
+        live_info = {"free": int(sim_model.jnt_qposadr[sim_model.joint("sheet/free").id]),
+                     "hinge": int(sim_model.jnt_qposadr[sim_model.joint("sheet/hinge").id]),
+                     "half": half, "vis_h": vis_h}
+    del sim_model
+
+    pub = open_publisher(int(port))
+    state_sub = open_subscriber(cfg.bus.host, int(sc.state_port), "sim_state")
+    lock = threading.Lock()
+    seq = [0]
+    rng = np.random.default_rng()
+
+    def publish(action: str, **fields) -> None:
+        with lock:
+            seq[0] += 1
+            send(pub, "sim_control", {"seq": seq[0], "t": time.time(), "action": action, **fields})
+
+    def pose_to_env(x: float, y: float, yaw_deg: float):
+        a = np.radians(yaw_deg) / 2.0
+        return base_to_env(spec, np.array([x, y, top_z + 0.004]), np.array([np.cos(a), 0.0, 0.0, np.sin(a)]))
+
+    # 3D draggable sheet target preview (blue = stationary half, orange = moving half); hidden by default
+    p0, q0 = pose_to_env(*base_pose)
+    gizmo = server.scene.add_transform_controls(
+        "/sim_target_sheet", scale=0.14, line_width=2.5,
+        position=p0, wxyz=q0, visible=False,
+    )
+    server.scene.add_box("/sim_target_sheet/stationary", dimensions=(size / 2, along, 0.002),
+                         position=(-size / 4, 0.0, 0.0), color=(0.2, 0.45, 0.85), opacity=0.22)
+    server.scene.add_box("/sim_target_sheet/moving", dimensions=(size / 2, along, 0.002),
+                         position=(size / 4, 0.0, 0.0), color=(0.95, 0.55, 0.15), opacity=0.22)
+
+    syncing = [False]
+    with server.gui.add_folder(f"Sim Scene ({sh.kind})"):
+        show_live = server.gui.add_checkbox(f"show {sh.kind} mesh (live)", True)
+        show_gizmo = server.gui.add_checkbox("show target pose gizmo", False)
+        sx = server.gui.add_slider("sheet x [m]", x_min, x_max, 0.005, base_pose[0])
+        sy = server.gui.add_slider("sheet y [m]", y_min, y_max, 0.005, base_pose[1])
+        syaw = server.gui.add_slider("sheet yaw [deg]", -180.0, 180.0, 1.0, base_pose[2])
+
+        btn_reset = server.gui.add_button("Reset & Run", color="green", icon=viser.Icon.PLAYER_PLAY)
+        btn_rand = server.gui.add_button("Random Pose & Run", color="blue", icon=viser.Icon.DICE)
+        btn_place = server.gui.add_button("Place Sheet Only (Pause)", icon=viser.Icon.HAND_STOP)
+        chk_pause = server.gui.add_checkbox("pause policy", False)
+        chk_repeat = server.gui.add_checkbox("auto-repeat (episodes=0)", False)
+
+        with server.gui.add_folder("Physics (live)", expand_by_default=False):
+            s_thick = server.gui.add_slider("thickness [mm]" if not is_vol else "contact radius x2 [mm]",
+                                            1.0, 10.0, 0.5, init_thick * 1000.0)
+            s_margin = server.gui.add_slider("contact margin [mm]", 0.0, 15.0, 0.1, round(init_margin * 1000.0, 1))
+            bend_init = float(flex_cfg.get("bend_stiffness") or 0.0) if is_flex else 0.0
+            plast_init = float(flex_cfg.get("bend_plasticity") or 0.0) if is_flex else 0.0
+            s_bend = (server.gui.add_slider("bend stiffness [N/m]", 0.0, 30.0, 0.5, bend_init)
+                      if is_flex else None)
+            s_plast = (server.gui.add_slider("bend plasticity [1/s]", 0.0, 50.0, 1.0, plast_init)
+                       if is_flex else None)
+            s_fric = server.gui.add_slider("sheet friction", 0.05, 1.5, 0.02, init_fric)
+            s_tfric = server.gui.add_slider("fingertip friction", 0.1, 2.0, 0.02, init_tfric)
+            foam_on = bool(sc.foam.enabled)
+            foam_s0 = float(sc.foam.solref[0])
+            chk_foam = server.gui.add_checkbox("foam soft (uncheck = rigid)", foam_on)
+            s_foam = server.gui.add_slider("foam softness [s]", 0.005, 0.20, 0.005, foam_s0)
+            damp_init = float(flex_cfg.damping) if is_flex else float(sh.hinge_damping)
+            damp_max = 0.5 if not is_cloth else 0.05
+            damp_step = 0.005 if not is_cloth else 0.0005
+            s_damp = server.gui.add_slider("edge damping" if is_flex else "hinge damping",
+                                           0.0, damp_max, damp_step, damp_init)
+            btn_phys_reset = server.gui.add_button("Reset physics defaults")
+
+        with server.gui.add_folder("Sim Perception (live)", expand_by_default=False):
+            s_noise = server.gui.add_slider("depth noise [mm]", 0.0, 10.0, 0.5, float(sh.depth_noise_m) * 1000.0)
+            s_drop = server.gui.add_slider("drop fraction", 0.0, 0.6, 0.02, float(sh.drop_frac))
+
+    def sync_gizmo_from_sliders(_=None) -> None:
+        if syncing[0]:
+            return
+        syncing[0] = True
+        try:
+            p, q = pose_to_env(sx.value, sy.value, syaw.value)
+            gizmo.position, gizmo.wxyz = p, q
+        finally:
+            syncing[0] = False
+
+    def sync_sliders_from_gizmo(_) -> None:
+        if syncing[0]:
+            return
+        syncing[0] = True
+        try:
+            pb, qb = env_to_base(spec, np.asarray(gizmo.position, float), np.asarray(gizmo.wxyz, float))
+            x = float(np.clip(pb[0], x_min, x_max))
+            y = float(np.clip(pb[1], y_min, y_max))
+            yaw = float(np.degrees(2.0 * np.arctan2(qb[3], qb[0])))
+            yaw = ((yaw + 180.0) % 360.0) - 180.0
+            sx.value, sy.value, syaw.value = round(x, 3), round(y, 3), round(yaw, 1)
+            p, q = pose_to_env(x, y, yaw)
+            gizmo.position, gizmo.wxyz = p, q
+        finally:
+            syncing[0] = False
+
+    show_live.on_update(lambda _: (setattr(live_stat, "visible", show_live.value),
+                                   setattr(live_mov, "visible", show_live.value)))
+    show_gizmo.on_update(lambda _: setattr(gizmo, "visible", show_gizmo.value))
+    for sl in (sx, sy, syaw):
+        sl.on_update(sync_gizmo_from_sliders)
+    gizmo.on_update(sync_sliders_from_gizmo)
+
+    def send_physics(_=None) -> None:
+        extra = ({"bend_stiffness": float(s_bend.value), "bend_plasticity": float(s_plast.value)}
+                 if s_bend is not None else {})
+        publish("physics",
+                thickness=float(s_thick.value) / 1000.0,
+                sheet_friction=float(s_fric.value),
+                fingertip_friction=float(s_tfric.value),
+                contact_margin=float(s_margin.value) / 1000.0,
+                damping=float(s_damp.value),
+                foam_solref=float(s_foam.value) if chk_foam.value else 0.002,
+                **extra)
+
+    def send_perception(_=None) -> None:
+        publish("perception",
+                depth_noise_m=float(s_noise.value) / 1000.0,
+                drop_frac=float(s_drop.value))
+
+    @btn_reset.on_click
+    def _(_):
+        chk_pause.value = False
+        publish("reset_run", pose=[float(sx.value), float(sy.value), float(syaw.value)])
+
+    @btn_rand.on_click
+    def _(_):
+        r, a = float(sh.random_xy_m), float(sh.random_yaw_deg)
+        x = float(np.clip(base_pose[0] + rng.uniform(-r, r), x_min, x_max))
+        y = float(np.clip(base_pose[1] + rng.uniform(-r, r), y_min, y_max))
+        yaw = ((base_pose[2] + rng.uniform(-a, a) + 180.0) % 360.0) - 180.0
+        sx.value, sy.value, syaw.value = round(x, 3), round(y, 3), round(yaw, 1)
+        chk_pause.value = False
+        publish("random_run", pose=[x, y, yaw])
+
+    @btn_place.on_click
+    def _(_):
+        chk_pause.value = True
+        publish("place_only", pose=[float(sx.value), float(sy.value), float(syaw.value)])
+
+    chk_pause.on_update(lambda _: publish("pause", paused=bool(chk_pause.value)))
+    chk_repeat.on_update(lambda _: publish("auto_repeat", enabled=bool(chk_repeat.value)))
+
+    for ctrl in [c for c in (s_thick, s_bend, s_plast, s_fric, s_tfric, s_margin, chk_foam, s_foam, s_damp) if c is not None]:
+        ctrl.on_update(send_physics)
+    for ctrl in (s_noise, s_drop):
+        ctrl.on_update(send_perception)
+
+    @btn_phys_reset.on_click
+    def _(_):
+        s_thick.value = init_thick * 1000.0
+        if s_bend is not None:
+            s_bend.value = bend_init
+            s_plast.value = plast_init
+        s_fric.value = init_fric
+        s_tfric.value = init_tfric
+        s_margin.value = init_margin * 1000.0
+        chk_foam.value = foam_on
+        s_foam.value = foam_s0
+        s_damp.value = damp_init
+        send_physics()
+
+    def update() -> None:
+        st = recv_latest(state_sub)
+        if st is None:
+            return
+        qpos = np.asarray(st["qpos"], float)
+        vis = bool(show_live.value)
+        thick_m = float(s_thick.value) / 1000.0
+        with server.atomic():
+            if is_vol:
+                cl = live_info["cloth"]
+                verts_env = _env_points(spec, cl.rest + qpos[cl.slide])
+                live_stat.vertices = verts_env
+                live_mov.vertices = verts_env
+            elif is_cloth:
+                cl = live_info["cloth"]
+                verts_env = _env_points(spec, cl.rest + qpos[cl.slide])
+                live_stat.vertices = live_info["extrude"](verts_env, live_info["stat_elems"], thick_m)
+                live_mov.vertices = live_info["extrude"](verts_env, live_info["mov_elems"], thick_m)
+            else:
+                f, h, half = live_info["free"], live_info["hinge"], live_info["half"]
+                p_s, q_s = qpos[f:f + 3], qpos[f + 3:f + 7]
+                th = float(qpos[h])
+                q_m = quat_mul(q_s, np.array([np.cos(th / 2.0), 0.0, -np.sin(th / 2.0), 0.0]))
+                z_scale = max(0.1, thick_m / live_info["vis_h"])
+                live_stat.scale = (1.0, 1.0, z_scale)
+                live_mov.scale = (1.0, 1.0, z_scale)
+                live_stat.position, live_stat.wxyz = base_to_env(
+                    spec, p_s + quat_apply(q_s, np.array([-half / 2.0, 0.0, 0.0])), q_s)
+                live_mov.position, live_mov.wxyz = base_to_env(
+                    spec, p_s + quat_apply(q_m, np.array([half / 2.0, 0.0, 0.0])), q_m)
+            live_stat.visible = vis
+            live_mov.visible = vis
+
+    def close() -> None:
+        pub.close(linger=0)
+        state_sub.close(linger=0)
+
+    print(f"[viewer] Sim Scene controls + live {sh.kind} mesh active (sim_control on port {port})", flush=True)
+    return {"update": update, "close": close}
+
+
 def main() -> None:
     import viser
 
@@ -315,6 +663,7 @@ def main() -> None:
 
     server = viser.ViserServer(host="0.0.0.0", port=vc.port)
     scene = build_scene(server, spec, object_meshes(cfg, allow_missing=True))
+    sim_ctrl = add_sim_controls(server, cfg, spec, scene)
     subs = {topic: open_subscriber(cfg.bus.host, cfg.bus[port], topic) for topic, port in TOPIC_PORTS.items()}
     cloud_sub = (open_subscriber(cfg.bus.host, cfg.bus[CLOUD_PORT], CLOUD_TOPIC, latest_only=False)
                  if CLOUD_PORT in cfg.bus else None)
@@ -324,31 +673,37 @@ def main() -> None:
     t_rate = time.time()
     print(f"[viewer] http://localhost:{vc.port}", flush=True)
 
-    while True:
-        t0 = time.perf_counter()
-        new = {}
-        for topic, sub in subs.items():
-            m = recv_latest(sub)
-            if m is not None:
-                new[topic] = last[topic] = m
-                counts[topic] += 1
-        while cloud_sub is not None and (m := recv_cloud(cloud_sub)) is not None:   # all queued: the rate
-            new[CLOUD_TOPIC] = last[CLOUD_TOPIC] = m
-            counts[CLOUD_TOPIC] += 1
-            if len(m["xyz"]):
-                remember_cloud(scene, spec, m)   # each, for the policy's taken_idx
-        if new:
-            draw(server, scene, spec, last)
-        if "camera_image" in new:
-            scene["image"].image = decode_jpeg(new["camera_image"]["jpeg"])
+    try:
+        while True:
+            t0 = time.perf_counter()
+            new = {}
+            for topic, sub in subs.items():
+                m = recv_latest(sub)
+                if m is not None:
+                    new[topic] = last[topic] = m
+                    counts[topic] += 1
+            while cloud_sub is not None and (m := recv_cloud(cloud_sub)) is not None:   # all queued: the rate
+                new[CLOUD_TOPIC] = last[CLOUD_TOPIC] = m
+                counts[CLOUD_TOPIC] += 1
+                if len(m["xyz"]):
+                    remember_cloud(scene, spec, m)   # each, for the policy's taken_idx
+            if new:
+                draw(server, scene, spec, last)
+            if sim_ctrl is not None:
+                sim_ctrl["update"]()
+            if "camera_image" in new:
+                scene["image"].image = decode_jpeg(new["camera_image"]["jpeg"])
 
-        now = time.time()
-        if now - t_rate >= 1.0:
-            rates = {k: v / (now - t_rate) for k, v in counts.items()}
-            counts, t_rate = dict.fromkeys(topics, 0), now
-            scene["status"].content = status_text(spec, last, rates, vc.stale_s, tolerance)
+            now = time.time()
+            if now - t_rate >= 1.0:
+                rates = {k: v / (now - t_rate) for k, v in counts.items()}
+                counts, t_rate = dict.fromkeys(topics, 0), now
+                scene["status"].content = status_text(spec, last, rates, vc.stale_s, tolerance)
 
-        time.sleep(max(0.0, 1.0 / vc.hz - (time.perf_counter() - t0)))
+            time.sleep(max(0.0, 1.0 / vc.hz - (time.perf_counter() - t0)))
+    finally:
+        if sim_ctrl is not None:
+            sim_ctrl["close"]()
 
 
 if __name__ == "__main__":

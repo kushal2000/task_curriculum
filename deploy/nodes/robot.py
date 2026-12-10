@@ -185,13 +185,17 @@ async def publish_joint_state(cfg, spec, arm, hand, status: dict) -> None:
     """joint_state at rate_hz until cancelled or the arm stops. status["tripped"]: a safety trip's reason;
     status["ready"]: policy mode has brought the hand home and now forwards joint_target."""
     pub = open_publisher(cfg.bus.joint_state_port)
-    memo, seq, ticker = {}, 0, Ticker(cfg.robot.rate_hz)
+    memo, seq, last_ep, ticker = {}, 0, status.get("episode", 0), Ticker(cfg.robot.rate_hz)
     try:
         while (q := read_q(arm, hand)) is not None:
+            ep = status.get("episode", 0)
+            if ep != last_ep:
+                memo.clear()              # instant sim reset jumped q: don't spike finite-diff hand velocity
+                last_ep = ep
             now = time.time()
             dq = np.r_[arm.state["qvel"], hand_velocity(q[HAND], now, memo, spec["policy_dt"])]
             send(pub, "joint_state", {"seq": seq, "t": now, "q": q, "dq": dq, "tripped": status.get("tripped"),
-                                     "ready": bool(status.get("ready")), "episode": status.get("episode", 0)})
+                                     "ready": bool(status.get("ready")), "episode": ep})
             seq += 1
             await ticker.wait()
     finally:
@@ -327,20 +331,25 @@ async def hand_to_home(rc, spec, arm, hand, mode: str) -> str | None:
     return None
 
 
-async def sim_reset(cfg, spec, arm, hand, world, status: dict, episode: int) -> np.ndarray:
-    """The sim's next episode (policy.py asks: sim_reset): the hand home (lets go), then the arm, the trip
-    cleared, the sheet flat at a new pose (robot_sim.SimWorld.reset_sheet). Returns what is commanded."""
-    rc, home, v = cfg.robot, spec["default_q"], cfg.robot.move_speed
+async def sim_reset(cfg, spec, arm, hand, world, status: dict, episode: int, pose=None) -> np.ndarray:
+    """Instant sim reset (no trajectory playback): teleports arm, hand and sheet to home / `pose`,
+    clears any safety trip, waits a couple ms for controller states to refresh, and holds home."""
+    rc, home = cfg.robot, spec["default_q"]
+    q_home_hand = clip_hand(home[HAND])
     status["ready"] = False
-    print(f"[robot] sim reset for episode {episode}: hand, then arm, home ...", flush=True)
-    await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
-    await arm.move(home[ARM], max_velocity=v, max_acceleration=2.0 * v, max_jerk=10.0 * v)
     set_arm_gains(arm, rc, spec)
-    pose = world.reset_sheet(episode)
+    command(arm, hand, np.r_[home[ARM], q_home_hand])
+    pose = world.reset_all(home[ARM], q_home_hand, episode, pose=pose)
+    # wait briefly until FlexivController and WujiController have read the teleported home state
+    for _ in range(100):
+        await asyncio.sleep(0.002)
+        q = read_q(arm, hand)
+        if q is not None and not home_errors(rc, spec, q, check_hand=True):
+            break
     status.pop("tripped", None)
     status["episode"], status["ready"] = episode, True
-    print(f"[robot] sim reset: the sheet at x {pose[0]:+.3f}, y {pose[1]:+.3f}, fold direction {pose[2]:+.0f} deg; "
-          f"episode {episode} ready", flush=True)
+    print(f"[robot] sim instant reset: the sheet at x {pose[0]:+.3f}, y {pose[1]:+.3f}, fold direction "
+          f"{pose[2]:+.0f} deg; episode {episode} ready", flush=True)
     return hold(arm, hand)
 
 
@@ -352,31 +361,47 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
     if (why := await hand_to_home(rc, spec, arm, hand, "policy")) is not None:
         return why
 
-    world, resets = None, None
+    world, resets, controls = None, None, None
     if rc.arm == "sim" and rc.sim.sheet.enabled:
         from deploy.sim import robot_sim
         world = robot_sim._WORLD
         resets = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "sim_reset")
+        if rc.sim.get("control_port"):
+            controls = open_subscriber(cfg.bus.host, int(rc.sim.control_port), "sim_control", latest_only=False)
     sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "joint_target")
     commanded = read_q(arm, hand)         # what the robot is being sent (at start: where it is)
     status["ready"] = True                # policy.py starts only now, from this pose (not mid hand-move)
     target, last_seq, following = None, None, False
+    target_timeout = max(0.5, float(rc.target_timeout_s)) if rc.arm == "sim" else float(rc.target_timeout_s)
     ticker = Ticker(rc.rate_hz)
     try:
         while (q := read_q(arm, hand)) is not None:
+            while controls is not None and (ctrl := recv_latest(controls)) is not None:
+                if ctrl.get("action") == "physics":
+                    world.set_scene_params(ctrl)
             reset = recv_latest(resets) if resets is not None else None
             if reset is not None and reset["episode"] != status.get("episode", 0):
-                commanded = await sim_reset(cfg, spec, arm, hand, world, status, int(reset["episode"]))
+                commanded = await sim_reset(cfg, spec, arm, hand, world, status, int(reset["episode"]),
+                                            pose=reset.get("pose"))
                 target, last_seq, following = None, None, False
                 recv_latest(sub)          # drop the last episode's last target
                 continue
             target = recv_latest(sub) or target
-            fresh = target is not None and age(target) < rc.target_timeout_s
+            fresh = target is not None and age(target) < target_timeout
             if not status.get("tripped"):
                 trip = check_tracking(rc, spec, commanded, q)
                 if trip is None and fresh and target["seq"] != last_seq:
-                    trip = (check_target_step(rc, spec, commanded, target["targets"])
-                            or check_workspace(ws, target["targets"], q))
+                    # In sim, ZMQ CONFLATE can merge 2-5 policy ticks during a busy physics step; scale per-step limit
+                    n_steps = (min(max(1, int(target["seq"]) - int(last_seq)), 6)
+                               if (rc.arm == "sim" and last_seq is not None) else 1)
+                    step_err = check_target_step(rc, spec, commanded, target["targets"])
+                    if step_err is not None and n_steps > 1:
+                        # check per-tick rate instead of rejecting coalesced sim packets
+                        step = np.degrees(np.abs(target["targets"] - commanded)) / n_steps
+                        lim = np.r_[np.full(7, rc.max_target_step_arm_deg), np.full(20, rc.max_target_step_hand_deg)]
+                        if (step <= lim).all():
+                            step_err = None
+                    trip = step_err or check_workspace(ws, target["targets"], q)
                     last_seq = target["seq"]
                 if trip:
                     status["tripped"] = trip
@@ -398,6 +423,8 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
         sub.close(linger=0)
         if resets is not None:
             resets.close(linger=0)
+        if controls is not None:
+            controls.close(linger=0)
 
 
 def send_openloop(pub, roll: dict, k: int, seq: int, targets: bool = True) -> None:

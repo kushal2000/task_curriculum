@@ -83,6 +83,14 @@ better.** Best so far: the shape pool trained straight from the generic prior (r
 | `cloth_finger_pierce.md` | fingers press through the VBD cloth and the sheet hangs on them; no solver setting fixes it (VBD has particle-vs-body contact only) |
 | `contact_stiffness.md` | fingers sinking into plates and plates into the table in the Newton pool are soft contact; stiffer contacts have no downside and fold more precisely |
 
+### 5. Deploy MuJoCo simulation (Dec 2026): `5_deploy_mujoco/`
+
+Conclusion: **real-time 1 kHz MuJoCo 3.17 deformable cloth (`7×7 flexcomp`) with isotropic shear, elastoplastic bending, 4-pair friction, active self-collision, and flush 0.3 mm contact folds 11/16 fixed-pose episodes zero-shot (`3.7 s` avg, 0 NaNs) with `intersect_from_v18_seg7_ep11700.pth`.**
+
+| report | date | what it covers |
+|---|---|---|
+| `deformable_cloth_sim.md` | 12-09 | contact/bitmask/reset bugs found & fixed, bending/plasticity/4-pair friction calibration, ablation tables, interactive Viser controls & exact `flex_elem` rendering |
+
 ## Training-run registry
 
 Cloth score = zero-shot on the Newton VBD cloth, 3 training seeds pooled, in the order 4 cm pinned /

@@ -85,6 +85,53 @@ class SheetCloud:
             self.size = 4 * hx                           # across the fold
             self.b_st, self.b_mv = m.body("sheet/stationary").id, m.body("sheet/moving").id
             return
+        if self.kind in ("beanie", "washcloth"):
+            c = cloth_layout(m)
+            vol_cfg = sc.sheet[self.kind]
+            scan = np.load(repo_path(vol_cfg.scan))
+            pts = np.asarray(scan["pts"], dtype=float)
+            faces = np.asarray(scan["faces"], dtype=int)
+            idx = np.asarray(scan["idx"], dtype=int)            # (nx, ny, 2)
+            nx, ny = int(idx.shape[0]), int(idx.shape[1])
+            self.grid = c.vert_body[idx[:, :, 1]]               # top surface grid for fold_deg / keypoints
+            self.size = float(scan["L"])
+            # Sample top + side boundary triangles (skip flat floor faces where all 3 verts are k=0)
+            vis_faces = faces[~((faces % 2 == 0).all(axis=1))]
+            cb_list, w_list, mv_list = [], [], []
+            for a, b_, c_ in vis_faces:
+                pa, pb, pc = pts[a], pts[b_], pts[c_]
+                area = 0.5 * float(np.linalg.norm(np.cross(pb - pa, pc - pa)))
+                nsub = max(2, int(np.ceil(np.sqrt(max(area, 1e-8)) / spacing)))
+                tri_b = c.vert_body[[a, b_, c_]]
+                for iu in range(nsub):
+                    for iv in range(nsub - iu):
+                        u = (iu + 1.0 / 3.0) / nsub
+                        v = (iv + 1.0 / 3.0) / nsub
+                        w = 1.0 - u - v
+                        if w >= 0.0:
+                            p_s = u * pa + v * pb + w * pc
+                            cb_list.append(tri_b)
+                            w_list.append([u, v, w])
+                            mv_list.append(p_s[0] > 0.0)
+            self.corner_bodies = np.asarray(cb_list, dtype=int)
+            self.weights = np.asarray(w_list, dtype=float)
+            self.moving = np.asarray(mv_list, dtype=bool)
+            mid = (nx - 1) // 2
+            st_idx = idx[:mid + 1, :, :].ravel()
+            self.st_bodies = c.vert_body[st_idx]
+            self.st_rest = pts[st_idx].copy()
+            self.kp_bodies = np.array([self.grid[mid, 0], self.grid[mid, -1], self.grid[-1, 0], self.grid[-1, -1]])
+            kp_idx = [int(idx[mid, 0, 1]), int(idx[mid, -1, 1]), int(idx[-1, 0, 1]), int(idx[-1, -1, 1])]
+            self.kp_target = pts[kp_idx] * [-1.0, 1.0, 1.0]
+            # When the moving half folds 180 deg onto the stationary half, its top face rests on top of the
+            # stationary top profile at its landing y coordinate + 2*flex_radius contact separation
+            stat_top = pts[idx[0, :, 1]]
+            r_sep = 2.0 * float(vol_cfg.radius)
+            self.kp_target[2, 2] = float(np.interp(self.kp_target[2, 1], stat_top[:, 1], stat_top[:, 2])) + r_sep
+            self.kp_target[3, 2] = float(np.interp(self.kp_target[3, 1], stat_top[:, 1], stat_top[:, 2])) + r_sep
+            self.all_bodies = c.vert_body
+            self.flex, self.sheet_geom_ids = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_FLEX, "sheet/cloth"), set()
+            return
         # cloth: the vertices on their grid (i across the fold, j along it), from their rest x, y
         c = cloth_layout(m)
         nx, ny = (int(v) for v in sc.sheet.cloth.count)
@@ -213,7 +260,12 @@ def taken_fields(mode: str, pts: np.ndarray, sheet: SheetCloud, rng: np.random.G
             f"reference {len(pick)} ({int(sheet.moving[pick].sum())} moving)"
     idx = np.flatnonzero(~sheet.moving)
     pick = rng.choice(idx, min(N_REF, len(idx)), replace=False)
-    return {"goal_xyz": pts[pick], "goal_corners": np.array([c[0], c[1], (c[1] + c[2]) / 2, (c[0] + c[3]) / 2])}, \
+    goal_xyz = pts[pick].copy()
+    if sheet.kind in ("beanie", "washcloth"):
+        # Match real-world pc_ref_goal.py: goal is a flat horizontal stationary-half plane on the table
+        # (training's goal_fixed representation); live cloud stays the exact 3D scanned surface
+        goal_xyz[:, 2] = float(pts[:, 2].min())
+    return {"goal_xyz": goal_xyz, "goal_corners": np.array([c[0], c[1], (c[1] + c[2]) / 2, (c[0] + c[3]) / 2])}, \
         f"goal {len(pick)} (the folded sheet: the stationary plate)"
 
 
@@ -244,16 +296,27 @@ def main() -> None:
     sheet = SheetCloud(cfg)
     rng = np.random.default_rng(int(sc.seed))
     sub = open_subscriber(cfg.bus.host, int(cfg.robot.sim.state_port), STATE_TOPIC)
+    ctrl_port = cfg.robot.sim.get("control_port")
+    sub_ctrl = open_subscriber(cfg.bus.host, int(ctrl_port), "sim_control", latest_only=False) if ctrl_port else None
     pub = open_publisher(cfg.bus[CLOUD_PORT])
     hz, noise, drop = float(cfg.perception.pointcloud.rate_hz), float(sc.depth_noise_m), float(sc.drop_frac)
     print(f"[pc_sim_node] the sim sheet ({sheet.kind}, {len(sheet.moving)} points) seen from {list(cameras)}; waiting for robot.py's "
           f"sim_state on port {cfg.robot.sim.state_port} (run.py robot.arm=sim robot.hand=sim robot.sim.sheet.enabled=true)",
           flush=True)
     fields, seq, last, said = None, 0, None, 0.0
-    tol, max_footprint = float(sc.success_tolerance_m), float(sc.max_folded_footprint)
+    flex_cfg = sc[sc.kind] if sc.kind in ("cloth", "beanie", "washcloth") else None
+    tol = float(flex_cfg.get("success_tolerance_m") if flex_cfg is not None and flex_cfg.get("success_tolerance_m") is not None
+                else sc.success_tolerance_m)
+    max_footprint = float(sc.max_folded_footprint)
     folded_at, episode = None, 0
     try:
         while True:
+            while sub_ctrl is not None and (ctrl := recv_latest(sub_ctrl)) is not None:
+                if ctrl.get("action") == "perception":
+                    if "depth_noise_m" in ctrl:
+                        noise = max(0.0, float(ctrl["depth_noise_m"]))
+                    if "drop_frac" in ctrl:
+                        drop = float(np.clip(ctrl["drop_frac"], 0.0, 0.95))
             state = recv_latest(sub)
             if state is None or state["seq"] == last:
                 time.sleep(0.002)
@@ -305,6 +368,8 @@ def main() -> None:
     finally:
         pub.close(linger=0)
         sub.close(linger=0)
+        if sub_ctrl is not None:
+            sub_ctrl.close(linger=0)
 
 
 if __name__ == "__main__":
