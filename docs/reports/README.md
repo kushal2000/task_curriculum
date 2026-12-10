@@ -139,6 +139,7 @@ checkpoints, then continue training ft-flat and ft-initfold, with a learning-rat
 
 ## Earlier documents
 
+`docs/training_setup_local.md` documents the full local workstation (`kushal`, RTX 5090) training setup, venv/worktree layout, branch map, checkpoint inventory, and RL/DAgger/VBD training commands.
 `docs/phase1_baseline.md`, `docs/phase3_newton_transfer.md` and `docs/phase4_cable_env.md` cover the
 phases before cloth folding (Play task baseline, transfer to Newton, the cable task).
 `docs/isaacsim_installation.md` covers environment setup.
