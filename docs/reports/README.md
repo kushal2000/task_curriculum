@@ -85,11 +85,12 @@ better.** Best so far: the shape pool trained straight from the generic prior (r
 
 ### 5. Deploy MuJoCo simulation (Dec 2026): `5_deploy_mujoco/`
 
-Conclusion: **real-time 1 kHz MuJoCo 3.17 deformable cloth (`7×7 flexcomp`) with isotropic shear, elastoplastic bending, 4-pair friction, active self-collision, and flush 0.3 mm contact folds 11/16 fixed-pose episodes zero-shot (`3.7 s` avg, 0 NaNs) with `intersect_from_v18_seg7_ep11700.pth`.**
+Conclusion: **real-time 1 kHz MuJoCo 3.17 deformable cloth (`7×7 flexcomp`) folds 11/16 fixed-pose episodes zero-shot (`3.7 s` avg, 0 NaNs), and dual-D415 FoundationStereo 3D volumetric reconstructions (`7×5×2` tetrahedral `flexcomp`) fold 4/6 wool beanie episodes (`3.9 s` avg) and 2/6 olive waffle washcloth episodes (`5.5–6.0 s` avg) zero-shot on firm EVA foam (`5 mm` hard stop) with `intersect_from_v18_seg7_ep11700.pth`.**
 
 | report | date | what it covers |
 |---|---|---|
 | `deformable_cloth_sim.md` | 12-09 | contact/bitmask/reset bugs found & fixed, bending/plasticity/4-pair friction calibration, ablation tables, interactive Viser controls & exact `flex_elem` rendering |
+| `real2sim_beanie_washcloth.md` | 12-09 | dual-D415 FoundationStereo 3D reconstruction of mustard wool beanie & olive waffle washcloth, volumetric `7×5×2` tet physics + shear plasticity, firm EVA foam (`5 mm` hard stop), `goal_xyz` OOD bug fix, contact audits & offline laptop replay |
 
 ## Training-run registry
 
