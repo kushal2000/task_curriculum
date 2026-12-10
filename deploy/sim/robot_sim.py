@@ -101,19 +101,24 @@ def build_world(sc, wc):
     # noslip pass, on the friction rows); friction_solimp stiffens the constraint (null: the fit's).
     world.option.noslip_iterations = int(sc.get("noslip_iterations") or 0)
     solimp = sc.get("friction_solimp")
-    if sc.sheet.enabled and sc.sheet.kind == "cloth":         # no noslip with the cloth (below): stiffer instead
-        solimp = sc.sheet.cloth.friction_solimp
+    is_vol = sc.sheet.enabled and sc.sheet.kind in ("beanie", "washcloth")
+    is_flex = sc.sheet.enabled and (sc.sheet.kind == "cloth" or is_vol)
+    flex_cfg = sc.sheet[sc.sheet.kind] if is_flex else None
+    if is_flex:         # no noslip with the flex (below): stiffer instead
+        solimp = flex_cfg.friction_solimp
     if solimp is not None:
         for joint in hand.joints:
             joint.solimp_friction = [float(v) for v in solimp]
     for key in ("tolerance", "iterations", "jacobian"):       # the hand's solver settings, as in its fit
         setattr(world.option, key, getattr(hand.option, key))
-    if sc.sheet.enabled and sc.sheet.kind == "cloth":
-        # the cloth's hundreds of contact and edge rows: noslip's matrix over them costs ~1 ms a step, and
-        # Newton's iterations refactor its ~270 dofs (up to 8 ms a step with the hand pressing on it): its
+    if is_flex:
+        # the flex's hundreds of contact and edge rows: noslip's matrix over them costs ~1 ms a step, and
+        # Newton's iterations refactor its ~270+ dofs (up to 8 ms a step with the hand pressing on it): its
         # own noslip, solver, tolerance and iterations keep the step under 1 ms (real time)
-        cl = sc.sheet.cloth
+        cl = flex_cfg
         world.option.noslip_iterations = int(cl.noslip_iterations or 0)
+        if cl.get("impratio") is not None:
+            world.option.impratio = float(cl.impratio)
         world.option.solver = {"newton": mujoco.mjtSolver.mjSOL_NEWTON, "cg": mujoco.mjtSolver.mjSOL_CG,
                                "pgs": mujoco.mjtSolver.mjSOL_PGS}[str(cl.solver).lower()]
         world.option.tolerance, world.option.iterations = float(cl.tolerance), int(cl.iterations)
@@ -144,20 +149,27 @@ def build_world(sc, wc):
     (x0, x1), (y0, y1), top = map(float, wc.table_x), map(float, wc.table_y), float(wc.table_top_z)
     every = CONTACT_HAND | CONTACT_ARM | CONTACT_SHEET
     foam = sc.foam if sc.foam.enabled else None      # the black foam on the real table: its top is the table top
-    under = top - (float(foam.thickness) if foam is not None else 0.0)
+    max_indent = float(foam.get("max_indent_m") if foam.get("max_indent_m") is not None else foam.thickness) if foam is not None else 0.0
+    under = top - max_indent                         # rigid table backing sits max_indent below foam top (caps sink depth)
+    table_fric = (float(flex_cfg.get("friction") or sc.sheet.friction) if is_flex else 1.0)
+    table_aff = (CONTACT_HAND | CONTACT_ARM) if foam is not None else every   # sheet rests on foam; hand hits rigid backing at max_indent
     world.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
                              size=[(x1 - x0) / 2, (y1 - y0) / 2, 0.025], pos=[(x0 + x1) / 2, (y0 + y1) / 2, under - 0.025],
-                             contype=0, conaffinity=every, rgba=[0.55, 0.43, 0.33, 1.0])
+                             contype=0, conaffinity=table_aff, rgba=[0.55, 0.43, 0.33, 1.0],
+                             friction=[table_fric, 0.005, 0.0001],
+                             solref=[0.005, 1.0], solimp=[0.9, 0.95, 0.001, 0.5, 2.0])
     if foam is not None:                             # soft: a finger pressing on it sinks in (solref, solimp)
         h = float(foam.thickness) / 2
         world.worldbody.add_geom(name="foam", type=mujoco.mjtGeom.mjGEOM_BOX,
                                  size=[(x1 - x0) / 2, (y1 - y0) / 2, h], pos=[(x0 + x1) / 2, (y0 + y1) / 2, top - h],
                                  contype=0, conaffinity=every, rgba=[0.08, 0.08, 0.08, 1.0],
+                                 friction=[table_fric, 0.005, 0.0001],
                                  solref=[float(v) for v in foam.solref], solimp=[float(v) for v in foam.solimp])
     if sc.sheet.enabled:
-        if sc.sheet.kind not in ("plates", "cloth"):
-            raise SystemExit(f"[sim] robot.sim.sheet.kind={sc.sheet.kind}: plates | cloth")
-        (_add_sheet if sc.sheet.kind == "plates" else _add_cloth)(world, sc.sheet, top)
+        if sc.sheet.kind not in ("plates", "cloth", "beanie", "washcloth"):
+            raise SystemExit(f"[sim] robot.sim.sheet.kind={sc.sheet.kind}: plates | cloth | beanie | washcloth")
+        {"plates": _add_sheet, "cloth": _add_cloth, "beanie": _add_beanie, "washcloth": _add_beanie}[sc.sheet.kind](
+            world, sc.sheet, top, foam=foam)
 
     # The vendor hand model + mount is lighter than the real hand (Flexiv's payload): the rest, as a
     # point mass at the model hand's centre of mass (fingers straight), on the mount.
@@ -176,7 +188,37 @@ def build_world(sc, wc):
     return model, fit["firmware_law"]
 
 
-def _add_sheet(world, sh, table_top: float) -> None:
+def _configure_fingertips(world, sh, foam, solref=None, solimp=None, friction=None) -> None:
+    """Give fingertip geoms training's fingertip friction (priority 2 over the sheet), optional crisp
+    contact solref/solimp (for cloth), and explicit tip<->foam contact pairs so priority=2 does not
+    override the soft foam pad's solref/solimp."""
+    tip_fric = float(sh.fingertip_friction if friction is None else friction)
+    tip_idx = 0
+    for body in world.bodies:
+        if body.name.startswith(HAND) and ("distal" in body.name or "tip" in body.name):
+            for geom in body.geoms:
+                if geom.contype:
+                    if not geom.name:
+                        geom.name = f"{body.name}_col{tip_idx}"
+                        tip_idx += 1
+                    geom.friction = [tip_fric, 0.005, 0.0001]
+                    geom.priority = 2
+                    if solref is not None:
+                        geom.solref = [float(solref[0]), float(solref[1])]
+                    if solimp is not None:
+                        geom.solimp = [float(v) for v in solimp]
+                    if foam is not None:
+                        world.add_pair(
+                            name=f"foam_tip_{tip_idx}",
+                            geomname1="foam", geomname2=geom.name,
+                            condim=3,
+                            friction=[tip_fric, tip_fric, 0.005, 0.0001, 0.0001],
+                            solref=[float(v) for v in foam.solref],
+                            solimp=[float(v) for v in foam.solimp],
+                        )
+
+
+def _add_sheet(world, sh, table_top: float, foam=None) -> None:
     """Training's rigid cloth, two plates (isaacsimenvs tasks/cloth, rigid backend; khai/dev task.yaml):
     a side x side*aspect sheet of two slab-thick plates, the stationary one (sheet/stationary, x < 0, free
     on the table) and the one that folds over (sheet/moving, x > 0) on a hinge along the crease at the
@@ -200,15 +242,10 @@ def _add_sheet(world, sh, table_top: float) -> None:
     moving.add_joint(name="sheet/hinge", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, -1, 0], limited=True,
                      range=[-np.pi, np.pi], damping=float(sh.hinge_damping), armature=float(sh.hinge_armature))
     moving.add_geom(name="sheet/moving", pos=[half / 2, 0, 0], rgba=[0.95, 0.55, 0.15, 1.0], **look)
-    for body in world.bodies:                                    # the fingertips: training's fingertip friction
-        if body.name.startswith(HAND) and ("distal" in body.name or "tip" in body.name):
-            for geom in body.geoms:
-                if geom.contype:
-                    geom.friction = [float(sh.fingertip_friction), 0.005, 0.0001]
-                    geom.priority = 2
+    _configure_fingertips(world, sh, foam)
 
 
-def _add_cloth(world, sh, table_top: float) -> None:
+def _add_cloth(world, sh, table_top: float, foam=None) -> None:
     """A deformable cloth (robot.sim.sheet.kind=cloth): MuJoCo's flex, a sh.cloth.count grid of vertices
     (each a body on three slide joints) over the same side x side*aspect sheet as the plates', its mass
     density x area, triangles between them; its edges held at length (equality constraints), no bending
@@ -223,24 +260,170 @@ def _add_cloth(world, sh, table_top: float) -> None:
     size, along = float(sh.size), float(sh.aspect) * float(sh.size)
     x, y, _ = (float(v) for v in sh.pose)
     r = float(c.radius)
-    mass = float(sh.density) * size * along
-    edge = '<edge equality="true" damping="{}"/>'.format(float(c.damping))
+    margin = float(c.get("contact_margin") if c.get("contact_margin") is not None else sh.contact_margin)
+    selfcollide = str(c.get("selfcollide") or "none")
+    edge_sr = c.get("edge_solref") or [0.005, 1.0]
+    shear_k = float(c.get("shear_stiffness") or 0.0)
+    bend_k = float(c.get("bend_stiffness") or 0.0)
+    bend_d = float(c.get("bend_damping") or 0.0)
+    density = float(c.get("density") if c.get("density") is not None else sh.density)
+    mass = density * size * along
+    edge = (f'<edge equality="true" solref="{float(edge_sr[0])} {float(edge_sr[1])}" '
+            f'damping="{float(c.damping)}"/>')
+    conaffinity = CONTACT_HAND | CONTACT_ARM | (CONTACT_SHEET if selfcollide != "none" else 0)
+    self_fric = float(c.get("self_friction") if c.get("self_friction") is not None else 0.25)
+    solimp = c.get("solimp")
+    solimp_attr = f' solimp="{" ".join(str(float(v)) for v in solimp)}"' if solimp is not None else ""
+    # Equal priority=0 on cloth (0.25), table (sheet.friction) and non-tip hand (0.354) uses MuJoCo's max(f1, f2):
+    # cloth-cloth=0.25, cloth-palm=0.354, cloth-table=sheet.friction, cloth-tip=fingertip_friction (priority=2)
     xml = f"""<mujoco><worldbody>
       <flexcomp name="cloth" type="grid" dim="2" count="{nx} {ny} 1" spacing="{size / (nx - 1)} {along / (ny - 1)} 0.1"
                 radius="{r}" mass="{mass}" rgba="0.95 0.55 0.15 1">
-        <contact condim="3" friction="{float(sh.friction)} 0.005 0.0001" priority="1" selfcollide="none"
-                 contype="{CONTACT_SHEET}" conaffinity="{CONTACT_HAND | CONTACT_ARM}" margin="{float(sh.contact_margin)}"
-                 solref="{float(c.solref[0])} {float(c.solref[1])}"/>
+        <contact condim="3" friction="{self_fric} 0.005 0.0001" priority="0" selfcollide="{selfcollide}"
+                 contype="{CONTACT_SHEET}" conaffinity="{conaffinity}" margin="{margin}"
+                 solref="{float(c.solref[0])} {float(c.solref[1])}"{solimp_attr}/>
         {edge}
       </flexcomp></worldbody></mujoco>"""
-    frame = world.worldbody.add_frame(pos=[x, y, table_top + float(sh.contact_margin) + r])
-    world.attach(mujoco.MjSpec.from_string(xml), frame=frame, prefix="sheet/")
-    for body in world.bodies:                                    # the fingertips: training's fingertip friction
-        if body.name.startswith(HAND) and ("distal" in body.name or "tip" in body.name):
+    cloth_spec = mujoco.MjSpec.from_string(xml)
+    # 2-hop spatial bending tendons + missing opposite-diagonal shear tendons for isotropic woven fabric
+    tmp = cloth_spec.compile()
+    f = mujoco.mj_name2id(tmp, mujoco.mjtObj.mjOBJ_FLEX, "cloth")
+    vb = tmp.flex_vertbodyid[tmp.flex_vertadr[f]:tmp.flex_vertadr[f] + tmp.flex_vertnum[f]]
+    rest = tmp.body_pos[vb].copy()
+    grid = np.lexsort((np.round(rest[:, 1], 6), np.round(rest[:, 0], 6))).reshape(nx, ny)
+    e0, ne = tmp.flex_edgeadr[f], tmp.flex_edgenum[f]
+    existing_edges = {tuple(sorted((int(tmp.flex_edge[e, 0]), int(tmp.flex_edge[e, 1])))) for e in range(e0, e0 + ne)}
+    for k, b in enumerate(vb):
+        cloth_spec.body(tmp.body(b).name).add_site(name=f"v_{k}", pos=[0.0, 0.0, 0.0], size=[0.001], rgba=[0, 0, 0, 0])
+    if shear_k > 0.0:
+        for i in range(nx - 1):
+            for j in range(ny - 1):
+                for a, b in ((int(grid[i, j]), int(grid[i + 1, j + 1])), (int(grid[i + 1, j]), int(grid[i, j + 1]))):
+                    if tuple(sorted((a, b))) not in existing_edges:
+                        L = float(np.linalg.norm(rest[a] - rest[b]))
+                        t = cloth_spec.add_tendon(name=f"shear_{a}_{b}", stiffness=shear_k, damping=0.15,
+                                                  springlength=[L, L], rgba=[0, 0, 0, 0])
+                        t.wrap_site(f"v_{a}")
+                        t.wrap_site(f"v_{b}")
+    for i in range(nx):
+        for j in range(ny):
+            for di, dj in ((2, 0), (0, 2)):
+                if i + di < nx and j + dj < ny:
+                    a, b = int(grid[i, j]), int(grid[i + di, j + dj])
+                    L = float(np.linalg.norm(rest[a] - rest[b]))
+                    t = cloth_spec.add_tendon(name=f"bend_{a}_{b}", stiffness=bend_k, damping=bend_d,
+                                              springlength=[L, L], rgba=[0, 0, 0, 0])
+                    t.wrap_site(f"v_{a}")
+                    t.wrap_site(f"v_{b}")
+    frame = world.worldbody.add_frame(pos=[x, y, table_top + margin + r])
+    world.attach(cloth_spec, frame=frame, prefix="sheet/")
+    for body in world.bodies:                                    # non-tip hand links: vbd.yaml cloth_robot_friction
+        if body.name.startswith(HAND) and not ("distal" in body.name or "tip" in body.name):
             for geom in body.geoms:
                 if geom.contype:
-                    geom.friction = [float(sh.fingertip_friction), 0.005, 0.0001]
-                    geom.priority = 2
+                    geom.friction = [0.354, 0.005, 0.0001]
+    tip_fric = float(c.get("fingertip_friction") if c.get("fingertip_friction") is not None else sh.fingertip_friction)
+    _configure_fingertips(world, sh, foam, solref=c.solref, solimp=solimp, friction=tip_fric)
+
+
+def _add_beanie(world, sh, table_top: float, foam=None) -> None:
+    """A 3D volumetric deformable scanned object (kind=beanie | washcloth): MuJoCo dim=3 tetrahedral
+    flexcomp built directly from a dual-RealSense FoundationStereo 3D scan (.npz), with passive spatial
+    tendons for fabric membrane stretch, through-thickness compression, cross-layer shear, and 2-hop
+    elastoplastic creasing."""
+    import mujoco
+    b = sh[sh.kind]
+    scan = np.load(repo_path(b.scan))
+    pts = np.asarray(scan["pts"], dtype=float)
+    tets = np.asarray(scan["tets"], dtype=int)
+    idx = np.asarray(scan["idx"], dtype=int)            # (nx, ny, 2): k=0 bottom, k=1 top
+    nx, ny = int(idx.shape[0]), int(idx.shape[1])
+
+    pose = b.get("pose") if b.get("pose") is not None else sh.pose
+    x, y, _ = (float(v) for v in pose)
+    r = float(b.radius)
+    margin = float(b.get("contact_margin") if b.get("contact_margin") is not None else 0.0005)
+    selfcollide = str(b.get("selfcollide") or "auto")
+    conaffinity = CONTACT_HAND | CONTACT_ARM | (CONTACT_SHEET if selfcollide != "none" else 0)
+    self_fric = float(b.get("self_friction") if b.get("self_friction") is not None else 0.25)
+    mass = float(b.get("mass") if b.get("mass") is not None else 0.075)
+    damp = float(b.get("damping") if b.get("damping") is not None else 0.10)
+    mem_k = float(b.get("membrane_stiffness") if b.get("membrane_stiffness") is not None else 50.0)
+    comp_k = float(b.get("compress_stiffness") if b.get("compress_stiffness") is not None else 25.0)
+    shear_k = float(b.get("shear_stiffness") if b.get("shear_stiffness") is not None else 8.0)
+    bend_k = float(b.get("bend_stiffness") if b.get("bend_stiffness") is not None else 1.5)
+    bend_d = float(b.get("bend_damping") if b.get("bend_damping") is not None else 0.08)
+    col = b.get("color") or [0.67, 0.43, 0.04]
+    rgba_str = f"{float(col[0]):.3f} {float(col[1]):.3f} {float(col[2]):.3f} 1"
+    solimp = b.get("solimp")
+    solimp_attr = f' solimp="{" ".join(str(float(v)) for v in solimp)}"' if solimp is not None else ""
+
+    pt_str = " ".join(f"{v:.5f}" for v in pts.ravel())
+    el_str = " ".join(str(int(e)) for e in tets.ravel())
+    xml = f"""<mujoco><worldbody>
+      <flexcomp name="cloth" type="direct" dim="3" point="{pt_str}" element="{el_str}"
+                radius="{r}" mass="{mass}" rgba="{rgba_str}">
+        <contact condim="3" friction="{self_fric} 0.005 0.0001" priority="0" selfcollide="{selfcollide}"
+                 contype="{CONTACT_SHEET}" conaffinity="{conaffinity}" margin="{margin}"
+                 solref="{float(b.solref[0])} {float(b.solref[1])}"{solimp_attr}/>
+        <edge damping="{damp}"/>
+      </flexcomp></worldbody></mujoco>"""
+    spec = mujoco.MjSpec.from_string(xml)
+    tmp = spec.compile()
+    f = mujoco.mj_name2id(tmp, mujoco.mjtObj.mjOBJ_FLEX, "cloth")
+    vb = tmp.flex_vertbodyid[tmp.flex_vertadr[f]:tmp.flex_vertadr[f] + tmp.flex_vertnum[f]]
+    rest = tmp.body_pos[vb].copy()
+    for k, body_id in enumerate(vb):
+        spec.body(tmp.body(body_id).name).add_site(name=f"v_{k}", pos=[0.0, 0.0, 0.0], size=[0.001], rgba=[0, 0, 0, 0])
+
+    # Classify unique tetrahedral edges:
+    # - vertical struts (same (i,j), k=0 <-> k=1): squishy through-thickness wool compression
+    # - in-plane edges (same k): slightly stretchy knit wool membrane
+    # - cross-layer diagonals (diff k, diff (i,j)): 3D shear holding cuff & dome silhouette
+    edges = set()
+    for tet in tets:
+        for p in range(4):
+            for q in range(p + 1, 4):
+                edges.add(tuple(sorted((int(tet[p]), int(tet[q])))))
+    for a, c_ in sorted(edges):
+        L0 = float(np.linalg.norm(rest[a] - rest[c_]))
+        if L0 < 1e-6:
+            continue
+        ka, kc = a % 2, c_ % 2
+        if ka == kc:
+            prefix, stiff, td = "mem", mem_k, damp
+        elif (a // 2) == (c_ // 2):
+            prefix, stiff, td = "comp", comp_k, damp
+        else:
+            prefix, stiff, td = "shear", shear_k, damp * 0.8
+        t = spec.add_tendon(name=f"{prefix}_{a}_{c_}", stiffness=stiff, damping=td,
+                            springlength=[L0, L0], rgba=[0, 0, 0, 0])
+        t.wrap_site(f"v_{a}")
+        t.wrap_site(f"v_{c_}")
+
+    # 2-hop bending tendons on top & bottom layers for elastoplastic wool creasing
+    if bend_k > 0.0:
+        for k_layer in (0, 1):
+            for i in range(nx):
+                for j in range(ny):
+                    for di, dj in ((2, 0), (0, 2)):
+                        if i + di < nx and j + dj < ny:
+                            a, c_ = int(idx[i, j, k_layer]), int(idx[i + di, j + dj, k_layer])
+                            L0 = float(np.linalg.norm(rest[a] - rest[c_]))
+                            t = spec.add_tendon(name=f"bend_{a}_{c_}", stiffness=bend_k, damping=bend_d,
+                                                springlength=[L0, L0], rgba=[0, 0, 0, 0])
+                            t.wrap_site(f"v_{a}")
+                            t.wrap_site(f"v_{c_}")
+
+    frame = world.worldbody.add_frame(pos=[x, y, table_top + margin + r])
+    world.attach(spec, frame=frame, prefix="sheet/")
+    for body in world.bodies:
+        if body.name.startswith(HAND) and not ("distal" in body.name or "tip" in body.name):
+            for geom in body.geoms:
+                if geom.contype:
+                    geom.friction = [0.354, 0.005, 0.0001]
+    tip_fric = float(b.get("fingertip_friction") if b.get("fingertip_friction") is not None else sh.fingertip_friction)
+    _configure_fingertips(world, sh, foam, solref=b.solref, solimp=solimp, friction=tip_fric)
 
 
 def cloth_layout(model) -> SimpleNamespace:
@@ -286,17 +469,40 @@ class SimWorld:
         self.realtime = bool(sc.realtime)
 
         self.data.qpos[self.arm_q], self.data.qpos[self.hand_q] = q_arm, q_hand
+        self.table_geom = int(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "table"))
+        self.foam_geom = int(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "foam"))
+        self.foam_pairs = np.array([p for p in range(m.npair) if m.pair_geom1[p] == self.foam_geom or m.pair_geom2[p] == self.foam_geom], int)
+        self.tip_geoms = np.array([g for g in range(m.ngeom) if m.geom_priority[g] == 2], int)
         # the sheet: where it lies (x, y, yaw deg), the episode it lies there for (reset_sheet)
         self.episode, self.sheet, self.sheet_pose = 0, None, None
         if sc.sheet.enabled:
             sh = sc.sheet
-            self.sheet = SimpleNamespace(cfg=sh, rng=np.random.default_rng(sh.get("pose_seed")))
+            flex_cfg = sh[sh.kind] if sh.kind in ("cloth", "beanie", "washcloth") else None
+            init_margin = (float(flex_cfg.contact_margin) if flex_cfg is not None and flex_cfg.get("contact_margin") is not None
+                           else float(sh.contact_margin))
+            init_radius = float(flex_cfg.radius) if flex_cfg is not None else float(sh.thickness) / 2.0
+            self.sheet = SimpleNamespace(cfg=sh, rng=np.random.default_rng(sh.get("pose_seed")),
+                                         init_margin=init_margin, margin=init_margin,
+                                         init_radius=init_radius, radius=init_radius)
             if sh.kind == "plates":
                 self.sheet.__dict__.update(free=m.jnt_qposadr[joint("sheet/free")], free_v=m.jnt_dofadr[joint("sheet/free")],
                                            hinge=m.jnt_qposadr[joint("sheet/hinge")], hinge_v=m.jnt_dofadr[joint("sheet/hinge")],
+                                           geoms=np.array([m.geom("sheet/stationary").id, m.geom("sheet/moving").id], int),
                                            z=float(m.body_pos[m.body("sheet/stationary").id][2]))
             else:
                 self.sheet.cloth = cloth_layout(m)
+                self.sheet.flex = int(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_FLEX, "sheet/cloth"))
+                self.sheet.bend_tendons = np.array(
+                    [t for t in range(m.ntendon) if m.tendon(t).name.startswith("sheet/bend_")], int)
+                self.sheet.bend_rest = m.tendon_lengthspring[self.sheet.bend_tendons, 0].copy()
+                self.sheet.bend_plasticity = float(flex_cfg.get("bend_plasticity") or 0.0)
+                self.sheet.bend_yield = float(flex_cfg.get("bend_yield_frac") or 0.03) * self.sheet.bend_rest
+                self.sheet.shear_tendons = (
+                    np.array([t for t in range(m.ntendon) if m.tendon(t).name.startswith("sheet/shear_")], int)
+                    if sh.kind in ("beanie", "washcloth") else np.array([], int)
+                )
+                self.sheet.shear_rest = m.tendon_lengthspring[self.sheet.shear_tendons, 0].copy()
+                self.sheet.shear_yield = 0.08 * self.sheet.shear_rest
             self._place_sheet(self._draw_sheet_pose())
         mujoco.mj_forward(self.model, self.data)
         self.lock = threading.Lock()
@@ -360,6 +566,28 @@ class SimWorld:
         self._mj.mj_step(self.model, d)
         if braked:
             d.qpos[self.arm_q], d.qvel[self.arm_v] = self.brake_q, 0.0
+        # Elastoplastic creasing: bending (and volumetric cross-layer shear past 8% strain) tendons relax when creased
+        s = self.sheet
+        if s is not None and s.cfg.kind in ("cloth", "beanie", "washcloth") and s.bend_plasticity > 0.0:
+            alpha = min(1.0, s.bend_plasticity * float(self.model.opt.timestep))
+            if len(s.bend_tendons):
+                idx = s.bend_tendons
+                cur = self.model.tendon_lengthspring[idx, 0]
+                diff = d.ten_length[idx] - cur
+                excess = np.sign(diff) * np.maximum(np.abs(diff) - s.bend_yield, 0.0)
+                if np.any(excess):
+                    new_len = np.clip(cur + alpha * excess, 0.15 * s.bend_rest, s.bend_rest)
+                    self.model.tendon_lengthspring[idx, 0] = new_len
+                    self.model.tendon_lengthspring[idx, 1] = new_len
+            if len(s.shear_tendons):
+                idx = s.shear_tendons
+                cur = self.model.tendon_lengthspring[idx, 0]
+                diff = d.ten_length[idx] - cur
+                excess = np.sign(diff) * np.maximum(np.abs(diff) - s.shear_yield, 0.0)
+                if np.any(excess):
+                    new_len = np.clip(cur + alpha * excess, 0.65 * s.shear_rest, 1.35 * s.shear_rest)
+                    self.model.tendon_lengthspring[idx, 0] = new_len
+                    self.model.tendon_lengthspring[idx, 1] = new_len
         self.seq += 1
         self.stats["steps"] = self.seq
         self._snapshot()
@@ -373,9 +601,11 @@ class SimWorld:
 
     # ---- the sheet
     def _draw_sheet_pose(self) -> tuple[float, float, float]:
-        """sheet.pose, or (sheet.random) a draw around it: x, y +- random_xy_m, yaw +- random_yaw_deg."""
+        """sheet.pose (or scanned object pose for kind=beanie/washcloth), or (sheet.random) a draw around it."""
         sh = self.sheet.cfg
-        x, y, yaw = (float(v) for v in sh.pose)
+        vol_cfg = sh[sh.kind] if sh.kind in ("beanie", "washcloth") else None
+        src_pose = vol_cfg.pose if (vol_cfg is not None and vol_cfg.get("pose") is not None) else sh.pose
+        x, y, yaw = (float(v) for v in src_pose)
         if sh.random:
             g, r, a = self.sheet.rng, float(sh.random_xy_m), float(sh.random_yaw_deg)
             x, y, yaw = x + g.uniform(-r, r), y + g.uniform(-r, r), yaw + g.uniform(-a, a)
@@ -385,27 +615,118 @@ class SimWorld:
         """The sheet flat and at rest at pose (x, y: the fold line's centre, base frame; yaw deg)."""
         s, d = self.sheet, self.data
         x, y, yaw = pose
+        dz = (s.margin - s.init_margin) + (s.radius - s.init_radius)
         if s.cfg.kind == "plates":
-            d.qpos[s.free:s.free + 7] = [x, y, s.z, *_quat_rpy(0.0, 0.0, np.radians(yaw))]
+            d.qpos[s.free:s.free + 7] = [x, y, s.z + dz, *_quat_rpy(0.0, 0.0, np.radians(yaw))]
             d.qpos[s.hinge] = 0.0
             d.qvel[s.free_v:s.free_v + 6] = 0.0
             d.qvel[s.hinge_v] = 0.0
         else:                                     # each vertex: its rest offset turned by yaw, about (x, y)
             c, a = s.cloth, np.radians(yaw)
             rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
-            want = np.c_[c.local @ rot.T + [x, y], c.rest[:, 2]]
+            want = np.c_[c.local @ rot.T + [x, y], c.rest[:, 2] + dz]
             d.qpos[c.slide] = want - c.rest
             d.qvel[c.slide_v] = 0.0
+            if len(s.bend_tendons):               # clear plastic creases back to flat rest lengths
+                self.model.tendon_lengthspring[s.bend_tendons, 0] = s.bend_rest
+                self.model.tendon_lengthspring[s.bend_tendons, 1] = s.bend_rest
+            if len(s.shear_tendons):
+                self.model.tendon_lengthspring[s.shear_tendons, 0] = s.shear_rest
+                self.model.tendon_lengthspring[s.shear_tendons, 1] = s.shear_rest
         self.sheet_pose = [round(float(v), 4) for v in pose]
 
-    def reset_sheet(self, episode: int) -> list[float]:
-        """A new episode: the sheet flat at a new pose (_draw_sheet_pose). The robot must be clear of it."""
-        pose = self._draw_sheet_pose()
+    def reset_sheet(self, episode: int, pose=None) -> list[float]:
+        """A new episode: the sheet flat at `pose` (or a new _draw_sheet_pose). The robot must be clear of it."""
+        p = self._draw_sheet_pose() if pose is None else tuple(float(v) for v in pose)
         with self.lock:
-            self._place_sheet(pose)
+            self._place_sheet(p)
             self._mj.mj_forward(self.model, self.data)
             self.episode = int(episode)
         return self.sheet_pose
+
+    def reset_all(self, q_arm: np.ndarray, q_hand: np.ndarray, episode: int, pose=None) -> list[float]:
+        """Instant kinematic reset of arm, hand and sheet (no slow trajectory), zeroing velocities and queues."""
+        p = self._draw_sheet_pose() if pose is None else tuple(float(v) for v in pose)
+        q_arm, q_hand = np.asarray(q_arm, float), np.asarray(q_hand, float)
+        with self.lock:
+            d = self.data
+            self._mj.mj_resetData(self.model, d)          # clears any stale solver warmstart / NaN state
+            d.qpos[self.arm_q], d.qvel[self.arm_v] = q_arm, 0.0
+            d.qpos[self.hand_q], d.qvel[self.hand_v] = q_hand, 0.0
+            self.brake_q = q_arm.copy()
+            if self.arm_torque is not None:
+                self.arm_torque = np.zeros_like(self.arm_torque)
+            self.hand_pending.clear()
+            z = np.zeros_like(q_hand)
+            self.hand_target = (q_hand.copy(), z, z.copy())
+            self.hand_effort[:] = 0.0
+            d.ctrl[self.hand_act] = 0.0
+            if self.sheet is not None:
+                self._place_sheet(p)
+            self._mj.mj_forward(self.model, d)
+            self.episode = int(episode)
+            self._snapshot()
+        return self.sheet_pose
+
+    def set_scene_params(self, params: dict) -> None:
+        """Live physics tweaks from viewer.py's Sim Scene panel (under the physics lock)."""
+        m, s = self.model, self.sheet
+        with self.lock:
+            if s is not None:
+                if "sheet_friction" in params:
+                    v = max(0.01, float(params["sheet_friction"]))
+                    if s.cfg.kind == "plates":
+                        m.geom_friction[s.geoms, 0] = v
+                    else:
+                        m.geom_friction[self.table_geom, 0] = v
+                        if self.foam_geom >= 0:
+                            m.geom_friction[self.foam_geom, 0] = v
+                if "contact_margin" in params:
+                    v = max(0.0, float(params["contact_margin"]))
+                    dm = v - s.margin
+                    s.margin = v
+                    if s.cfg.kind == "plates":
+                        m.geom_margin[s.geoms] = v
+                        if dm > 0.0:
+                            self.data.qpos[s.free + 2] += dm
+                    else:
+                        m.flex_margin[s.flex] = v
+                        if dm > 0.0:
+                            self.data.qpos[s.cloth.slide[:, 2]] += dm
+                if "thickness" in params:
+                    r = max(0.0005, float(params["thickness"]) / 2.0)
+                    dr = r - s.radius
+                    s.radius = r
+                    if s.cfg.kind == "plates":
+                        m.geom_size[s.geoms, 2] = r
+                        if dr > 0.0:
+                            self.data.qpos[s.free + 2] += dr
+                    else:
+                        m.flex_radius[s.flex] = r
+                        if dr > 0.0:
+                            self.data.qpos[s.cloth.slide[:, 2]] += dr
+                if "damping" in params:
+                    v = max(0.0, float(params["damping"]))
+                    if s.cfg.kind == "plates":
+                        m.dof_damping[s.hinge_v] = v
+                    else:
+                        m.flex_edgedamping[s.flex] = v
+                if "bend_stiffness" in params and s.cfg.kind in ("cloth", "beanie", "washcloth") and len(s.bend_tendons):
+                    k = max(0.0, float(params["bend_stiffness"]))
+                    m.tendon_stiffness[s.bend_tendons] = k
+                    m.tendon_damping[s.bend_tendons] = max(0.05, k * 0.03)
+                if "bend_plasticity" in params and s.cfg.kind in ("cloth", "beanie", "washcloth"):
+                    s.bend_plasticity = max(0.0, float(params["bend_plasticity"]))
+            if "fingertip_friction" in params and len(self.tip_geoms):
+                f = max(0.01, float(params["fingertip_friction"]))
+                m.geom_friction[self.tip_geoms, 0] = f
+                if len(self.foam_pairs):
+                    m.pair_friction[self.foam_pairs, :2] = f
+            if "foam_solref" in params and self.foam_geom >= 0:
+                sr = max(0.002, float(params["foam_solref"]))
+                m.geom_solref[self.foam_geom, 0] = sr
+                if len(self.foam_pairs):
+                    m.pair_solref[self.foam_pairs, 0] = sr
 
     def _publish_state(self, port: int, hz: float) -> None:
         """sim_state {seq, t, qpos (every joint of the world), episode, sheet_pose} at hz, for the sim's

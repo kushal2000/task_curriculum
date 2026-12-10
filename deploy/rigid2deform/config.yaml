@@ -43,7 +43,8 @@ run:
   duration_s: 300.0         # policy time to run, each episode (the episode's own timeout usually ends it first)
   episodes: 1               # the sim with a sheet (robot.sim.sheet.enabled): this many episodes, each ended by the fold,
                             #   the timeout or a safety trip; between them robot.py brings the hand, then the arm,
-                            #   home and lays the sheet flat again (robot.sim.sheet.random: at a new random pose)
+                            #   home and lays the sheet flat again (robot.sim.sheet.random: at a new random pose).
+                            #   0 = interactive mode: stays open waiting for viewer.py's Sim Scene controls
 
 # --------------------------------------------------------------------------------------- policy
 # The five runs in policy/ (flat7RW_base, _fricition, _sysid, _allDR, box2RW_allDR; the README says
@@ -100,33 +101,102 @@ robot:
     initial_q_deg: null     # where the world starts (27, spec order); null: home (spec default_q)
     state_port: 5568        # with a sheet: robot.py -> sim_state (every joint of the world) for pc_sim_node.py
     state_hz: 60.0
+    control_port: 5569      # viewer.py -> sim_control (interactive pose / reset / physics / perception tweaks)
     foam:                   # the black foam pad on the real table, its top = the table top (workspace.table_top_z;
                             #   training's table top is there too, but rigid): soft, a finger pressing sinks in
-      enabled: true
+      enabled: true         # firm high-density EVA foam surface with a 5 mm rigid backing stop underneath
       thickness: 0.03       # m (deploy/simtoolreal/README.md: ~3 cm, measured 2026-11-08)
-      solref: [0.2, 1.0]    # MuJoCo contact softness (time constant s, damping ratio): larger = softer. 0.2: hand
-                            #   targets 6.7 cm below the top sink the fingertips ~5 mm at ~11 N (the 2026-12-08 real
-                            #   runs: targets to 6.9 cm, fingertips 5-6 mm into the foam); not measured directly
+      max_indent_m: 0.005   # m (5 mm): rigid table backing sits 5 mm under foam top (hard stop)
+      solref: [0.015, 1.0]  # firm foam contact (~0.6 mm median / ~1-2 mm peak indentation under finger presses)
       solimp: [0.9, 0.95, 0.001, 0.5, 2.0]
     sheet:                  # training's rigid cloth on the table (robot_sim._add_sheet; seen by
                             #   perception/pc_sim_node.py: perception.source=sim). Values: isaacsimenvs khai/dev
                             #   tasks/cloth/config/task.yaml defaults (the stage-4 recipe is not in the repo)
       enabled: false
-      kind: plates          # plates: training's rigid cloth (two plates on a hinge) | cloth: a deformable one
-                            #   (MuJoCo flex, `cloth`)
-      cloth:                # kind=cloth
+      kind: plates          # plates: training's rigid cloth | cloth: 2D deformable cloth | beanie / washcloth: 3D scanned
+      washcloth:            # kind=washcloth: 3D folded olive-green waffle-weave cotton face washcloth (dual-D415 FS scan)
+        scan: deploy/rigid2deform/objects/green_washcloth/washcloth_scan.npz
+        pose: [0.0404, -0.5258, -88.4]  # exact measured pose on the real foam pad (base frame x, y, yaw deg)
+        color: [0.55, 0.49, 0.33]       # olive/sage green RGB measured from RealSense
+        mass: 0.065         # kg (~65 g waffle-weave cotton face towel)
+        radius: 0.0015      # m (1.5 mm vertex radius; 8-20 mm folded multi-layer thickness is volumetric 3D tetrahedra)
+        contact_margin: 0.0004  # m (0.4 mm flush contact)
+        friction: 0.78      # waffle cotton on matte black EVA foam
+        fingertip_friction: 1.22   # silicone fingertips on waffle-weave cotton
+        self_friction: 0.22 # cotton-on-cotton sliding friction
+        membrane_stiffness: 75.0   # N/m, woven cotton in-plane stiffness
+        compress_stiffness: 75.0   # N/m, multi-layer waffle-cotton compression (~3 mm squish at 1.5 N, full 11.8 mm rebound)
+        shear_stiffness: 26.0      # N/m, cross-layer shear holding 3D folded shape without buckling
+        bend_stiffness: 1.8 # N/m, 2-hop bending tendons
+        bend_damping: 0.08  # N s/m
+        bend_plasticity: 20.0  # 1/s, crease relaxation so folded washcloth stays folded
+        bend_yield_frac: 0.03
+        damping: 0.11       # edge & tendon damping
+        selfcollide: auto
+        success_tolerance_m: 0.05   # 5.0 cm (matches deploy fold.success_tolerance_m for 25.6 cm folded washcloth)
+        solref: [0.006, 1.0]
+        solimp: [0.9, 0.95, 0.001, 0.5, 2.0]
+        noslip_iterations: 0
+        impratio: 1.0
+        solver: cg
+        tolerance: 1.0e-6
+        iterations: 80
+        friction_solimp: [0.99, 0.999, 0.001, 0.5, 2.0]
+      beanie:               # kind=beanie: 3D volumetric deformable knit wool beanie (FoundationStereo dual-D415 scan)
+        scan: deploy/rigid2deform/objects/wool_beanie/beanie_scan.npz
+        pose: [0.0375, -0.5052, -79.0]  # exact measured pose on the real foam pad (base frame x, y, yaw deg)
+        mass: 0.075         # kg (~75 g ribbed knit wool beanie)
+        radius: 0.002       # m (2 mm contact vertex radius; full 13-31 mm shape is volumetric 3D tetrahedra)
+        contact_margin: 0.0005  # m (0.5 mm flush contact)
+        friction: 0.72      # wool-on-foam friction (ribbed knit wool on matte black EVA foam)
+        fingertip_friction: 1.15   # silicone fingertips on ribbed knit wool
+        self_friction: 0.25 # wool-on-wool sliding friction during fold
+        membrane_stiffness: 50.0   # N/m, in-plane knit wool stretch
+        compress_stiffness: 25.0   # N/m, through-thickness wool squish (~9 mm squish at 1.5 N pad force, full rebound)
+        shear_stiffness: 8.0       # N/m, cross-layer shear holding 3D cuff & dome silhouette without buckling
+        bend_stiffness: 1.5 # N/m, 2-hop bending tendons
+        bend_damping: 0.08  # N s/m
+        bend_plasticity: 18.0  # 1/s, crease relaxation so folded beanie holds its fold cleanly
+        bend_yield_frac: 0.03
+        damping: 0.10       # edge & tendon damping (well-damped thick knit wool)
+        selfcollide: auto
+        success_tolerance_m: 0.05   # 5.0 cm (matches deploy fold.success_tolerance_m for 20 cm x 3 cm thick 3D beanie)
+        solref: [0.006, 1.0]
+        solimp: [0.9, 0.95, 0.001, 0.5, 2.0]
+        noslip_iterations: 0
+        impratio: 1.0
+        solver: cg
+        tolerance: 1.0e-6
+        iterations: 80      # keeps 1 kHz real time even during peak ~80 self-contacts on folded 3D beanie
+        friction_solimp: [0.99, 0.999, 0.001, 0.5, 2.0]
+      cloth:                # kind=cloth (realistic heavy terry towel / woven cloth defaults; plates below unaffected)
         count: [7, 7]       # vertices across the fold (odd: a column on the fold line), along it. 9 x 9: real time
                             #   only with fewer solver iterations, which blow it up under a pressing hand
-        damping: 0.001      # edge damping (edges are held at length; no bending stiffness: robot_sim._add_cloth)
-        radius: 0.001       # m, half its thickness (contact)
-        solref: [0.005, 1.0]   # its contacts' softness
+        density: 1.2        # kg/m^2, areal density for kind=cloth
+        friction: 0.58      # cloth-on-table friction (towel.yaml measured tan(30 deg) = 0.577)
+        fingertip_friction: 1.10   # silicone fingertips on cotton cloth
+        self_friction: 0.25 # cloth-on-cloth friction (as vbd.yaml's cloth_cloth_friction)
+        damping: 0.002      # edge damping
+        edge_solref: [0.005, 1.0]   # in-plane edge equality stiffness (default 0.02 stretches like rubber)
+        shear_stiffness: 40.0  # N/m, opposite-diagonal shear tendons (fixes flexcomp's asymmetric single-diagonal skew)
+        bend_stiffness: 3.0 # N/m, 2-hop spatial bending tendons
+        bend_damping: 0.08  # N s/m, viscous bending resistance
+        bend_plasticity: 15.0  # 1/s, crease relaxation rate when bent past bend_yield_frac (0 = pure elastic)
+        bend_yield_frac: 0.03  # fractional 2-hop shortening (~28 deg bend) before plastic crease yielding begins
+        radius: 0.0035      # m, half its physical thickness (7 mm thick terry towel; matches towel.yaml 3.7 mm pile)
+        contact_margin: 0.0003  # m (0.3 mm): flush visual contact without floating gap
+        selfcollide: auto   # none | auto | narrow | bvh: prevents folded halves clipping through each other
+        success_tolerance_m: 0.015  # training's rigid/cloth keypoint_tolerance (1.5 cm; folded 7 mm layers sit 7 mm apart in z)
+        solref: [0.005, 1.0]   # well-conditioned contact time constant for lightweight hand DOFs
+        solimp: [0.9, 0.95, 0.001, 0.5, 2.0]   # well-conditioned contact impedance for CG with lightweight fingers
         # with the cloth the world's solver changes, to keep each 1 ms step under 1 ms with the hand pressing on it
         # (Newton 1e-10 + noslip 10: 1.4-8 ms a step). Tested (real controllers, the hand pressed into the cloth
-        # and swept): CG 20 iterations blows the cloth up (94 m/s); 60 holds it (0.2 m/s) and keeps real time 7 x 7
+        # and swept): CG 20 iterations blows the cloth up (94 m/s); 60-100 holds it and keeps real time 7 x 7
         noslip_iterations: 0   # replaces robot.sim.noslip_iterations (noslip alone: ~1 ms a step over the cloth)
+        impratio: 1.0       # > 1 destabilizes lightweight hand DOFs under CG + selfcollide
         solver: cg          # newton | cg | pgs, replaces the hand fit's (newton)
         tolerance: 1.0e-6   # replaces the fit's 1e-10
-        iterations: 60      # replaces the fit's 50
+        iterations: 100     # replaces the fit's 50
         friction_solimp: [0.99, 0.999, 0.001, 0.5, 2.0]   # replaces robot.sim.friction_solimp: without noslip the hand's
                             #   joints creep through their friction; stiffer, they mostly hold. Replaying the
                             #   2026-12-08 real moves: hand 0.41 deg RMS (the plates' settings), 0.96 with these
