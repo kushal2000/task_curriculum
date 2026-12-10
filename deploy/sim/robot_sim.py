@@ -262,14 +262,18 @@ def _add_cloth(world, sh, table_top: float, foam=None) -> None:
     r = float(c.radius)
     margin = float(c.get("contact_margin") if c.get("contact_margin") is not None else sh.contact_margin)
     selfcollide = str(c.get("selfcollide") or "none")
+    edge_eq = bool(c.get("edge_equality") if c.get("edge_equality") is not None else True)
     edge_sr = c.get("edge_solref") or [0.005, 1.0]
+    mem_k = float(c.get("membrane_stiffness") or 0.0)
+    mem_d = float(c.get("membrane_damping") if c.get("membrane_damping") is not None else 0.08)
     shear_k = float(c.get("shear_stiffness") or 0.0)
+    shear_d = float(c.get("shear_damping") if c.get("shear_damping") is not None else 0.15)
     bend_k = float(c.get("bend_stiffness") or 0.0)
     bend_d = float(c.get("bend_damping") or 0.0)
     density = float(c.get("density") if c.get("density") is not None else sh.density)
     mass = density * size * along
     edge = (f'<edge equality="true" solref="{float(edge_sr[0])} {float(edge_sr[1])}" '
-            f'damping="{float(c.damping)}"/>')
+            f'damping="{float(c.damping)}"/>' if edge_eq else f'<edge damping="{float(c.damping)}"/>')
     conaffinity = CONTACT_HAND | CONTACT_ARM | (CONTACT_SHEET if selfcollide != "none" else 0)
     self_fric = float(c.get("self_friction") if c.get("self_friction") is not None else 0.25)
     solimp = c.get("solimp")
@@ -285,7 +289,7 @@ def _add_cloth(world, sh, table_top: float, foam=None) -> None:
         {edge}
       </flexcomp></worldbody></mujoco>"""
     cloth_spec = mujoco.MjSpec.from_string(xml)
-    # 2-hop spatial bending tendons + missing opposite-diagonal shear tendons for isotropic woven fabric
+    # Spatial tendons: optional tendon membrane (neq=0 for fast 9x9 real-time), isotropic diagonal shear, 2-hop bend
     tmp = cloth_spec.compile()
     f = mujoco.mj_name2id(tmp, mujoco.mjtObj.mjOBJ_FLEX, "cloth")
     vb = tmp.flex_vertbodyid[tmp.flex_vertadr[f]:tmp.flex_vertadr[f] + tmp.flex_vertnum[f]]
@@ -295,13 +299,24 @@ def _add_cloth(world, sh, table_top: float, foam=None) -> None:
     existing_edges = {tuple(sorted((int(tmp.flex_edge[e, 0]), int(tmp.flex_edge[e, 1])))) for e in range(e0, e0 + ne)}
     for k, b in enumerate(vb):
         cloth_spec.body(tmp.body(b).name).add_site(name=f"v_{k}", pos=[0.0, 0.0, 0.0], size=[0.001], rgba=[0, 0, 0, 0])
+    if not edge_eq and mem_k > 0.0:
+        for i in range(nx):
+            for j in range(ny):
+                for di, dj in ((1, 0), (0, 1)):
+                    if i + di < nx and j + dj < ny:
+                        a, b = int(grid[i, j]), int(grid[i + di, j + dj])
+                        L = float(np.linalg.norm(rest[a] - rest[b]))
+                        t = cloth_spec.add_tendon(name=f"mem_{a}_{b}", stiffness=mem_k, damping=mem_d,
+                                                  springlength=[L, L], rgba=[0, 0, 0, 0])
+                        t.wrap_site(f"v_{a}")
+                        t.wrap_site(f"v_{b}")
     if shear_k > 0.0:
         for i in range(nx - 1):
             for j in range(ny - 1):
                 for a, b in ((int(grid[i, j]), int(grid[i + 1, j + 1])), (int(grid[i + 1, j]), int(grid[i, j + 1]))):
-                    if tuple(sorted((a, b))) not in existing_edges:
+                    if (not edge_eq) or (tuple(sorted((a, b))) not in existing_edges):
                         L = float(np.linalg.norm(rest[a] - rest[b]))
-                        t = cloth_spec.add_tendon(name=f"shear_{a}_{b}", stiffness=shear_k, damping=0.15,
+                        t = cloth_spec.add_tendon(name=f"shear_{a}_{b}", stiffness=shear_k, damping=shear_d,
                                                   springlength=[L, L], rgba=[0, 0, 0, 0])
                         t.wrap_site(f"v_{a}")
                         t.wrap_site(f"v_{b}")
@@ -327,15 +342,17 @@ def _add_cloth(world, sh, table_top: float, foam=None) -> None:
 
 
 def _add_beanie(world, sh, table_top: float, foam=None) -> None:
-    """A 3D volumetric deformable scanned object (kind=beanie | washcloth): MuJoCo dim=3 tetrahedral
-    flexcomp built directly from a dual-RealSense FoundationStereo 3D scan (.npz), with passive spatial
-    tendons for fabric membrane stretch, through-thickness compression, cross-layer shear, and 2-hop
-    elastoplastic creasing."""
+    """A 3D deformable scanned garment (kind=beanie | washcloth) built directly from a dual-RealSense
+    FoundationStereo 3D scan (.npz). Supports:
+      - topology='shell' (default): contour-fitted hollow double-layer dim=2 stitched shell (top + bottom
+        fabric plies with open cuff/free edges and self-collision, soft vertical loft & cross-layer batting
+        shear, plus 2-hop elastoplastic creasing);
+      - topology='tet' (legacy): dim=3 solid tetrahedral flexcomp."""
     import mujoco
     b = sh[sh.kind]
     scan = np.load(repo_path(b.scan))
+    topology = str(scan["topology"]) if "topology" in scan else "tet"
     pts = np.asarray(scan["pts"], dtype=float)
-    tets = np.asarray(scan["tets"], dtype=int)
     idx = np.asarray(scan["idx"], dtype=int)            # (nx, ny, 2): k=0 bottom, k=1 top
     nx, ny = int(idx.shape[0]), int(idx.shape[1])
 
@@ -348,9 +365,9 @@ def _add_beanie(world, sh, table_top: float, foam=None) -> None:
     self_fric = float(b.get("self_friction") if b.get("self_friction") is not None else 0.25)
     mass = float(b.get("mass") if b.get("mass") is not None else 0.075)
     damp = float(b.get("damping") if b.get("damping") is not None else 0.10)
-    mem_k = float(b.get("membrane_stiffness") if b.get("membrane_stiffness") is not None else 50.0)
-    comp_k = float(b.get("compress_stiffness") if b.get("compress_stiffness") is not None else 25.0)
-    shear_k = float(b.get("shear_stiffness") if b.get("shear_stiffness") is not None else 8.0)
+    mem_k = float(b.get("membrane_stiffness") if b.get("membrane_stiffness") is not None else 55.0)
+    comp_k = float(b.get("compress_stiffness") if b.get("compress_stiffness") is not None else 20.0)
+    shear_k = float(b.get("shear_stiffness") if b.get("shear_stiffness") is not None else 4.5)
     bend_k = float(b.get("bend_stiffness") if b.get("bend_stiffness") is not None else 1.5)
     bend_d = float(b.get("bend_damping") if b.get("bend_damping") is not None else 0.08)
     col = b.get("color") or [0.67, 0.43, 0.04]
@@ -359,9 +376,15 @@ def _add_beanie(world, sh, table_top: float, foam=None) -> None:
     solimp_attr = f' solimp="{" ".join(str(float(v)) for v in solimp)}"' if solimp is not None else ""
 
     pt_str = " ".join(f"{v:.5f}" for v in pts.ravel())
-    el_str = " ".join(str(int(e)) for e in tets.ravel())
+    if topology == "shell":
+        elems = np.asarray(scan["faces"], dtype=int)
+        dim = 2
+    else:
+        elems = np.asarray(scan["tets"], dtype=int)
+        dim = 3
+    el_str = " ".join(str(int(e)) for e in elems.ravel())
     xml = f"""<mujoco><worldbody>
-      <flexcomp name="cloth" type="direct" dim="3" point="{pt_str}" element="{el_str}"
+      <flexcomp name="cloth" type="direct" dim="{dim}" point="{pt_str}" element="{el_str}"
                 radius="{r}" mass="{mass}" rgba="{rgba_str}">
         <contact condim="3" friction="{self_fric} 0.005 0.0001" priority="0" selfcollide="{selfcollide}"
                  contype="{CONTACT_SHEET}" conaffinity="{conaffinity}" margin="{margin}"
@@ -376,32 +399,96 @@ def _add_beanie(world, sh, table_top: float, foam=None) -> None:
     for k, body_id in enumerate(vb):
         spec.body(tmp.body(body_id).name).add_site(name=f"v_{k}", pos=[0.0, 0.0, 0.0], size=[0.001], rgba=[0, 0, 0, 0])
 
-    # Classify unique tetrahedral edges:
-    # - vertical struts (same (i,j), k=0 <-> k=1): squishy through-thickness wool compression
-    # - in-plane edges (same k): slightly stretchy knit wool membrane
-    # - cross-layer diagonals (diff k, diff (i,j)): 3D shear holding cuff & dome silhouette
-    edges = set()
-    for tet in tets:
-        for p in range(4):
-            for q in range(p + 1, 4):
-                edges.add(tuple(sorted((int(tet[p]), int(tet[q])))))
-    for a, c_ in sorted(edges):
-        L0 = float(np.linalg.norm(rest[a] - rest[c_]))
-        if L0 < 1e-6:
-            continue
-        ka, kc = a % 2, c_ % 2
-        if ka == kc:
-            prefix, stiff, td = "mem", mem_k, damp
-        elif (a // 2) == (c_ // 2):
-            prefix, stiff, td = "comp", comp_k, damp
-        else:
-            prefix, stiff, td = "shear", shear_k, damp * 0.8
-        t = spec.add_tendon(name=f"{prefix}_{a}_{c_}", stiffness=stiff, damping=td,
-                            springlength=[L0, L0], rgba=[0, 0, 0, 0])
-        t.wrap_site(f"v_{a}")
-        t.wrap_site(f"v_{c_}")
+    edges_done: set[tuple[int, int]] = set()
 
-    # 2-hop bending tendons on top & bottom layers for elastoplastic wool creasing
+    def _add_tendon(prefix: str, a: int, c_: int, stiff: float, td: float) -> None:
+        key = (a, c_) if a < c_ else (c_, a)
+        if key in edges_done:
+            return
+        L0 = float(np.linalg.norm(rest[key[0]] - rest[key[1]]))
+        if L0 < 1e-6:
+            return
+        edges_done.add(key)
+        t = spec.add_tendon(name=f"{prefix}_{key[0]}_{key[1]}", stiffness=stiff, damping=td,
+                            springlength=[L0, L0], rgba=[0, 0, 0, 0])
+        t.wrap_site(f"v_{key[0]}")
+        t.wrap_site(f"v_{key[1]}")
+
+    if topology == "shell":
+        # 1) Surface triangle edges: in-plane knit/weave membrane & stitched seam walls
+        for tri in elems:
+            for p, q in ((0, 1), (1, 2), (2, 0)):
+                a, c_ = int(tri[p]), int(tri[q])
+                if (a % 2) == (c_ % 2):
+                    _add_tendon("mem", a, c_, mem_k, damp)
+                else:
+                    _add_tendon("seam", a, c_, mem_k * 0.6, damp)
+        # 2) Opposite in-plane diagonals within each ply for isotropic fabric shear
+        for k_layer in (0, 1):
+            for i in range(nx - 1):
+                for j in range(ny - 1):
+                    _add_tendon("mem", int(idx[i, j, k_layer]), int(idx[i + 1, j + 1, k_layer]), mem_k * 0.65, damp)
+                    _add_tendon("mem", int(idx[i + 1, j, k_layer]), int(idx[i, j + 1, k_layer]), mem_k * 0.65, damp)
+        # 3) Soft vertical loft compression tendons between top & bottom plies
+        if comp_k > 0.0:
+            for i in range(nx):
+                for j in range(ny):
+                    _add_tendon("comp", int(idx[i, j, 0]), int(idx[i, j, 1]), comp_k, damp * 0.8)
+        # 4) Gentle cross-layer batting shear (elastoplastic in _step so plies hold loft at rest and fold cleanly)
+        if shear_k > 0.0:
+            for i in range(nx - 1):
+                for j in range(ny - 1):
+                    _add_tendon("shear", int(idx[i, j, 0]), int(idx[i + 1, j, 1]), shear_k, damp * 0.8)
+                    _add_tendon("shear", int(idx[i + 1, j, 0]), int(idx[i, j, 1]), shear_k, damp * 0.8)
+                    _add_tendon("shear", int(idx[i, j, 0]), int(idx[i, j + 1, 1]), shear_k, damp * 0.8)
+                    _add_tendon("shear", int(idx[i, j + 1, 0]), int(idx[i, j, 1]), shear_k, damp * 0.8)
+    else:
+        # Contour-fitted / volumetric dim=3 tetrahedral mesh (no MuJoCo <elasticity>; 100% tendon-driven).
+        # Using dim=3 gives MuJoCo's activelayers outer-shell collision (no spurious internal top<->bottom
+        # self-contact spam under finger pinch -> >2 kHz real-time), while spatially-varying tendons along
+        # stitch_edges model stitched seams (dome crown, folded spine) vs softer hollow/open double-ply edges.
+        # Spatially-varying garment anatomy:
+        # - beanie (stitch_edges excludes s_min): open hollow cuff at i=0 squishes softer (0.85x comp, 0.90x shear)
+        #   while the knit dome and stitched seams keep 1.0x structural cohesion;
+        # - washcloth (stitch_edges == {'s_max'}): folded spine at i=nx-1 holds 1.15x firmer while the 3 free
+        #   layered edges shear softer (0.85x) like two stacked cotton plies.
+        stitch = set(str(s) for s in scan["stitch_edges"]) if "stitch_edges" in scan else set()
+        open_verts: set[int] = set()
+        seam_verts: set[int] = set()
+        if stitch:
+            if "s_min" not in stitch:
+                open_verts.update(int(v) for v in idx[0, :, :].ravel())
+            if stitch == {"s_max"}:
+                seam_verts.update(int(v) for v in idx[-1, :, :].ravel())
+        edges = set()
+        for tet in elems:
+            for p in range(4):
+                for q in range(p + 1, 4):
+                    edges.add(tuple(sorted((int(tet[p]), int(tet[q])))))
+        for a, c_ in sorted(edges):
+            ka, kc = a % 2, c_ % 2
+            on_seam = (a in seam_verts) and (c_ in seam_verts)
+            on_open = (a in open_verts) or (c_ in open_verts)
+            if ka == kc:
+                _add_tendon("mem", a, c_, mem_k, damp)
+            elif (a // 2) == (c_ // 2):
+                if stitch == {"s_max"}:
+                    scale = 1.15 if on_seam else 0.85
+                elif on_open:
+                    scale = 0.85
+                else:
+                    scale = 1.0
+                _add_tendon("comp", a, c_, comp_k * scale, damp)
+            else:
+                if stitch == {"s_max"}:
+                    scale = 1.15 if on_seam else 0.85
+                elif on_open:
+                    scale = 0.90
+                else:
+                    scale = 1.0
+                _add_tendon("shear", a, c_, shear_k * scale, damp * 0.8)
+
+    # 2-hop bending tendons on top & bottom layers for elastoplastic fabric creasing
     if bend_k > 0.0:
         for k_layer in (0, 1):
             for i in range(nx):
@@ -538,9 +625,11 @@ class SimWorld:
                 now = time.perf_counter()
                 if deadline > now:
                     time.sleep(deadline - now)
-                elif now - deadline > 0.02:               # fell behind: slow down, never a catch-up burst
-                    self.stats["late"] += 1
-                    deadline = now
+                else:
+                    time.sleep(0)                             # yield GIL/CPU so 1 kHz SimArm & asyncio never starve
+                    if now - deadline > 0.02:                 # fell behind: slow down, never a catch-up burst
+                        self.stats["late"] += 1
+                        deadline = now
                 deadline += dt
             t0 = time.perf_counter()
             with self.lock:
@@ -551,10 +640,16 @@ class SimWorld:
 
     def _step(self) -> None:
         d = self.data
-        braked = self.arm_torque is None
-        d.qfrc_applied[self.arm_v] = 0.0 if braked else self.arm_torque
-        while self.hand_pending and self.hand_pending[0][0] <= self.seq:
-            self.hand_target = self.hand_pending.popleft()[1]
+        tau = self.arm_torque                                 # atomic read (set_arm_torque is lock-free)
+        braked = tau is None
+        d.qfrc_applied[self.arm_v] = 0.0 if braked else tau
+        while True:
+            try:
+                if self.hand_pending[0][0] > self.seq:
+                    break
+                self.hand_target = self.hand_pending.popleft()[1]
+            except IndexError:
+                break
         from aiowuji.sim import firmware_effort
         q_des, qd_des, ff = self.hand_target
         effort = firmware_effort(q_des, qd_des, d.qpos[self.hand_q], d.qvel[self.hand_v], self.hand_kp,
@@ -595,6 +690,7 @@ class SimWorld:
     def _snapshot(self) -> None:
         d = self.data
         self.snap = SimpleNamespace(seq=self.seq, t=float(d.time),
+                                    qpos=d.qpos.copy(), episode=self.episode, sheet_pose=self.sheet_pose,
                                     arm_q=d.qpos[self.arm_q].copy(), arm_qd=d.qvel[self.arm_v].copy(),
                                     hand_q=d.qpos[self.hand_q].copy(), hand_qd=d.qvel[self.hand_v].copy(),
                                     hand_effort=self.hand_effort.copy(), hand_enabled=self.hand_enabled.copy())
@@ -642,6 +738,7 @@ class SimWorld:
             self._place_sheet(p)
             self._mj.mj_forward(self.model, self.data)
             self.episode = int(episode)
+            self._snapshot()
         return self.sheet_pose
 
     def reset_all(self, q_arm: np.ndarray, q_hand: np.ndarray, episode: int, pose=None) -> list[float]:
@@ -730,22 +827,21 @@ class SimWorld:
 
     def _publish_state(self, port: int, hz: float) -> None:
         """sim_state {seq, t, qpos (every joint of the world), episode, sheet_pose} at hz, for the sim's
-        perception."""
+        perception. Reads lock-free from the latest atomic snapshot so it never blocks or contends with _step."""
         from deploy.utils.link import open_publisher, send
         pub = open_publisher(port)
         try:
             while not self._stop.wait(1.0 / hz):
-                with self.lock:
-                    msg = {"seq": self.seq, "t": float(self.data.time), "qpos": self.data.qpos.tolist(),
-                           "episode": self.episode, "sheet_pose": self.sheet_pose}
+                snap = self.snap
+                msg = {"seq": snap.seq, "t": snap.t, "qpos": snap.qpos.tolist(),
+                       "episode": snap.episode, "sheet_pose": snap.sheet_pose}
                 send(pub, "sim_state", msg)
         finally:
             pub.close(linger=0)
 
     # ---- the arm's side
     def set_arm_torque(self, tau: np.ndarray) -> None:
-        with self.lock:
-            self.arm_torque = np.asarray(tau, float).copy()
+        self.arm_torque = np.asarray(tau, float).copy()       # atomic ref swap: never stalls 1 kHz SimArm on lock
 
     def brake_arm(self) -> None:
         with self.lock:
@@ -759,8 +855,7 @@ class SimWorld:
 
     # ---- the hand's side
     def send_hand(self, q, qd, ff) -> None:
-        with self.lock:
-            self.hand_pending.append((self.seq + self.lag_steps, (q, qd, ff)))
+        self.hand_pending.append((self.seq + self.lag_steps, (q, qd, ff)))  # CPython deque.append is thread-safe
 
     def close(self) -> None:
         self._stop.set()
