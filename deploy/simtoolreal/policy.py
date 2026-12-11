@@ -217,6 +217,13 @@ def main() -> None:
     except KeyboardInterrupt:
         stop_reason = "Ctrl-C"
     finally:
+        # a normal end: tell robot.py (run.on_done=home sends the robot home); not after a trip, stale inputs or Ctrl-C
+        if not sim and stop_reason in ("all rollout goals done", "max_goals", "goal timeout", "object off the table",
+                                       "duration"):
+            for _ in range(5):
+                send(pub, "policy_done", {"t": time.time(), "reason": stop_reason})
+                time.sleep(0.05)
+            time.sleep(0.2)
         pub.close(linger=0)
 
     print(f"[policy] stopped ({stop_reason}) after {step * dt:.1f} s, {goals_reached} goals reached", flush=True)
