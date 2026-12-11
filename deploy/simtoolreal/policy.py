@@ -37,6 +37,7 @@ from deploy.utils.observation import build_keypoints_obs                        
 from deploy.utils.policy_net import (OBJECT_LOST_BELOW_TABLE, action_to_targets,         # noqa: E402
                                      load_policy_net, wait_for_inputs, wait_step)
 from deploy.utils.robot_model import load_robot_model                                                # noqa: E402
+from deploy.utils.quat import quat_from_angle_axis, quat_mul                                         # noqa: E402
 from deploy.utils.spec import base_to_env, env_to_base, load_spec                                    # noqa: E402
 
 
@@ -77,14 +78,39 @@ def main() -> None:
         fixed_goals = None
     net.warm_up()   # the first call is slow; then forgotten
 
-    def new_episode(state: dict):
-        """Targets = where the robot is; the first goal; empty LSTM memory; counters at zero."""
+    relative = [list(map(float, d)) for d in (cfg.goals.get("relative") or [])]
+    for d in relative:
+        if len(d) not in (3, 4, 6):
+            raise SystemExit(f"[policy] goals.relative entry {d}: [dx, dy, dz] | [dx, dy, dz, yaw] | "
+                             "[dx, dy, dz, roll, pitch, yaw] (m, deg, base frame)")
+    if relative:
+        print(f"[policy] relative goals (m, deg, base frame, from the object's start pose): {relative}", flush=True)
+
+    def turned(quat_wxyz: np.ndarray, angles) -> np.ndarray:
+        """The start orientation turned by [yaw] or [roll, pitch, yaw] (deg) about the base frame's fixed x, y,
+        z axes (yaw last, about z); [] keeps it."""
+        if len(angles) == 0:
+            return quat_wxyz
+        r, p, y = (0.0, 0.0, angles[0]) if len(angles) == 1 else angles
+        q = quat_wxyz
+        for axis, deg in (((1.0, 0.0, 0.0), r), ((0.0, 1.0, 0.0), p), ((0.0, 0.0, 1.0), y)):
+            if deg:
+                q = quat_mul(quat_from_angle_axis(np.radians(deg), np.array(axis)), q)
+        return q
+
+    def new_episode(state: dict, obj: dict):
+        """Targets = where the robot is; the first goal; empty LSTM memory; counters at zero. goals.relative:
+        this episode's goals, from where the object is now."""
+        nonlocal fixed_goals
         net.reset()
+        if relative:
+            pos, quat = np.asarray(obj["pos"], float), np.asarray(obj["quat_wxyz"], float)
+            fixed_goals = [base_to_env(spec, pos + np.asarray(d[:3], float), turned(quat, d[3:])) for d in relative]
         gp, gq = fixed_goals[0] if fixed_goals is not None else first_goal(spec, rng, corners,
                                                                            cfg.goals.table_clearance_m)
         return state["q"].copy(), gp, gq, int(state.get("episode", 0))
 
-    prev_targets, goal_pos, goal_quat, episode = new_episode(state)
+    prev_targets, goal_pos, goal_quat, episode = new_episode(state, obj)
     goal_index = near_steps = steps_on_goal = goals_reached = ep_step = 0
     waiting = None                   # sim: why this episode ended, while waiting for Reset scene
     stop_reason = "duration"
@@ -98,7 +124,8 @@ def main() -> None:
             state = recv_latest(sub_state) or state
             obj = recv_latest(sub_object) or obj
             if sim and int(state.get("episode", 0)) != episode and state.get("ready"):
-                prev_targets, goal_pos, goal_quat, episode = new_episode(state)
+                obj = recv_latest(sub_object) or obj         # where the reset put the object
+                prev_targets, goal_pos, goal_quat, episode = new_episode(state, obj)
                 goal_index = near_steps = steps_on_goal = goals_reached = ep_step = 0
                 waiting = None
                 print(f"[policy] episode {episode}: started over (memory cleared, goal 1 of "
@@ -161,7 +188,7 @@ def main() -> None:
                     elif goal_index == len(fixed_goals):
                         if sim:
                             waiting = "all rollout goals done"
-                            print(f"[policy] episode {episode}: all {goals_reached} rollout goals done; "
+                            print(f"[policy] episode {episode}: all {goals_reached} goals done; "
                                   "waiting for Reset scene", flush=True)
                             continue
                         stop_reason = "all rollout goals done"

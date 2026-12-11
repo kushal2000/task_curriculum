@@ -203,6 +203,13 @@ goals:
                             #   board on the table, e.g. 0.13 = 10 cm above a 3 cm foam board
   from_rollout: null        # an openloop.npz (record_lift.py --goals train): use its goals, in its order,
                             #   instead of sampling; the run stops after the last. Overrides run.seed
+  relative: null            # easy goals, each from the object's pose at the episode's start (base frame), in order:
+                            #   [dx, dy, dz] (m) moved, orientation kept | [dx, dy, dz, yaw] also turned about z |
+                            #   [dx, dy, dz, roll, pitch, yaw] (deg, about the base's x, y, then z). The run stops
+                            #   after the last (sim: waits for Reset scene). Overrides from_rollout and sampling.
+                            #   E.g. lift 10 cm, 5 cm to each side, up to 15 cm:
+                            #   "goals.relative=[[0,0,0.10],[0.05,0,0.10],[-0.05,0,0.10],[0,0,0.15]]"
+                            #   with turning: "goals.relative=[[0,0,0.10],[0,0,0.10,30],[0,0,0.10,-30],[0,0,0.10,0,30,0]]"
 
 # ---------------------------------------------------------------------------------------- record
 # recorder.py: started by run.py when record.name is set, e.g. run.py record.name=eraser_try1
