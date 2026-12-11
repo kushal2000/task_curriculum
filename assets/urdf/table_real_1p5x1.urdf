@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<!-- The real lab table, 1.5 m (x) x 1.0 m (y), as a 4 cm slab. The link frame is the center of the top
+     surface, so placing the link at height h puts the table top at z = h. Shown in
+     deploy/calibration/calibrate_compare.py. -->
+<robot name="table_real">
+  <link name="table">
+    <visual>
+      <material name="wood">
+        <color rgba="0.82 0.56 0.35 1.0"/>
+      </material>
+      <origin xyz="0 0 -0.02"/>
+      <geometry>
+        <box size="1.5 1.0 0.04"/>
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 -0.02"/>
+      <geometry>
+        <box size="1.5 1.0 0.04"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="500"/>
+      <inertia ixx="1000.0" ixy="0.0" ixz="0.0" iyy="1000.0" iyz="0.0" izz="1000.0"/>
+    </inertial>
+  </link>
+</robot>
