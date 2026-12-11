@@ -362,10 +362,12 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
         return why
 
     world, resets, controls = None, None, None
-    if rc.arm == "sim" and rc.sim.sheet.enabled:
+    sim_object = rc.arm == "sim" and rc.sim.get("object") is not None and bool(rc.sim.object.get("enabled", False))
+    if rc.arm == "sim" and (rc.sim.sheet.enabled or sim_object):
         from deploy.sim import robot_sim
         world = robot_sim._WORLD
-        resets = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "sim_reset")
+        if rc.sim.sheet.enabled:
+            resets = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "sim_reset")
         if rc.sim.get("control_port"):
             controls = open_subscriber(cfg.bus.host, int(rc.sim.control_port), "sim_control", latest_only=False)
     sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "joint_target")
@@ -379,6 +381,10 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
             while controls is not None and (ctrl := recv_latest(controls)) is not None:
                 if ctrl.get("action") == "physics":
                     world.set_scene_params(ctrl)
+                elif ctrl.get("action") == "object_reset":         # viewer's Sim eraser panel
+                    world.reset_object(ctrl["pose"])
+                elif ctrl.get("action") == "object_physics":
+                    world.set_object_params(ctrl.get("friction"), ctrl.get("fingertip_friction"), ctrl.get("mass"))
             reset = recv_latest(resets) if resets is not None else None
             if reset is not None and reset["episode"] != status.get("episode", 0):
                 commanded = await sim_reset(cfg, spec, arm, hand, world, status, int(reset["episode"]),

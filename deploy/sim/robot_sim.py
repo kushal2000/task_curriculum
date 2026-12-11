@@ -25,7 +25,11 @@ The hand, as its firmware: aiowuji.sim.firmware_effort (the measured law: ~1.97 
 target used 2 ms after it is sent, clipped to the effort limit) on the gains and effort limits the
 controller writes, at every 1 ms step, only while enabled (limp before enable and after disable).
 
-NOT simulated: the objects on the table; sensor noise (the real hand's qvel is noisy); the arm's joint
+Optional objects on the table: the fold task's sheet (robot.sim.sheet) or one rigid object (robot.sim.object,
+_add_object: a box of its mesh's bounds, free, e.g. SimToolReal's eraser); with either, sim_state is published
+(_publish_state) for the sim's perception.
+
+NOT simulated: other objects on the table; sensor noise (the real hand's qvel is noisy); the arm's joint
 friction and Flexiv's own friction compensation (the vendor model, not identified); stiffening of a
 joint since the hand's fit; faults and stalls.
 """
@@ -170,6 +174,8 @@ def build_world(sc, wc):
             raise SystemExit(f"[sim] robot.sim.sheet.kind={sc.sheet.kind}: plates | cloth | beanie | washcloth")
         {"plates": _add_sheet, "cloth": _add_cloth, "beanie": _add_beanie, "washcloth": _add_beanie}[sc.sheet.kind](
             world, sc.sheet, top, foam=foam)
+    if _object_enabled(sc):
+        _add_object(world, sc.object, foam=foam)
 
     # The vendor hand model + mount is lighter than the real hand (Flexiv's payload): the rest, as a
     # point mass at the model hand's centre of mass (fingers straight), on the mount.
@@ -216,6 +222,39 @@ def _configure_fingertips(world, sh, foam, solref=None, solimp=None, friction=No
                             solref=[float(v) for v in foam.solref],
                             solimp=[float(v) for v in foam.solimp],
                         )
+
+
+def _object_enabled(sc) -> bool:
+    obj = sc.get("object")
+    return obj is not None and bool(obj.get("enabled", False))
+
+
+def mesh_bounds(mesh_path) -> tuple[np.ndarray, np.ndarray]:
+    """(lo, hi) of an .obj mesh's vertices, metres, in its own frame."""
+    with open(repo_path(mesh_path)) as f:
+        v = np.array([line.split()[1:4] for line in f if line.startswith("v ")], dtype=np.float64)
+    return v.min(axis=0), v.max(axis=0)
+
+
+def _add_object(world, ob, foam=None) -> None:
+    """One rigid object, free on the table: a box of its mesh's bounds (ob.mesh), its body frame the mesh's
+    own (the frame perception reports and the policy's goals use), at ob.pose = [x, y, z, qw, qx, qy, qz] in
+    the base frame. Mass ob.mass; friction ob.friction against the table, foam and arm, the fingertips
+    ob.fingertip_friction (priority 2, as the sheet's). condim 4: torsional friction too, so a pinch holds
+    it against turning."""
+    import mujoco
+    lo, hi = mesh_bounds(ob.mesh)
+    pose = [float(v) for v in ob.pose]
+    quat = np.asarray(pose[3:], float)
+    body = world.worldbody.add_body(name="object", pos=pose[:3], quat=(quat / np.linalg.norm(quat)).tolist())
+    body.add_freejoint(name="object/free")
+    body.add_geom(name="object", type=mujoco.mjtGeom.mjGEOM_BOX, size=((hi - lo) / 2).tolist(),
+                  pos=((hi + lo) / 2).tolist(), mass=float(ob.mass), rgba=[0.35, 0.35, 0.38, 1.0],
+                  contype=CONTACT_SHEET, conaffinity=CONTACT_HAND | CONTACT_ARM, condim=4, priority=1,
+                  friction=[float(ob.friction), 0.005, 0.0001])
+    if ob.get("solref") is not None:      # its contacts' stiffness (MuJoCo's default [0.02, 1] is soft; PhysX's are stiff)
+        world.geom("object").solref = [float(v) for v in ob.solref]
+    _configure_fingertips(world, ob, foam, solref=ob.get("tip_solref"))
 
 
 def _add_sheet(world, sh, table_top: float, foam=None) -> None:
@@ -591,6 +630,8 @@ class SimWorld:
                 self.sheet.shear_rest = m.tendon_lengthspring[self.sheet.shear_tendons, 0].copy()
                 self.sheet.shear_yield = 0.08 * self.sheet.shear_rest
             self._place_sheet(self._draw_sheet_pose())
+        # the rigid object (robot.sim.object): its free joint's 7 qpos (pos, quat wxyz), or None
+        self.object_q = (int(m.jnt_qposadr[joint("object/free")]) if _object_enabled(sc) else None)
         mujoco.mj_forward(self.model, self.data)
         self.lock = threading.Lock()
         self.tick = threading.Condition()
@@ -611,7 +652,7 @@ class SimWorld:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="sim-world", daemon=True)
         self._thread.start()
-        if sc.sheet.enabled:                  # perception/pc_sim_node.py sees the sheet from this
+        if sc.sheet.enabled or self.object_q is not None:   # the sim's perception sees the sheet / object from this
             threading.Thread(target=self._publish_state, args=(int(sc.state_port), float(sc.state_hz)),
                              name="sim-state", daemon=True).start()
         atexit.register(self.close)
@@ -693,7 +734,9 @@ class SimWorld:
                                     qpos=d.qpos.copy(), episode=self.episode, sheet_pose=self.sheet_pose,
                                     arm_q=d.qpos[self.arm_q].copy(), arm_qd=d.qvel[self.arm_v].copy(),
                                     hand_q=d.qpos[self.hand_q].copy(), hand_qd=d.qvel[self.hand_v].copy(),
-                                    hand_effort=self.hand_effort.copy(), hand_enabled=self.hand_enabled.copy())
+                                    hand_effort=self.hand_effort.copy(), hand_enabled=self.hand_enabled.copy(),
+                                    object=(None if getattr(self, "object_q", None) is None
+                                            else d.qpos[self.object_q:self.object_q + 7].copy()))
 
     # ---- the sheet
     def _draw_sheet_pose(self) -> tuple[float, float, float]:
@@ -765,6 +808,41 @@ class SimWorld:
             self._snapshot()
         return self.sheet_pose
 
+    # ---- the rigid object (robot.sim.object)
+    def reset_object(self, pose) -> None:
+        """The object at pose = [x, y, z, qw, qx, qy, qz] (base frame), at rest (viewer's Sim eraser panel)."""
+        if self.object_q is None:
+            return
+        p = np.asarray(pose, float)
+        p[3:] /= np.linalg.norm(p[3:])
+        m = self.model
+        dof = int(m.jnt_dofadr[m.joint("object/free").id])
+        with self.lock:
+            self.data.qpos[self.object_q:self.object_q + 7] = p
+            self.data.qvel[dof:dof + 6] = 0.0
+            self._mj.mj_forward(m, self.data)
+            self._snapshot()
+
+    def set_object_params(self, friction=None, fingertip_friction=None, mass=None) -> None:
+        """Live object physics (viewer's Sim eraser panel): its friction against the foam / table / arm, the
+        fingertips' friction on it (every priority-2 tip geom), its mass (the inertia scaled with it)."""
+        if self.object_q is None:
+            return
+        m = self.model
+        g, b = m.geom("object").id, m.body("object").id
+        with self.lock:
+            if friction is not None:
+                m.geom_friction[g, 0] = float(friction)
+            if fingertip_friction is not None:
+                m.geom_friction[self.tip_geoms, 0] = float(fingertip_friction)
+            if mass is not None and float(mass) > 0:
+                scale = float(mass) / float(m.body_mass[b])
+                m.body_mass[b] = float(mass)
+                m.body_inertia[b] *= scale
+        print(f"[sim] object: friction {m.geom_friction[g, 0]:.2f}, fingertips "
+              f"{m.geom_friction[self.tip_geoms[0], 0] if len(self.tip_geoms) else float('nan'):.2f}, "
+              f"mass {m.body_mass[b] * 1e3:.0f} g", flush=True)
+
     def set_scene_params(self, params: dict) -> None:
         """Live physics tweaks from viewer.py's Sim Scene panel (under the physics lock)."""
         m, s = self.model, self.sheet
@@ -826,15 +904,17 @@ class SimWorld:
                     m.pair_solref[self.foam_pairs, 0] = sr
 
     def _publish_state(self, port: int, hz: float) -> None:
-        """sim_state {seq, t, qpos (every joint of the world), episode, sheet_pose} at hz, for the sim's
-        perception. Reads lock-free from the latest atomic snapshot so it never blocks or contends with _step."""
+        """sim_state {seq, t, qpos (every joint of the world), episode, sheet_pose, object (the rigid object's
+        [x, y, z, qw, qx, qy, qz] in the base frame, or None)} at hz, for the sim's perception. Reads
+        lock-free from the latest atomic snapshot so it never blocks or contends with _step."""
         from deploy.utils.link import open_publisher, send
         pub = open_publisher(port)
         try:
             while not self._stop.wait(1.0 / hz):
                 snap = self.snap
                 msg = {"seq": snap.seq, "t": snap.t, "qpos": snap.qpos.tolist(),
-                       "episode": snap.episode, "sheet_pose": snap.sheet_pose}
+                       "episode": snap.episode, "sheet_pose": snap.sheet_pose,
+                       "object": None if snap.object is None else snap.object.tolist()}
                 send(pub, "sim_state", msg)
         finally:
             pub.close(linger=0)

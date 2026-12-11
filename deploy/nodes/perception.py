@@ -29,6 +29,11 @@ perception.source=fake: a fixed pose (perception.fake_pose_base), no camera, to 
   Objects after the first: 15 cm further along base x each. An object whose perception
   (objects.<name>.perception) is not foundationpose is refused. A task that needs its objects placed
   relative to each other has its own fake sender (deploy/rigid2deform/fake_perception.py).
+
+perception.source=sim: the rigid object of the MuJoCo deploy sim (robot.arm=sim robot.hand=sim with
+robot.sim.object.enabled), from robot.py's sim_state, so the policy runs closed loop in the sim:
+
+    .venv_deploy/bin/python deploy/nodes/perception.py config=deploy/simtoolreal/config.yaml perception.source=sim
 """
 
 import json
@@ -59,6 +64,30 @@ def publish_fake(cfg, pub) -> None:
         send_object_poses(pub, seq, time.time(), names, pos, quat)
         seq += 1
         time.sleep(1.0 / p.fake_hz)
+
+
+def publish_sim(cfg, pub) -> None:
+    """perception.source=sim: the rigid object of the MuJoCo deploy sim (robot.arm=sim, robot.sim.object), as
+    object_pose, from robot.py's sim_state (robot.sim.state_port), every state message, until Ctrl-C. The
+    pose is the sim body's, which is the mesh's own frame: what FoundationPose reports on the real robot."""
+    from deploy.utils.link import open_subscriber, recv_latest
+    names = object_names(cfg)[:1]
+    sub = open_subscriber(cfg.bus.host, int(cfg.robot.sim.state_port), "sim_state")
+    print(f"[perception] sim: {names[0]} from sim_state on port {cfg.robot.sim.state_port}. Ctrl-C stops.", flush=True)
+    seq, warned = 0, False
+    while True:
+        msg = recv_latest(sub)
+        if msg is None:
+            time.sleep(0.002)
+            continue
+        if msg.get("object") is None:
+            if not warned:
+                print("[perception] sim_state has no object: is robot.sim.object.enabled true?", flush=True)
+                warned = True
+            continue
+        o = np.asarray(msg["object"], dtype=float)
+        send_object_poses(pub, seq, time.time(), names, o[None, :3], (o[3:] / np.linalg.norm(o[3:]))[None])
+        seq += 1
 
 
 def track_camera(cfg, pub) -> None:
@@ -250,11 +279,12 @@ def check_perception(cfg) -> None:
 def main() -> None:
     cfg = load_config()
     check_perception(cfg)
-    if cfg.perception.source not in ("camera", "fake"):
-        raise SystemExit(f"[perception] perception.source={cfg.perception.source}: camera | fake")
+    sources = {"camera": track_camera, "fake": publish_fake, "sim": publish_sim}
+    if cfg.perception.source not in sources:
+        raise SystemExit(f"[perception] perception.source={cfg.perception.source}: camera | fake | sim")
     pub = open_publisher(cfg.bus.object_pose_port)
     try:
-        (publish_fake if cfg.perception.source == "fake" else track_camera)(cfg, pub)
+        sources[cfg.perception.source](cfg, pub)
     except KeyboardInterrupt:
         pass
     finally:

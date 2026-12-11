@@ -653,6 +653,71 @@ def add_sim_controls(server, cfg, spec, scene: dict):
     return {"update": update, "close": close}
 
 
+def add_object_controls(server, cfg, spec):
+    """Sim eraser panel (robot.arm=sim, robot.sim.object.enabled, robot.sim.control_port): the rigid object's
+    live pose, reset / place it, and its physics, as `sim_control` messages robot.py applies to the sim
+    (robot_sim.SimWorld.reset_object / set_object_params). Returns a dict with close()/update() or None."""
+    if OmegaConf.select(cfg, "robot.arm", default=None) != "sim":
+        return None
+    ob = OmegaConf.select(cfg, "robot.sim.object", default=None)
+    port = OmegaConf.select(cfg, "robot.sim.control_port", default=None)
+    if ob is None or not ob.get("enabled", False) or not port:
+        return None
+    sc = cfg.robot.sim
+    start = np.asarray([float(v) for v in ob.pose], float)
+    start[3:] /= np.linalg.norm(start[3:])
+    top = float(sc.table.table_top_z)
+    pub = open_publisher(int(port))
+    state_sub = open_subscriber(cfg.bus.host, int(sc.state_port), "sim_state")
+    seq = [0]
+
+    def publish(action: str, **fields) -> None:
+        seq[0] += 1
+        send(pub, "sim_control", {"seq": seq[0], "t": time.time(), "action": action, **fields})
+
+    with server.gui.add_folder("Sim eraser"):
+        readout = server.gui.add_markdown("waiting for sim_state ...")
+        reset = server.gui.add_button("Reset to start pose")
+        x = server.gui.add_slider("x (m)", min=-0.30, max=0.30, step=0.005, initial_value=float(start[0]))
+        y = server.gui.add_slider("y (m)", min=-0.80, max=-0.35, step=0.005, initial_value=float(start[1]))
+        yaw = server.gui.add_slider("turn (deg)", min=-180.0, max=180.0, step=5.0, initial_value=0.0)
+        place = server.gui.add_button("Place here (start's face down, turned)")
+        fric = server.gui.add_slider("friction on foam", min=0.1, max=2.5, step=0.05, initial_value=float(ob.friction))
+        tip = server.gui.add_slider("fingertip friction", min=0.1, max=2.5, step=0.05,
+                                    initial_value=float(ob.fingertip_friction))
+        mass = server.gui.add_slider("mass (g)", min=10.0, max=400.0, step=5.0, initial_value=float(ob.mass) * 1e3)
+        apply = server.gui.add_button("Apply physics")
+
+    @reset.on_click
+    def _(_) -> None:
+        x.value, y.value, yaw.value = float(start[0]), float(start[1]), 0.0
+        publish("object_reset", pose=start.tolist())
+
+    @place.on_click
+    def _(_) -> None:
+        a = np.radians(yaw.value) / 2.0
+        q = quat_mul(np.array([np.cos(a), 0.0, 0.0, np.sin(a)]), start[3:])      # the start's, turned about base z
+        publish("object_reset", pose=[x.value, y.value, float(start[2]), *q.tolist()])
+
+    @apply.on_click
+    def _(_) -> None:
+        publish("object_physics", friction=fric.value, fingertip_friction=tip.value, mass=mass.value / 1e3)
+
+    def update() -> None:
+        msg = recv_latest(state_sub)
+        if msg is not None and msg.get("object") is not None:
+            o = msg["object"]
+            readout.content = (f"eraser x **{o[0]:+.3f}** y **{o[1]:+.3f}** z **{o[2]:.3f}** m  \n"
+                               f"{100 * (o[2] - start[2]):+.1f} cm from its rest height")
+
+    def close() -> None:
+        pub.close(linger=0)
+        state_sub.close(linger=0)
+
+    print(f"[viewer] Sim eraser controls active (sim_control on port {port})", flush=True)
+    return {"update": update, "close": close}
+
+
 def main() -> None:
     import viser
 
@@ -664,6 +729,7 @@ def main() -> None:
     server = viser.ViserServer(host="0.0.0.0", port=vc.port)
     scene = build_scene(server, spec, object_meshes(cfg, allow_missing=True))
     sim_ctrl = add_sim_controls(server, cfg, spec, scene)
+    obj_ctrl = add_object_controls(server, cfg, spec)
     subs = {topic: open_subscriber(cfg.bus.host, cfg.bus[port], topic) for topic, port in TOPIC_PORTS.items()}
     cloud_sub = (open_subscriber(cfg.bus.host, cfg.bus[CLOUD_PORT], CLOUD_TOPIC, latest_only=False)
                  if CLOUD_PORT in cfg.bus else None)
@@ -691,6 +757,8 @@ def main() -> None:
                 draw(server, scene, spec, last)
             if sim_ctrl is not None:
                 sim_ctrl["update"]()
+            if obj_ctrl is not None:
+                obj_ctrl["update"]()
             if "camera_image" in new:
                 scene["image"].image = decode_jpeg(new["camera_image"]["jpeg"])
 
@@ -704,6 +772,8 @@ def main() -> None:
     finally:
         if sim_ctrl is not None:
             sim_ctrl["close"]()
+        if obj_ctrl is not None:
+            obj_ctrl["close"]()
 
 
 if __name__ == "__main__":

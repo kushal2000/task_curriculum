@@ -48,10 +48,53 @@ policy:
 # ---------------------------------------------------------------------------------------- robot
 robot:
   mode: policy              # policy | home | free_drive | openloop (robot.py's docstring, the README)
-  arm: mujoco               # robot serial number | mujoco (aioflexiv's MuJoCo Rizon)
-  hand: fake                # hand serial number | auto | dry_run (connected, never enabled) | fake (no hand)
+  arm: mujoco               # robot serial number | mujoco (aioflexiv's MuJoCo Rizon) | sim (the arm + hand world below; needs hand: sim)
+  hand: fake                # hand serial number | auto | dry_run (connected, never enabled) | fake (no hand) | sim (needs arm: sim)
   hand_sn: null             # serial for hand: dry_run
   mujoco_viewer: false
+  # The closed-loop MuJoCo deploy sim (deploy/sim/robot_sim.py, as rigid2deform's, under the real controllers):
+  #   .venv_deploy/bin/python deploy/simtoolreal/perception.py perception.source=sim
+  #   .venv_deploy/bin/python deploy/simtoolreal/run.py robot.arm=sim robot.hand=sim
+  sim:                      # arm: sim, hand: sim (the values: rigid2deform/config.yaml's robot.sim, 2026-12-11)
+    hand_fit: deploy/sim/wuji_hand2_WH2KA01260825022_fit_2026-12-08.json  # aiowuji sysid fit of this hand
+    hand_mass_kg: 1.013     # hand + mount, as Flexiv's payload
+    pip_upper_deg: {index: 102.0, middle: 98.5, ring: 103.5, pinky: 100.0}  # PIP hard stops, measured
+    arm_limits_deg:         # the real arm's (aioflexiv status), 5 deg inside the spec's
+      [[-160, 160], [-130, 130], [-170, 170], [-107, 154], [-170, 170], [-80, 260], [-170, 170]]
+    gravity_comp: exact     # exact: the sim hand's true mass + CoM (the real arm holds home so) | tool_payload
+    tool_payload:           # what Flexiv compensates gravity for: its active tool, WujiHand2Right
+      name: WujiHand2Right
+      mass: 1.013
+      com: [-0.004, -0.005, -0.0395]
+    table:                  # the real table with its foam pad (top = the foam's top, measured 2026-12-11:
+      table_top_z: 0.33     #   the eraser's bottom at base z 0.332); training's table is at 0.28
+      table_x: [-0.75, 0.75]
+      table_y: [-1.31, -0.31]
+    realtime: true          # 1 kHz physics at wall-clock speed
+    initial_q_deg: null     # where the world starts (27, spec order); null: home (spec default_q)
+    state_port: 5568        # robot.py -> sim_state (every joint + the object's pose) for perception.source=sim
+    state_hz: 60.0
+    control_port: 5569      # viewer.py -> sim_control (the Sim eraser panel: reset / place it, its physics)
+    noslip_iterations: 10   # > 0: the hand's joint friction holds under load (MuJoCo's noslip pass)
+    friction_solimp: null   # the hand joints' friction solimp; null: the fit's
+    foam:                   # the black foam pad, its top = table.table_top_z
+      enabled: true
+      thickness: 0.03       # m
+      max_indent_m: 0.005   # m: the rigid backing 5 mm under the foam top
+      solref: [0.015, 1.0]
+      solimp: [0.9, 0.95, 0.001, 0.5, 2.0]
+    sheet:                  # the fold task's sheet: not here
+      enabled: false
+    object:                 # the rigid object (robot_sim._add_object): a free box of the mesh's bounds
+      enabled: true
+      mesh: deploy/simtoolreal/objects/flat_eraser/flat_eraser.obj   # its frame = the body's = perception's
+      pose: [0.012, -0.500, 0.348, 0.699, 0.699, 0.115, 0.101]   # base frame, x y z qw qx qy qz: where the real
+                            #   one lay on 2026-12-11 (on its broad face, on the foam), 2 mm up to drop in
+      mass: 0.07            # kg (the DexToolBench eraser, record_lift.py)
+      friction: 0.8         # against the foam, the table, the arm
+      fingertip_friction: 1.5   # fingertips on it: nov8_friction1p5_dr's training value
+      solref: null          # its contacts' MuJoCo solref, e.g. [0.005, 1.0] (stiffer); null: MuJoCo's soft default [0.02, 1]
+      tip_solref: null      # the fingertips' contact solref; null: the hand model's
 
   arm_gain_scale: 1.0       # real arm kp, kd = sim kp, kd x this
   # Sim hand gains are Nm/rad; the Wuji firmware takes A/rad and applies ~1.95x the documented law:
@@ -120,7 +163,7 @@ objects:
 
 # ----------------------------------------------------------------------------------- perception
 perception:
-  source: camera            # camera (RealSense + FoundationPose) | fake (a fixed pose, no camera)
+  source: camera            # camera (RealSense + FoundationPose) | fake (a fixed pose, no camera) | sim (robot.sim.object)
   max_age_s: 0.2            # policy.py treats an older pose as "object lost"
 
   # camera (runs in the FoundationPose environment on the robot PC)
