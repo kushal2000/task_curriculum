@@ -667,6 +667,23 @@ def add_object_controls(server, cfg, spec):
     start = np.asarray([float(v) for v in ob.pose], float)
     start[3:] /= np.linalg.norm(start[3:])
     top = float(sc.table.table_top_z)
+    # the sim's foam pad (its top = the table top the sim uses), drawn over training's table
+    (x0, x1), (y0, y1) = (tuple(float(v) for v in sc.table.table_x), tuple(float(v) for v in sc.table.table_y))
+    if sc.foam.enabled:
+        th = float(sc.foam.thickness)
+        if sc.foam.get("size") is not None:       # a pad of its own size on the bare table (robot_sim.build_world)
+            (fx, fy), (sx, sy) = (float(v) for v in sc.foam.center), (float(v) for v in sc.foam.size)
+            pos, _ = base_to_env(spec, np.array([(x0 + x1) / 2, (y0 + y1) / 2, top - th - 0.01]), IDENTITY)
+            server.scene.add_box("/sim_table", dimensions=(x1 - x0, y1 - y0, 0.02), position=tuple(pos),
+                                 color=(0.62, 0.48, 0.34), opacity=1.0)
+            # the real table replaces training's (0.28 m, 47.5 x 40 cm): drawn both, they overlap at the pad's foot
+            server.scene.add_box("/table", dimensions=spec["table_size"], position=spec["table_pos_env"],
+                                 color=(0.55, 0.45, 0.35), visible=False)
+        else:
+            (fx, fy), (sx, sy) = ((x0 + x1) / 2, (y0 + y1) / 2), (x1 - x0, y1 - y0)
+        pos, _ = base_to_env(spec, np.array([fx, fy, top - th / 2]), IDENTITY)
+        server.scene.add_box("/sim_foam", dimensions=(sx, sy, th), position=tuple(pos),
+                             color=(0.12, 0.12, 0.12), opacity=0.95)
     pub = open_publisher(int(port))
     state_sub = open_subscriber(cfg.bus.host, int(sc.state_port), "sim_state")
     seq = [0]
@@ -677,27 +694,35 @@ def add_object_controls(server, cfg, spec):
 
     with server.gui.add_folder("Sim eraser"):
         readout = server.gui.add_markdown("waiting for sim_state ...")
-        reset = server.gui.add_button("Reset to start pose")
+        reset = server.gui.add_button("Reset scene (robot home, eraser at start)")
         x = server.gui.add_slider("x (m)", min=-0.30, max=0.30, step=0.005, initial_value=float(start[0]))
         y = server.gui.add_slider("y (m)", min=-0.80, max=-0.35, step=0.005, initial_value=float(start[1]))
         yaw = server.gui.add_slider("turn (deg)", min=-180.0, max=180.0, step=5.0, initial_value=0.0)
-        place = server.gui.add_button("Place here (start's face down, turned)")
+        reset_here = server.gui.add_button("Reset scene (robot home, eraser at x, y, turn)")
+        place = server.gui.add_button("Move eraser only (x, y, turn)")
         fric = server.gui.add_slider("friction on foam", min=0.1, max=2.5, step=0.05, initial_value=float(ob.friction))
         tip = server.gui.add_slider("fingertip friction", min=0.1, max=2.5, step=0.05,
                                     initial_value=float(ob.fingertip_friction))
         mass = server.gui.add_slider("mass (g)", min=10.0, max=400.0, step=5.0, initial_value=float(ob.mass) * 1e3)
         apply = server.gui.add_button("Apply physics")
 
+    def slider_pose() -> list:
+        a = np.radians(yaw.value) / 2.0
+        q = quat_mul(np.array([np.cos(a), 0.0, 0.0, np.sin(a)]), start[3:])      # the start's, turned about base z
+        return [x.value, y.value, float(start[2]), *q.tolist()]
+
     @reset.on_click
     def _(_) -> None:
         x.value, y.value, yaw.value = float(start[0]), float(start[1]), 0.0
-        publish("object_reset", pose=start.tolist())
+        publish("scene_reset", pose=start.tolist())
+
+    @reset_here.on_click
+    def _(_) -> None:
+        publish("scene_reset", pose=slider_pose())
 
     @place.on_click
     def _(_) -> None:
-        a = np.radians(yaw.value) / 2.0
-        q = quat_mul(np.array([np.cos(a), 0.0, 0.0, np.sin(a)]), start[3:])      # the start's, turned about base z
-        publish("object_reset", pose=[x.value, y.value, float(start[2]), *q.tolist()])
+        publish("object_reset", pose=slider_pose())
 
     @apply.on_click
     def _(_) -> None:

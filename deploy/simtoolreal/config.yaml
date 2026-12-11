@@ -66,8 +66,9 @@ robot:
       name: WujiHand2Right
       mass: 1.013
       com: [-0.004, -0.005, -0.0395]
-    table:                  # the real table with its foam pad (top = the foam's top, measured 2026-12-11:
-      table_top_z: 0.33     #   the eraser's bottom at base z 0.332); training's table is at 0.28
+    table:                  # the fold setup's table (1.5 x 1.0 m, calibrate_compare.py) with its foam pad
+      table_top_z: 0.327    #   the pad's top, measured 2026-12-11 from both D415s (0.326 / 0.328; the fold
+                            #   config says 0.33; FoundationPose's eraser bottom 0.332). Training's table: 0.28
       table_x: [-0.75, 0.75]
       table_y: [-1.31, -0.31]
     realtime: true          # 1 kHz physics at wall-clock speed
@@ -77,19 +78,21 @@ robot:
     control_port: 5569      # viewer.py -> sim_control (the Sim eraser panel: reset / place it, its physics)
     noslip_iterations: 10   # > 0: the hand's joint friction holds under load (MuJoCo's noslip pass)
     friction_solimp: null   # the hand joints' friction solimp; null: the fit's
-    foam:                   # the black foam pad, its top = table.table_top_z
-      enabled: true
-      thickness: 0.03       # m
-      max_indent_m: 0.005   # m: the rigid backing 5 mm under the foam top
-      solref: [0.015, 1.0]
+    foam:                   # the black foam pad, its top = table.table_top_z (measured 2026-12-11, both D415s:
+      enabled: true         #   the bare table at base z 0.291 around it)
+      thickness: 0.036      # m
+      size: [0.57, 0.39]    # m, x by y (the side toward the robot meets its base: 0.39 is at least that)
+      center: [0.018, -0.512]   # m, base frame; null size: the foam over the whole table (the fold sim's)
+      max_indent_m: 0.005   # m: the fold sim's hard stop under its whole-table foam; not used with a pad size
+      solref: [0.008, 1.0]  # firmer than the fold sim's 0.015: with no hard stop, 0.015 let fingers sink 1.9 mm (7 mm worst)
       solimp: [0.9, 0.95, 0.001, 0.5, 2.0]
     sheet:                  # the fold task's sheet: not here
       enabled: false
     object:                 # the rigid object (robot_sim._add_object): a free box of the mesh's bounds
       enabled: true
       mesh: deploy/simtoolreal/objects/flat_eraser/flat_eraser.obj   # its frame = the body's = perception's
-      pose: [0.012, -0.500, 0.348, 0.699, 0.699, 0.115, 0.101]   # base frame, x y z qw qx qy qz: where the real
-                            #   one lay on 2026-12-11 (on its broad face, on the foam), 2 mm up to drop in
+      pose: [0.012, -0.500, 0.343, 0.699, 0.699, 0.115, 0.101]   # base frame, x y z qw qx qy qz: where the real
+                            #   one lay on 2026-12-11 (x, y, on its broad face): 1.4 cm half-thickness + 2 mm above the foam top
       mass: 0.07            # kg (the DexToolBench eraser, record_lift.py)
       friction: 0.8         # against the foam, the table, the arm
       fingertip_friction: 1.5   # fingertips on it: nov8_friction1p5_dr's training value

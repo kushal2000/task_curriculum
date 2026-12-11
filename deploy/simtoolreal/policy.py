@@ -15,6 +15,11 @@ Every step (1/60 s):
 
 The policy works in the env frame (the training env's); the bus carries robot-base-frame poses.
 When this node stops, it simply stops publishing: the robot node holds its last target.
+
+In the MuJoCo deploy sim (robot.arm=sim) the run does not end with an episode: after a goal timeout, the
+object off the table, a safety trip or the last rollout goal it stops sending and waits; the viewer's
+Reset scene (robot.py: robot home, the object placed, a new joint_state episode) starts a new episode
+(memory cleared, goal 0, timers restarted), also in the middle of one. Ctrl-C ends it.
 """
 
 import sys
@@ -63,41 +68,62 @@ def main() -> None:
     print("[policy] waiting for robot.py ready (hand home) and object_pose ...", flush=True)
     state, obj = wait_for_inputs(sub_state, sub_object)
 
-    # start: targets = where the robot is; a first goal; empty LSTM memory
-    prev_targets = state["q"].copy()
+    sim = cfg.robot.arm == "sim"     # episodes restart on the viewer's Reset scene (module docstring)
     if cfg.goals.from_rollout:
         # a sim rollout's goals, in its order; after the last one the run stops
         fixed_goals, _ = rollout_goals(repo_path(cfg.goals.from_rollout))
-        goal_pos, goal_quat = fixed_goals[0]
         print(f"[policy] {len(fixed_goals)} goals from {cfg.goals.from_rollout}", flush=True)
     else:
         fixed_goals = None
-        goal_pos, goal_quat = first_goal(spec, rng, corners, cfg.goals.table_clearance_m)
-    goal_index = 0
     net.warm_up()   # the first call is slow; then forgotten
 
-    near_steps = steps_on_goal = goals_reached = 0
+    def new_episode(state: dict):
+        """Targets = where the robot is; the first goal; empty LSTM memory; counters at zero."""
+        net.reset()
+        gp, gq = fixed_goals[0] if fixed_goals is not None else first_goal(spec, rng, corners,
+                                                                           cfg.goals.table_clearance_m)
+        return state["q"].copy(), gp, gq, int(state.get("episode", 0))
+
+    prev_targets, goal_pos, goal_quat, episode = new_episode(state)
+    goal_index = near_steps = steps_on_goal = goals_reached = ep_step = 0
+    waiting = None                   # sim: why this episode ended, while waiting for Reset scene
     stop_reason = "duration"
-    print(f"[policy] running for {cfg.run.duration_s} s; Ctrl-C stops", flush=True)
+    print(f"[policy] running {'until Ctrl-C (sim: Reset scene in the viewer restarts)' if sim else f'for {cfg.run.duration_s} s'}"
+          "; Ctrl-C stops", flush=True)
     t_next = time.perf_counter()
+    step = 0
     try:
-        for step in range(max_steps):
+        while sim or step < max_steps:
             # 1. newest inputs
             state = recv_latest(sub_state) or state
             obj = recv_latest(sub_object) or obj
+            if sim and int(state.get("episode", 0)) != episode and state.get("ready"):
+                prev_targets, goal_pos, goal_quat, episode = new_episode(state)
+                goal_index = near_steps = steps_on_goal = goals_reached = ep_step = 0
+                waiting = None
+                print(f"[policy] episode {episode}: started over (memory cleared, goal 1 of "
+                      f"{len(fixed_goals) if fixed_goals is not None else 'sampled'})", flush=True)
+            why = None
             if state.get("tripped"):
-                stop_reason = f"robot safety trip: {state['tripped']}"
-                break
-            if age(state) > cfg.policy.joint_state_max_age_s:
-                stop_reason = f"joint_state {1000 * age(state):.0f} ms old"
-                break
-            if age(obj) > cfg.perception.max_age_s:
-                stop_reason = f"object_pose {1000 * age(obj):.0f} ms old"
+                why = f"robot safety trip: {state['tripped']}"
+            elif age(state) > cfg.policy.joint_state_max_age_s:
+                why = f"joint_state {1000 * age(state):.0f} ms old"
+            elif age(obj) > cfg.perception.max_age_s:
+                why = f"object_pose {1000 * age(obj):.0f} ms old"
+            if waiting is not None or (why is not None and sim and not why.startswith(("joint_state", "object_pose"))):
+                if waiting is None:
+                    waiting = why
+                    print(f"[policy] episode {episode} ended ({why}); waiting for Reset scene", flush=True)
+                t_next = wait_step(t_next, dt, step)
+                step += 1
+                continue
+            if why is not None:
+                stop_reason = why
                 break
             obj_pos, obj_quat = base_to_env(spec, obj["pos"], obj["quat_wxyz"])
 
             # 2. goal test
-            if step > 0:
+            if ep_step > 0:
                 near_steps += is_near(spec, obj_pos, obj_quat, goal_pos, goal_quat, tolerance)
                 steps_on_goal += 1
                 reached = near_steps >= spec["success_steps"]
@@ -106,15 +132,25 @@ def main() -> None:
                     ended = "object off the table"
                 elif not reached and steps_on_goal >= timeout_steps:
                     ended = "goal timeout"
+                t_ep = ep_step * dt
                 if reached:
                     goals_reached += 1
-                    print(f"[policy] t={step * dt:6.1f} s  goal {goals_reached} reached", flush=True)
+                    print(f"[policy] t={t_ep:6.1f} s  goal {goals_reached} reached", flush=True)
                     if goals_reached == cfg.run.max_goals:
+                        if sim:
+                            waiting = "max_goals"
+                            print(f"[policy] episode {episode} ended (max_goals); waiting for Reset scene", flush=True)
+                            continue
                         stop_reason = "max_goals"
                         break
                 if ended:
-                    print(f"[policy] t={step * dt:6.1f} s  episode ended: {ended}", flush=True)
+                    print(f"[policy] t={t_ep:6.1f} s  episode ended: {ended}", flush=True)
                     if cfg.run.on_episode_end == "stop":
+                        if sim:
+                            waiting = ended
+                            print(f"[policy] episode {episode}: {goals_reached} goals reached; waiting for Reset scene",
+                                  flush=True)
+                            continue
                         stop_reason = ended
                         break
                 if reached or ended:
@@ -123,6 +159,11 @@ def main() -> None:
                         goal_pos, goal_quat = next_goal(spec, rng, corners, goal_pos, goal_quat,
                                                         cfg.goals.table_clearance_m)
                     elif goal_index == len(fixed_goals):
+                        if sim:
+                            waiting = "all rollout goals done"
+                            print(f"[policy] episode {episode}: all {goals_reached} rollout goals done; "
+                                  "waiting for Reset scene", flush=True)
+                            continue
                         stop_reason = "all rollout goals done"
                         break
                     else:
@@ -144,6 +185,8 @@ def main() -> None:
                                     "goal_index": goals_reached})
 
             t_next = wait_step(t_next, dt, step)   # -> 60 Hz
+            step += 1
+            ep_step += 1
     except KeyboardInterrupt:
         stop_reason = "Ctrl-C"
     finally:

@@ -157,15 +157,30 @@ def build_world(sc, wc):
     under = top - max_indent                         # rigid table backing sits max_indent below foam top (caps sink depth)
     table_fric = (float(flex_cfg.get("friction") or sc.sheet.friction) if is_flex else 1.0)
     table_aff = (CONTACT_HAND | CONTACT_ARM) if foam is not None else every   # sheet rests on foam; hand hits rigid backing at max_indent
-    world.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
-                             size=[(x1 - x0) / 2, (y1 - y0) / 2, 0.025], pos=[(x0 + x1) / 2, (y0 + y1) / 2, under - 0.025],
-                             contype=0, conaffinity=table_aff, rgba=[0.55, 0.43, 0.33, 1.0],
-                             friction=[table_fric, 0.005, 0.0001],
-                             solref=[0.005, 1.0], solimp=[0.9, 0.95, 0.001, 0.5, 2.0])
+    pad = foam is not None and foam.get("size") is not None
+    if pad:
+        # a pad of the measured size on the bare table, stacked with no overlap: the table's top at the foam's
+        # top minus its thickness, the foam on it over foam.size around foam.center. No hard stop inside the
+        # foam (max_indent_m is not used): the foam's own solref / solimp keep a finger from sinking in.
+        (fx, fy), (sx, sy) = (float(v) for v in foam.center), (float(v) for v in foam.size)
+        bare = top - float(foam.thickness)
+        world.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                 size=[(x1 - x0) / 2, (y1 - y0) / 2, 0.025],
+                                 pos=[(x0 + x1) / 2, (y0 + y1) / 2, bare - 0.025],
+                                 contype=0, conaffinity=every, rgba=[0.55, 0.43, 0.33, 1.0],
+                                 friction=[table_fric, 0.005, 0.0001],
+                                 solref=[0.005, 1.0], solimp=[0.9, 0.95, 0.001, 0.5, 2.0])
+    else:
+        world.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                 size=[(x1 - x0) / 2, (y1 - y0) / 2, 0.025], pos=[(x0 + x1) / 2, (y0 + y1) / 2, under - 0.025],
+                                 contype=0, conaffinity=table_aff, rgba=[0.55, 0.43, 0.33, 1.0],
+                                 friction=[table_fric, 0.005, 0.0001],
+                                 solref=[0.005, 1.0], solimp=[0.9, 0.95, 0.001, 0.5, 2.0])
     if foam is not None:                             # soft: a finger pressing on it sinks in (solref, solimp)
         h = float(foam.thickness) / 2
-        world.worldbody.add_geom(name="foam", type=mujoco.mjtGeom.mjGEOM_BOX,
-                                 size=[(x1 - x0) / 2, (y1 - y0) / 2, h], pos=[(x0 + x1) / 2, (y0 + y1) / 2, top - h],
+        fsize = [sx / 2, sy / 2, h] if pad else [(x1 - x0) / 2, (y1 - y0) / 2, h]
+        fpos = [fx, fy, top - h] if pad else [(x0 + x1) / 2, (y0 + y1) / 2, top - h]
+        world.worldbody.add_geom(name="foam", type=mujoco.mjtGeom.mjGEOM_BOX, size=fsize, pos=fpos,
                                  contype=0, conaffinity=every, rgba=[0.08, 0.08, 0.08, 1.0],
                                  friction=[table_fric, 0.005, 0.0001],
                                  solref=[float(v) for v in foam.solref], solimp=[float(v) for v in foam.solimp])
