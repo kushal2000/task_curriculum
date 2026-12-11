@@ -14,6 +14,20 @@ ray cast from the camera over its color image. Both follow the extrinsics as you
 
     python deploy/calibration/calibrate_compare.py --arm <ROBOT_SN> --extrinsics deploy/calibration/extrinsics/left_camera_nov7.json
 
+Other cameras: --other_extrinsics <file> ... also shows each one's live cloud (blue frustum) at its saved
+extrinsics, fixed (not tuned here; the file's camera_serial picks the camera), to check the cameras against
+each other. "Point clouds" has an opacity per cloud. viser's point clouds have no transparency, so opacity
+draws that fraction of the cloud's points (screen-door), and 0 hides it.
+
+    python deploy/calibration/calibrate_compare.py --arm <ROBOT_SN> \
+        --extrinsics deploy/calibration/extrinsics/right_camera_nov14.json \
+        --other_extrinsics deploy/calibration/extrinsics/left_camera_nov7.json
+
+Depth: --depth foundationstereo (the default) runs FoundationStereo on each camera's IR pair in a worker in
+the foundationstereo conda environment (fs_stream.py; this one has no TensorRT), the same depth the
+point-cloud policy sees; --depth raw is the camera's own depth. "align to fixed clouds (ICP)" moves the
+tuned camera so its cloud lies on the --other_extrinsics clouds (point-to-plane ICP, inside the crop box).
+
 A new camera: name a file that does not exist yet (and --serial if several cameras are plugged in). The
 camera starts at --start_xyz looking at the arm: drag the gizmo to where the camera really is, "aim at
 robot", "level to table", then fine-tune and "save", which creates the file.
@@ -30,7 +44,9 @@ import re
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -47,6 +63,8 @@ REPO = HERE.parents[1]
 DEFAULT_SPEC = REPO / "deploy" / "rigid2deform" / "spec" / "spec_flexiv_wuji_right_fold.json"
 URDF_DIR = REPO / "assets" / "flexiv_wuji"  # the spec's URDF, where its mesh paths resolve (fetch_assets.sh)
 ROBOT_RGBA = (0.78, 0.78, 0.8, 1.0)  # one color, so the meshes take an opacity
+TABLE_URDF = REPO / "assets" / "urdf" / "table_real_1p5x1.urdf"  # 1.5 x 1.0 m, link frame = top center
+TABLE_RGBA = (0.82, 0.56, 0.35, 0.5)
 DISPLAY_POINTS = 300_000
 Q_REDRAW = np.radians(0.05)  # redraw the robot when a joint moved more (the readings jitter)
 
@@ -180,6 +198,18 @@ def side_by_side(real: np.ndarray, sim: np.ndarray, mask: np.ndarray, title: str
 # ---------------------------------------------------------------------------------------------- app
 
 
+@dataclass
+class OtherCam:
+    """A camera shown at its saved extrinsics, not tuned (--other_extrinsics)."""
+
+    name: str
+    cam: RealSense
+    T: np.ndarray  # T_base_cam
+    alpha: Any = None  # its opacity slider
+    cloud: Any = None
+    frustum: Any = None
+
+
 class App:
     def __init__(self, args: argparse.Namespace) -> None:
         import viser
@@ -195,10 +225,47 @@ class App:
 
         self.ext_path = Path(args.extrinsics)
         ext = json.loads(self.ext_path.read_text()) if self.ext_path.exists() else {}
-        self.cam = RealSense(args.serial or ext.get("camera_serial"))
-        self.cam.start()
+        serial = args.serial or ext.get("camera_serial")
+        others = []  # (path, serial, T_base_cam)
+        for path in map(Path, args.other_extrinsics):
+            oe = json.loads(path.read_text())
+            if not oe.get("camera_serial"):
+                raise ValueError(f"{path} has no camera_serial")
+            others.append((path, oe["camera_serial"], np.asarray(oe["T_base_cam"], float)))
+        self.stream = None
+        if args.depth == "foundationstereo":
+            from deploy.calibration.fs_stream import FSStream, connected_serials
+
+            if serial is None:  # a new camera: the only one connected
+                found = connected_serials()
+                if len(found) != 1:
+                    raise RuntimeError(f"RealSense cameras {found}: pick the one to calibrate with --serial")
+                serial = found[0]
+            serials = [serial, *(s for _, s, _ in others)]
+            if len(set(serials)) != len(serials):
+                raise ValueError(f"a camera is named twice: {serials}")
+            self.stream = FSStream(serials, args.fs_python, args.fs_dir, args.fs_engine, args.fs_port, hz=args.fs_hz)
+            open_cam = self.stream.camera
+        else:
+            open_cam = RealSense
+        try:
+            self.cam = open_cam(serial)
+            self.cam.start()
+            self.others: list[OtherCam] = []
+            for path, s, T in others:
+                if s in [self.cam.serial, *(o.cam.serial for o in self.others)]:
+                    raise ValueError(f"{path}: camera {s} is already open")
+                cam = open_cam(s)
+                cam.start()
+                self.others.append(OtherCam(path.stem, cam, T))
+                print(f"[calib] also {cam.name} {cam.serial} at {path} (fixed)", flush=True)
+        except BaseException:
+            if self.stream is not None:
+                self.stream.stop()
+            raise
         self.intr = self.cam.intrinsics.to_dict()
-        print(f"[calib] {self.cam.name} {self.cam.serial}, extrinsics {self.ext_path}, arm {args.arm}", flush=True)
+        print(f"[calib] {self.cam.name} {self.cam.serial}, depth {args.depth}, extrinsics {self.ext_path}, "
+              f"arm {args.arm}", flush=True)
         self.robot = RobotProcess(self.spec, args.arm, args.arm_gain_scale, args.viewer, args.free_kd_scale,
                                   args.free_limit_margin_deg)
         if ext:
@@ -225,6 +292,8 @@ class App:
         s.scene.add_frame("/base_axes", axes_length=0.3, axes_radius=0.008)
         self.robot_vis = ViserUrdf(s, urdf, root_node_name="/robot", mesh_color_override=ROBOT_RGBA)
         self.vis_order = [self.joint_names.index(j) for j in self.robot_vis.get_actuated_joint_names()]
+        self.table_frame = s.scene.add_frame("/table", show_axes=False, position=args.table_xyz)
+        self.table_vis = ViserUrdf(s, TABLE_URDF, root_node_name="/table", mesh_color_override=TABLE_RGBA)
         wxyz, pos = to_viser(self.T)
         self.gizmo = s.scene.add_transform_controls("/cam", scale=0.25, wxyz=wxyz, position=pos)
         # the cloud is not a child of the gizmo (the browser would hit-test every point on each pointer
@@ -235,6 +304,13 @@ class App:
             aspect=self.intr["width"] / self.intr["height"], scale=0.08, color=(230, 120, 20))
         self.gizmo.on_update(lambda _: self._follow_gizmo())
         self.gizmo.on_drag_end(lambda _: self._set_T(from_viser(self.gizmo.wxyz, self.gizmo.position)))
+        for k, o in enumerate(self.others):
+            wxyz, pos = to_viser(o.T)
+            s.scene.add_frame(f"/other{k}", show_axes=False, wxyz=wxyz, position=pos)
+            i = o.cam.intrinsics
+            o.frustum = s.scene.add_camera_frustum(
+                f"/other{k}/frustum", fov=2 * np.arctan2(i.height / 2, i.fy), aspect=i.width / i.height,
+                scale=0.08, color=(40, 120, 230))
 
         self._build_gui()
         threading.Thread(target=self._preview_loop, daemon=True).start()
@@ -278,12 +354,42 @@ class App:
                 lambda _: self._job(lambda: self._level(+1)))
             self.table_on = g.add_checkbox("show table points", True)
             self.table_on.on_update(lambda _: self._show_table())
+            g.add_button("align to fixed clouds (ICP)", color="blue", disabled=not self.others,
+                         hint="point-to-plane ICP of this camera's cloud onto the --other_extrinsics clouds, "
+                              "inside the crop box; press again to refine").on_click(lambda _: self._job(self._align))
+            self.icp_dist = g.add_slider("ICP max distance [mm]", 2.0, 100.0, 1.0, 20.0,
+                                         hint="point pairs further apart are ignored; start larger if far off")
             g.add_button("aim at robot", hint="keep the camera position, point it at the arm").on_click(
                 lambda _: self._set_T(look_at(self.T[:3, 3], self._arm_center())))
             g.add_button("reset to saved").on_click(lambda _: self._set_T(self.T_saved))
             self.save_name = g.add_text("save as", dated_name(self.ext_path.stem),
                                         hint=f"file name in {self.ext_path.parent}/ (.json added)")
             g.add_button("save extrinsics", color="red").on_click(lambda _: self._job(self._save))
+
+        with g.add_folder("Point clouds"):
+            hint = "the fraction of the cloud's points drawn (viser point clouds have no transparency); 0 hides it"
+            self.alpha = g.add_slider(f"{self.ext_path.stem} (tuned)", 0.0, 1.0, 0.05, 1.0, hint=hint)
+            for o in self.others:
+                o.alpha = g.add_slider(f"{o.name} (fixed)", 0.0, 1.0, 0.05, 1.0, hint=hint)
+            for h in (self.alpha, *(o.alpha for o in self.others)):
+                h.on_update(lambda _: setattr(self, "_redraw", True))
+
+        with g.add_folder("Crop (base frame)"):
+            self.crop_on = g.add_checkbox("crop clouds", True, hint="keep only points inside the box below")
+            self.crop_x = g.add_slider("keep |x| <= [m]", 0.1, 3.0, 0.05, 1.0)
+            self.crop_y = g.add_slider("keep -y up to [m]", 0.1, 4.0, 0.05, 2.0, hint="keeps -this <= y <= 0")
+            for h in (self.crop_on, self.crop_x, self.crop_y):
+                h.on_update(lambda _: setattr(self, "_redraw", True))
+
+        with g.add_folder("Table"):
+            x, y, z = self.args.table_xyz
+            self.table_h = g.add_slider("table top z [m]", -0.5, 1.0, 0.001, z, hint="height of the top in the base frame")
+            self.table_x = g.add_slider("table center x [m]", -1.5, 1.5, 0.005, x)
+            self.table_y = g.add_slider("table center y [m]", -1.5, 1.5, 0.005, y)
+            self.table_alpha = g.add_slider("table opacity", 0.0, 1.0, 0.05, TABLE_RGBA[3])
+            for h in (self.table_h, self.table_x, self.table_y):
+                h.on_update(lambda _: self._place_table())
+            self.table_alpha.on_update(lambda _: self._set_table_opacity())
 
         with g.add_folder("View", expand_by_default=False):
             self.live_on = g.add_checkbox("live cloud", True, hint=f"resend the cloud at {self.args.live_hz:g} Hz")
@@ -311,7 +417,7 @@ class App:
             self._sync_numbers()
         finally:
             self._syncing = False
-        self._redraw |= self.err_on.value  # the distance colors depend on T
+        self._redraw |= self.err_on.value or self.crop_on.value  # the colors and the crop depend on T
 
     def _follow_gizmo(self) -> None:
         """While dragging only the cloud follows; T, the numbers and the colors update on release."""
@@ -366,6 +472,34 @@ class App:
         self._show_table()
         self._status(f"leveled to plane {self.plane_k + 1}/{len(self.planes)} (cyan): turned "
                      f"{np.degrees(fix.magnitude()):.2f} deg. Not the table? try the next plane")
+
+    def _align(self) -> None:
+        """Move this camera so its cloud (in the base frame) lies on the fixed cameras' clouds."""
+        import open3d as o3d
+
+        reg = o3d.pipelines.registration
+        voxel = 0.004
+
+        def cloud(p: np.ndarray):
+            pc = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(p.astype(np.float64))).voxel_down_sample(voxel)
+            pc.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=4 * voxel, max_nn=30))
+            return pc
+
+        src = cloud(self._base_points(self.cam.latest(), self.T))
+        dst = cloud(np.concatenate([self._base_points(o.cam.latest(), o.T) for o in self.others]))
+        if min(len(src.points), len(dst.points)) < 1000:
+            raise RuntimeError(f"too few points in the crop box ({len(src.points)} / {len(dst.points)})")
+        res = reg.registration_icp(src, dst, self.icp_dist.value / 1000, np.eye(4),
+                                   reg.TransformationEstimationPointToPlane(),
+                                   reg.ICPConvergenceCriteria(max_iteration=100))
+        D = np.asarray(res.transformation)
+        if res.fitness < 0.05:
+            raise RuntimeError(f"ICP found almost no overlap (fitness {res.fitness:.2f}): move the camera closer "
+                               "by hand or raise the max distance")
+        self._set_T(D @ self.T)
+        self._status(f"ICP: moved {np.linalg.norm(D[:3, 3]) * 1000:.1f} mm / "
+                     f"{np.degrees(Rotation.from_matrix(D[:3, :3]).magnitude()):.2f} deg; overlap "
+                     f"{100 * res.fitness:.0f} %, rms {res.inlier_rmse * 1000:.1f} mm. Press again to refine")
 
     def _arm_center(self) -> np.ndarray:
         return self.surface.sample(self.robot.q(), links=ARM_LINKS)[0].mean(0)
@@ -465,26 +599,61 @@ class App:
     # ------------------------------------------------------------------ display
 
     def _set_point_size(self) -> None:
-        if self.cloud is not None:
-            self.cloud.point_size = self.point_size.value / 1000
+        for h in (self.cloud, *(o.cloud for o in self.others)):
+            if h is not None:
+                h.point_size = self.point_size.value / 1000
 
     def _set_robot_opacity(self) -> None:
         for h in self.robot_vis._meshes:  # ViserUrdf has no public handle list
             h.opacity = float(self.robot_alpha.value)
 
+    def _place_table(self) -> None:
+        self.table_frame.position = (self.table_x.value, self.table_y.value, self.table_h.value)
+
+    def _set_table_opacity(self) -> None:
+        a = float(self.table_alpha.value)
+        for h in self.table_vis._meshes:
+            h.opacity, h.visible = a, a > 0
+
     def _draw_cloud(self) -> None:
         f = self.cam.latest()
+        self.cloud = self._put_cloud("/cloud_frame/cloud", self.cloud, f, self.T, self.alpha.value)
+        self.frustum.image = f.image[::8, ::8]
+        for k, o in enumerate(self.others):
+            f = o.cam.latest()
+            o.cloud = self._put_cloud(f"/other{k}/cloud", o.cloud, f, o.T, o.alpha.value)
+            o.frustum.image = f.image[::8, ::8]
+
+    def _put_cloud(self, name: str, handle, f, T: np.ndarray, alpha: float):
+        """Draw a camera's cloud under its frame (camera coordinates): cropped, voxel downsampled, `alpha` of
+        the points kept (screen-door opacity; 0 hides it)."""
+        if alpha <= 0:
+            if handle is not None:
+                handle.visible = False
+            return handle
         keep = f.points[:, 2] < self.crop.value
         pts, col = f.points[keep], f.colors[keep]
         sel = subsample(len(pts), 2 * DISPLAY_POINTS)  # the voxel grid on a full cloud is slow
-        pts, col = voxel_down(pts[sel], col[sel], self.voxel.value / 1000)
-        sel = subsample(len(pts), DISPLAY_POINTS)
+        pts, col = pts[sel], col[sel]
+        keep = self._in_box(pts @ T[:3, :3].T + T[:3, 3])
+        pts, col = voxel_down(pts[keep], col[keep], self.voxel.value / 1000)
+        sel = subsample(len(pts), round(alpha * min(len(pts), DISPLAY_POINTS)))
         pts, col = pts[sel], col[sel]
         if self.err_on.value:
-            col = error_colors(self._distance_to_arm(pts @ self.T[:3, :3].T + self.T[:3, 3]), self.err_max.value / 1000)
-        self.cloud = self.server.scene.add_point_cloud("/cloud_frame/cloud", pts, col, precision="float32",
-                                                       point_size=self.point_size.value / 1000, point_shape="circle")
-        self.frustum.image = f.image[::8, ::8]
+            col = error_colors(self._distance_to_arm(pts @ T[:3, :3].T + T[:3, 3]), self.err_max.value / 1000)
+        return self.server.scene.add_point_cloud(name, pts, col, precision="float32",
+                                                 point_size=self.point_size.value / 1000, point_shape="circle")
+
+    def _in_box(self, pb: np.ndarray) -> np.ndarray:
+        """The base-frame points inside the crop box (all of them with the crop off)."""
+        if not self.crop_on.value:
+            return np.ones(len(pb), bool)
+        return (np.abs(pb[:, 0]) <= self.crop_x.value) & (pb[:, 1] >= -self.crop_y.value) & (pb[:, 1] <= 0)
+
+    def _base_points(self, f, T: np.ndarray) -> np.ndarray:
+        """A frame's points in the base frame, cut to max depth and the crop box."""
+        pb = f.points[f.points[:, 2] < self.crop.value] @ T[:3, :3].T + T[:3, 3]
+        return pb[self._in_box(pb)]
 
     def _distance_to_arm(self, pts_base: np.ndarray) -> np.ndarray:
         q = self.robot.q()
@@ -553,6 +722,10 @@ class App:
         finally:
             self.robot.close()
             self.cam.stop()
+            for o in self.others:
+                o.cam.stop()
+            if self.stream is not None:
+                self.stream.stop()
 
 
 def dated_name(stem: str) -> str:
@@ -570,6 +743,20 @@ def _parse() -> argparse.Namespace:
                    help="extrinsics/<name>.json: the start pose (if it exists) and where save writes")
     p.add_argument("--serial", default=None,
                    help="RealSense serial (default: the extrinsics' camera_serial, else the only one connected)")
+    p.add_argument("--other_extrinsics", nargs="*", default=[],
+                   help="other cameras' extrinsics files: their live clouds shown at these poses, not tuned")
+    p.add_argument("--depth", choices=("foundationstereo", "raw"), default="foundationstereo",
+                   help="foundationstereo: FoundationStereo on each camera's IR pair (640 x 480), in a worker in "
+                        "--fs_python's environment (fs_stream.py) | raw: the camera's own depth (1280 x 720)")
+    p.add_argument("--fs_python", default="~/miniconda3/envs/foundationstereo/bin/python")
+    p.add_argument("--fs_dir", default="~/FoundationStereo", help="the FoundationStereo checkout")
+    p.add_argument("--fs_engine", default="pretrained_models/trt/fs_23-51-11_384x512_it4.plan",
+                   help="TensorRT plan, relative to --fs_dir (the deploy's, config.yaml perception.pointcloud)")
+    p.add_argument("--fs_hz", type=float, default=10.0, help="FoundationStereo clouds per second per camera at most")
+    p.add_argument("--fs_port", type=int, default=5599, help="localhost port the worker publishes on")
+    p.add_argument("--table_xyz", type=float, nargs=3, default=[0.0, -0.81, 0.33],
+                   help="start pose of the 1.5 x 1.0 m table: its top center in the base frame [m] (tuned in "
+                        "'Table'; the default puts the robot-side edge and top where the sim fold table's are)")
     p.add_argument("--start_xyz", type=float, nargs=3, default=[0.0, -1.6, 1.2],
                    help="base-frame camera position [m] to start from when --extrinsics does not exist yet")
     p.add_argument("--spec", default=str(DEFAULT_SPEC), help="a deploy spec json (deploy/utils/spec.py)")

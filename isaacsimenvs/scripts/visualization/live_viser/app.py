@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import copy
 import dataclasses
+import math
 import os
 import sys
 from pathlib import Path
@@ -76,6 +77,12 @@ def _reset_starts(env_cfg, randomize: bool) -> dict[str, dict]:
         return {f.name: copy.deepcopy(getattr(cfg.reset, f.name)) for f in dataclasses.fields(cfg.reset)}
 
     starts = {"pinned": values(pinned_cfg), "training reset": values(env_cfg)}
+    # The pinned start turned about z: the sheet's yaw decides which way the fold travels.
+    pose = pinned_cfg.reset.fixed_start_pose
+    for deg in (90, 180, -90):
+        half = math.radians(deg) / 2.0
+        starts[f"pinned, yaw {deg:+d} deg"] = {
+            **values(pinned_cfg), "fixed_start_pose": (*pose[:3], math.cos(half), 0.0, 0.0, math.sin(half))}
     return dict(reversed(starts.items())) if randomize else starts
 
 
