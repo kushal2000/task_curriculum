@@ -1,0 +1,2 @@
+2c9544c6  tvp_fold_m8.tvp (zlib crc32 of the file)
+74d6d2fc  chip header crc32 (what `python -m tinyvp.hil info` reports)

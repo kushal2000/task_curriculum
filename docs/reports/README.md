@@ -91,6 +91,7 @@ Conclusion: **real-time 1 kHz MuJoCo 3.17 deformable cloth (`7×7 flexcomp`) fol
 |---|---|---|
 | `deformable_cloth_sim.md` | 12-09 | contact/bitmask/reset bugs found & fixed, bending/plasticity/4-pair friction calibration, ablation tables, interactive Viser controls & exact `flex_elem` rendering |
 | `real2sim_beanie_washcloth.md` | 12-09 | dual-D415 FoundationStereo 3D reconstruction of mustard wool beanie & olive waffle washcloth, volumetric `7×5×2` tet physics + shear plasticity, firm EVA foam (`5 mm` hard stop), `goal_xyz` OOD bug fix, contact audits & offline laptop replay |
+| `2026-12-11_crazyflie_fold_and_eraser.md` | 12-11 | TinyVP fold student on the Crazyflie STM32 on the real arm (image matched to training: +6 mm cloud lift), SimToolReal eraser `nov8_friction1p5_dr` on the real robot with easy relative goals and auto home, the eraser closed loop in the MuJoCo deploy sim (measured foam pad, Reset scene), how to redo the day on another machine |
 
 ## Training-run registry
 

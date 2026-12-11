@@ -41,7 +41,7 @@ run:
 
 # --------------------------------------------------------------------------------------- policy
 policy:
-  checkpoint: pretrained_policy/flexiv_right_wuji/nov6_dr.pth
+  checkpoint: pretrained_policy/nov8_friction1p5_dr.pth   # run on the real eraser 2026-11-09 and 2026-12-11; CSAIL copy: /data/pulkitag/users/khain/tvp_fold/ckpt/play/
   config: pretrained_policy/config.yaml
   expl_coef: 0.0            # SAPG block; 0 = the last block (task reward only)
   stochastic: false         # true: sample as training's rollouts, clamp(mu + exp(logstd) * N(0, I), -1, 1), the

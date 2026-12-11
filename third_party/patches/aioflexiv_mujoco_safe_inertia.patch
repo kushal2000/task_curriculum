@@ -1,0 +1,48 @@
+diff --git a/src/aioflexiv/mujoco_model.py b/src/aioflexiv/mujoco_model.py
+index 6b7f6c6..b4b14dd 100644
+--- a/src/aioflexiv/mujoco_model.py
++++ b/src/aioflexiv/mujoco_model.py
+@@ -95,6 +95,34 @@ def _validate_tool_payload(payload: ToolPayload) -> None:
+         )
+ 
+ 
++def _mujoco_safe_inertia(
++    inertia: tuple[float, float, float, float, float, float],
++    rel_tol: float = 1e-4,
++) -> tuple[float, float, float, float, float, float]:
++    """Nudge an inertia that misses A + B >= C only by rounding back inside it.
++
++    Flexiv stores tool inertia as float32, so a payload calibrated right at the
++    limit (principal moments like 1e-6, 1e-6, 2e-6) comes back a few ulps over
++    and MuJoCo refuses to compile it. Anything further out is left untouched so
++    MuJoCo still rejects a genuinely unphysical payload.
++    """
++    matrix = _inertia_matrix(inertia)
++    eigs, vecs = np.linalg.eigh(0.5 * (matrix + matrix.T))
++    deficit = eigs[2] - (eigs[0] + eigs[1])
++    if deficit <= -1e-6 * eigs[2] or deficit > rel_tol * eigs[2]:
++        return inertia
++    eigs[2] = (eigs[0] + eigs[1]) * (1.0 - 1e-6)
++    fixed = vecs @ np.diag(eigs) @ vecs.T
++    return (
++        float(fixed[0, 0]),
++        float(fixed[1, 1]),
++        float(fixed[2, 2]),
++        float(fixed[0, 1]),
++        float(fixed[0, 2]),
++        float(fixed[1, 2]),
++    )
++
++
+ def _parent_map(root: ET.Element) -> dict[ET.Element, ET.Element]:
+     return {child: parent for parent in root.iter() for child in parent}
+ 
+@@ -149,7 +177,7 @@ def _insert_payload_body(
+         {
+             "pos": _format_vec(payload.com),
+             "mass": f"{payload.mass:.10g}",
+-            "fullinertia": _format_vec(payload.inertia),
++            "fullinertia": _format_vec(_mujoco_safe_inertia(payload.inertia)),
+         },
+     )
+     return True
