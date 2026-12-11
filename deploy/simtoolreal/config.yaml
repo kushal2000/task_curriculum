@@ -34,6 +34,9 @@ run:
   duration_s: 300.0         # policy time to run
   max_goals: 0              # stop after this many goals reached (0 = no limit)
   on_episode_end: stop      # when a goal times out or the object falls off the table: stop | next_goal
+  on_done: hold             # real robot, when the policy ends normally (goals done, timeout, duration): hold (stay
+                            #   where it is) | home (the hand lets go where it is, then the arm goes home in a
+                            #   straight joint-space line, no table avoidance; then holds home until Ctrl-C)
   seed: 0                   # goal sampling
 
 # --------------------------------------------------------------------------------------- policy

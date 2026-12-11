@@ -254,14 +254,19 @@ def open_workspace(cfg, spec):
 
 # ----------------------------------------------------------------------------------------- modes
 
-async def go_home(cfg, spec, arm, hand) -> str:
-    """Arm first, then the hand (opens, lets go), jerk-limited; the arm in a straight joint-space line."""
+async def go_home(cfg, spec, arm, hand, hand_first: bool = False) -> str:
+    """Arm first, then the hand (opens, lets go), jerk-limited; the arm in a straight joint-space line.
+    hand_first (run.on_done=home, after a policy run): the hand opens where it is first, letting go of the
+    object there, then the arm goes home empty."""
     rc, home = cfg.robot, spec["default_q"]
-    print("[robot] home: arm ...", flush=True)
     v = rc.move_speed
+    if hand_first and not hand.dry_run:
+        print("[robot] home: hand (lets go here) ...", flush=True)
+        await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
+    print("[robot] home: arm ...", flush=True)
     await arm.move(home[ARM], max_velocity=v, max_acceleration=2.0 * v, max_jerk=10.0 * v)
     set_arm_gains(arm, rc, spec)          # move() keeps the gains, but make sure
-    if not hand.dry_run:
+    if not hand_first and not hand.dry_run:
         print("[robot] home: hand ...", flush=True)
         await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
     q = read_q(arm, hand)
@@ -396,6 +401,9 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
         if rc.sim.get("control_port"):
             controls = open_subscriber(cfg.bus.host, int(rc.sim.control_port), "sim_control", latest_only=False)
     sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "joint_target")
+    # run.on_done=home: policy.py's policy_done (a normal end) -> the hand lets go, the arm goes home, then hold
+    on_done = str(cfg.get("run", {}).get("on_done", "hold")) if rc.arm != "sim" else "hold"
+    done_sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "policy_done") if on_done == "home" else None
     commanded = read_q(arm, hand)         # what the robot is being sent (at start: where it is)
     status["ready"] = True                # policy.py starts only now, from this pose (not mid hand-move)
     target, last_seq, following = None, None, False
@@ -421,6 +429,19 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
                 target, last_seq, following = None, None, False
                 recv_latest(sub)          # drop the last episode's last target
                 continue
+            if done_sub is not None and (done := recv_latest(done_sub)) is not None:
+                if status.get("tripped"):
+                    print(f"[robot] policy done ({done.get('reason')}), but tripped: holding, no home", flush=True)
+                else:
+                    print(f"[robot] policy done ({done.get('reason')}): run.on_done=home", flush=True)
+                    print(f"[robot] {await go_home(cfg, spec, arm, hand, hand_first=True)}; holding home. Ctrl-C to end.",
+                          flush=True)
+                    commanded = hold(arm, hand)
+                done_sub.close(linger=0)
+                done_sub, following = None, False
+                sub.close(linger=0)
+                sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "_none")   # follow nothing more
+                target = None
             target = recv_latest(sub) or target
             fresh = target is not None and age(target) < target_timeout
             if not status.get("tripped"):
@@ -456,6 +477,8 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
         return ARM_STOPPED
     finally:
         sub.close(linger=0)
+        if done_sub is not None:
+            done_sub.close(linger=0)
         if resets is not None:
             resets.close(linger=0)
         if controls is not None:
