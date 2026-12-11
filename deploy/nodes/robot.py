@@ -353,6 +353,31 @@ async def sim_reset(cfg, spec, arm, hand, world, status: dict, episode: int, pos
     return hold(arm, hand)
 
 
+async def sim_reset_scene(cfg, spec, arm, hand, world, status: dict, object_pose) -> np.ndarray:
+    """The viewer's Reset scene (sim with robot.sim.object): arm and hand home and the object at object_pose
+    ([x, y, z, qw, qx, qy, qz], base frame), instantly, as sim_reset; then a new episode number in
+    joint_state, which tells policy.py to start over (memory cleared, goal 0)."""
+    rc, home = cfg.robot, spec["default_q"]
+    q_home_hand = clip_hand(home[HAND])
+    episode = int(status.get("episode", 0)) + 1
+    status["ready"] = False
+    set_arm_gains(arm, rc, spec)
+    command(arm, hand, np.r_[home[ARM], q_home_hand])
+    world.reset_all(home[ARM], q_home_hand, episode, pose=(0.0, 0.0, 0.0))   # no sheet: the pose is unused
+    world.reset_object(object_pose)
+    for _ in range(100):
+        await asyncio.sleep(0.002)
+        q = read_q(arm, hand)
+        if q is not None and not home_errors(rc, spec, q, check_hand=True):
+            break
+    status.pop("tripped", None)
+    status["episode"], status["ready"] = episode, True
+    p = np.asarray(object_pose, float)
+    print(f"[robot] sim scene reset: robot home, object at x {p[0]:+.3f} y {p[1]:+.3f} z {p[2]:.3f}; "
+          f"episode {episode}", flush=True)
+    return hold(arm, hand)
+
+
 async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
     """Forward joint_target to the robot until Ctrl-C, with the three safety checks.
     No new target for target_timeout_s: hold. A safety trip: hold, ignore every later target.
@@ -383,6 +408,10 @@ async def follow_policy(cfg, spec, arm, hand, status: dict, ws) -> str:
                     world.set_scene_params(ctrl)
                 elif ctrl.get("action") == "object_reset":         # viewer's Sim eraser panel
                     world.reset_object(ctrl["pose"])
+                elif ctrl.get("action") == "scene_reset":
+                    commanded = await sim_reset_scene(cfg, spec, arm, hand, world, status, ctrl["pose"])
+                    target, last_seq, following = None, None, False
+                    recv_latest(sub)          # drop the last episode's last target
                 elif ctrl.get("action") == "object_physics":
                     world.set_object_params(ctrl.get("friction"), ctrl.get("fingertip_friction"), ctrl.get("mass"))
             reset = recv_latest(resets) if resets is not None else None
