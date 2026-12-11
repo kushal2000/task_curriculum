@@ -37,7 +37,7 @@ STREAM_WH = (640, 480)        # perception's stream: the 4:3 centre of the calib
 
 def camera_view(extrinsics: Path, spec: dict):
     """(T_env_cam 4x4, vertical fov rad, aspect, in_view(p_env (N,3), margin_px) -> (N,) bool)."""
-    from utils.spec import env_to_base
+    from deploy.utils.spec import env_to_base
     e = json.loads(extrinsics.read_text())
     T_base_cam, K = np.array(e["T_base_cam"]), e["intrinsics"]
     T_cam_base = np.linalg.inv(T_base_cam)
