@@ -322,12 +322,21 @@ async def free_drive(cfg, spec, arm, hand) -> str:
             set_arm_gains(arm, rc, spec)
 
 
+def sim_hand_home(rc, spec) -> np.ndarray:
+    """The hand's home in the sim: spec default_q, plus robot.sim.hand_home_offset_deg (20, spec hand order) if set:
+    where the real hand settles short of home (its springs and joint friction against the PD), so the policy
+    starts from the hand pose it starts from on the real robot. The real robot: default_q."""
+    q = np.asarray(spec["default_q"][HAND], float)
+    off = rc.sim.get("hand_home_offset_deg") if rc.arm == "sim" and "sim" in rc else None
+    return clip_hand(q + np.radians(np.asarray(off, float)) if off is not None else q)
+
+
 async def hand_to_home(rc, spec, arm, hand, mode: str) -> str | None:
     """The hand went limp when the last run stopped: bring it home. Returns why not, or None."""
     if hand.dry_run:
         return None
     print(f"[robot] {mode}: hand to home ...", flush=True)
-    await hand.move(clip_hand(spec["default_q"][HAND]), max_velocity=rc.hand_move_speed)
+    await hand.move(sim_hand_home(rc, spec), max_velocity=rc.hand_move_speed)
     q = read_q(arm, hand)
     if q is None:
         return ARM_STOPPED
@@ -363,7 +372,7 @@ async def sim_reset_scene(cfg, spec, arm, hand, world, status: dict, object_pose
     ([x, y, z, qw, qx, qy, qz], base frame), instantly, as sim_reset; then a new episode number in
     joint_state, which tells policy.py to start over (memory cleared, goal 0)."""
     rc, home = cfg.robot, spec["default_q"]
-    q_home_hand = clip_hand(home[HAND])
+    q_home_hand = sim_hand_home(rc, spec)
     episode = int(status.get("episode", 0)) + 1
     status["ready"] = False
     set_arm_gains(arm, rc, spec)

@@ -76,6 +76,10 @@ robot:
       table_y: [-1.31, -0.31]
     realtime: true          # 1 kHz physics at wall-clock speed
     initial_q_deg: null     # where the world starts (27, spec order); null: home (spec default_q)
+    hand_home_offset_deg:   # the sim hand's home = default_q + this (20, spec hand order, deg): where the real hand
+                            #   settles when homed (mean of 13 real runs, 2026-12-11; thumb_ip +5.4, index mcp +3.5);
+                            #   the policy then starts from the real hand pose. null: exactly default_q
+      [2.5, -1.0, 1.4, 5.4, 3.5, -0.4, 1.8, 1.1, -0.8, -0.5, 1.5, 0.1, 1.1, 0.6, 1.1, 1.0, 3.4, 0.1, 1.0, 0.9]
     state_port: 5568        # robot.py -> sim_state (every joint + the object's pose) for perception.source=sim
     state_hz: 60.0
     control_port: 5569      # viewer.py -> sim_control (the Sim eraser panel: reset / place it, its physics)
@@ -171,6 +175,9 @@ objects:
 perception:
   source: camera            # camera (RealSense + FoundationPose) | fake (a fixed pose, no camera) | sim (robot.sim.object)
   max_age_s: 0.2            # policy.py treats an older pose as "object lost"
+  sim_delay_s: 0.0          # source=sim: publish the sim's pose this late (s), as FoundationPose's latency
+  sim_pos_noise_m: 0.0      # source=sim: Gaussian position noise (m; the real pose jitters ~0.4 mm at rest)
+  sim_rot_noise_deg: 0.0    # source=sim: Gaussian rotation noise (deg)
 
   # camera (runs in the FoundationPose environment on the robot PC)
   foundationpose_dir: ~/FoundationPose   # the kushal2000/FoundationPose checkout (estimater.py, generate_mask.py, weights/)
