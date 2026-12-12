@@ -74,19 +74,45 @@ def publish_sim(cfg, pub) -> None:
     names = object_names(cfg)[:1]
     sub = open_subscriber(cfg.bus.host, int(cfg.robot.sim.state_port), "sim_state")
     print(f"[perception] sim: {names[0]} from sim_state on port {cfg.robot.sim.state_port}. Ctrl-C stops.", flush=True)
+    # optional realism (perception.sim_delay_s / sim_pos_noise_m / sim_rot_noise_deg): the pose published this
+    # long after the sim had it, with Gaussian position and rotation noise, as FoundationPose's
+    p = cfg.perception
+    delay = float(p.get("sim_delay_s") or 0.0)
+    pos_sd, rot_sd = float(p.get("sim_pos_noise_m") or 0.0), np.radians(float(p.get("sim_rot_noise_deg") or 0.0))
+    if delay or pos_sd or rot_sd:
+        print(f"[perception] sim: delay {delay * 1e3:.0f} ms, noise {pos_sd * 1e3:.1f} mm / {np.degrees(rot_sd):.1f} deg",
+              flush=True)
+    rng, queue = np.random.default_rng(), []
     seq, warned = 0, False
     while True:
         msg = recv_latest(sub)
-        if msg is None:
+        now = time.time()
+        if msg is not None:
+            if msg.get("object") is None:
+                if not warned:
+                    print("[perception] sim_state has no object: is robot.sim.object.enabled true?", flush=True)
+                    warned = True
+            else:
+                queue.append((now, np.asarray(msg["object"], dtype=float)))
+        if not queue or queue[0][0] > now - delay:
             time.sleep(0.002)
             continue
-        if msg.get("object") is None:
-            if not warned:
-                print("[perception] sim_state has no object: is robot.sim.object.enabled true?", flush=True)
-                warned = True
-            continue
-        o = np.asarray(msg["object"], dtype=float)
-        send_object_poses(pub, seq, time.time(), names, o[None, :3], (o[3:] / np.linalg.norm(o[3:]))[None])
+        while len(queue) > 1 and queue[1][0] <= now - delay:   # the newest pose at least `delay` old
+            queue.pop(0)
+        o = queue.pop(0)[1]
+        pos, quat = o[:3], o[3:] / np.linalg.norm(o[3:])
+        if pos_sd:
+            pos = pos + rng.normal(0.0, pos_sd, 3)
+        if rot_sd:
+            axis = rng.normal(size=3)
+            axis /= np.linalg.norm(axis)
+            half = 0.5 * rng.normal(0.0, rot_sd)
+            dq = np.r_[np.cos(half), np.sin(half) * axis]
+            w1, x1, y1, z1 = dq
+            w2, x2, y2, z2 = quat
+            quat = np.array([w1*w2 - x1*x2 - y1*y2 - z1*z2, w1*x2 + x1*w2 + y1*z2 - z1*y2,
+                             w1*y2 - x1*z2 + y1*w2 + z1*x2, w1*z2 + x1*y2 - y1*x2 + z1*w2])
+        send_object_poses(pub, seq, now, names, pos[None], quat[None])
         seq += 1
 
 
