@@ -42,6 +42,15 @@ stayed above lift - 3 cm over the last --hold_s; candidates are ranked by how ma
 openloop.npz then also has goals_pos / goals_quat / goals_mesh_pos, the goal at every step. With
 --save_top k the k best (open loop in sim first) are saved, each to <out>/top<i>/.
 
+--goal_box (with --goals train, on by default: DEFAULT_GOAL_BOX, the part of the table the camera
+sees; --no_goal_box or --goal_mins / --goal_maxs turn it off): a box in the robot base frame the
+whole eraser stays in. Training's sampler draws the goals as usual (the eraser centre's
+volume: the box, each face moved in by half the eraser's thinnest side, which no rotation can beat),
+and every goal with a corner of the eraser outside the box is drawn again: the first goal a new
+position and rotation, a later one a new step and turn from the last. The goals are then training's,
+kept to the ones that fit. openloop_meta.json has goal_box_draws (draws per kept goal) and
+goal_box_overhang (0 if every goal fit).
+
 Out (<out>/):
   openloop.npz        what robot.mode=openloop sends (targets) and shows (the sim object and goal);
                       every pose in the env frame, wxyz; object poses both of the box centre and of
@@ -69,6 +78,12 @@ DROP_M = 0.001               # start this far above the table, so it settles wit
 SIM_WIDER_DEG = 5.0          # every arm joint limit in the sim spec is this much wider than the real
                              # Rizon 4s's (aioflexiv status: q_min / q_max)
 DROPPED_M = 0.02             # once lifted (5 cm), back below this above its start = dropped
+ROBOT_ROOT_ENV = (0.0, 0.8, 0.0)   # spec robot_root_pos_env (both hands; no rotation): base -> env adds it
+# --goal_box default (robot base frame, xmin ymin zmin xmax ymax zmax): the training table's width,
+# from 0.31 m out to 0.86 m (6 cm past training's goal range at 0.80), z 0.396 - 0.56. Chosen 2026-12-15
+# for the camera's view.
+DEFAULT_GOAL_BOX = (-0.2375, -0.86, 0.396, 0.2375, -0.31, 0.56)
+GOAL_BOX_MAX_DRAWS = 10_000  # --goal_box: draws per goal before giving up (the box is too small)
 
 
 def mesh_box(path: Path):
@@ -78,6 +93,78 @@ def mesh_box(path: Path):
         v = np.array([line.split()[1:4] for line in f if line.startswith("v ")], dtype=np.float64)
     lo, hi = v.min(axis=0), v.max(axis=0)
     return hi - lo, 0.5 * (lo + hi)
+
+
+def goal_volume_from_box(box_base, size) -> tuple[list[float], list[float]]:
+    """--goal_box (xmin ymin zmin xmax ymax zmax, robot base frame) -> the eraser centre's target volume
+    (mins, maxs) in the env frame: every face moved in by half the eraser's thinnest side (size (3,)),
+    as close to a face as the centre of a box that size can get, whatever its rotation."""
+    margin = 0.5 * min(float(v) for v in size)
+    lo, hi = [float(v) for v in box_base[:3]], [float(v) for v in box_base[3:]]
+    if any(a >= b for a, b in zip(lo, hi)):
+        raise SystemExit(f"--goal_box {box_base}: want xmin ymin zmin xmax ymax zmax")
+    mins = [lo[i] + margin + ROBOT_ROOT_ENV[i] for i in range(3)]
+    maxs = [hi[i] - margin + ROBOT_ROOT_ENV[i] for i in range(3)]
+    if any(a >= b for a, b in zip(mins, maxs)):
+        raise SystemExit(f"--goal_box {box_base}: thinner than the eraser")
+    return mins, maxs
+
+
+def fit_goals_in_box(reset_utils, box_base, size, stats: dict) -> None:
+    """Wrap the env's goal samplers (reset_utils.sample_absolute_goal_pose / sample_delta_goal_pose,
+    called by _reset_goal_pose) so that every goal keeps the whole box of size (3,) inside box_base
+    (robot base frame): the rows that do not fit are drawn again with the same sampler and arguments.
+    stats gets "goals" (kept) and "draws" (made)."""
+    import torch
+    absolute, delta = reset_utils.sample_absolute_goal_pose, reset_utils.sample_delta_goal_pose
+
+    def inside(pos: torch.Tensor, quat: torch.Tensor) -> torch.Tensor:
+        """(N,) every corner inside; pos (N, 3) env-local = env frame, quat (N, 4) wxyz."""
+        over = box_overhang(pos.double().cpu().numpy(), quat.double().cpu().numpy(), size, box_base)
+        return torch.as_tensor(over <= 1e-6, device=pos.device)
+
+    def until_inside(draw, n: int):
+        pos, quat = draw(torch.arange(n))
+        pos, quat = pos.clone(), quat.clone()
+        ok = inside(pos, quat)
+        stats["draws"] += n
+        for _ in range(GOAL_BOX_MAX_DRAWS):
+            if bool(ok.all()):
+                stats["goals"] += n
+                return pos, quat
+            idx = torch.nonzero(~ok)[:, 0]
+            p, q = draw(idx.cpu())
+            pos[idx], quat[idx] = p, q
+            ok[idx] = inside(p, q)
+            stats["draws"] += len(idx)
+        raise RuntimeError(f"--goal_box {box_base}: {int((~ok).sum())} goals still do not fit after "
+                           f"{GOAL_BOX_MAX_DRAWS} draws; make the box bigger")
+
+    def absolute_in_box(*, n_envs, **kw):
+        return until_inside(lambda idx: absolute(n_envs=len(idx), **kw), n_envs)
+
+    def delta_in_box(*, prev_pos, prev_quat_wxyz, **kw):
+        return until_inside(lambda idx: delta(prev_pos=prev_pos[idx.to(prev_pos.device)],
+                                              prev_quat_wxyz=prev_quat_wxyz[idx.to(prev_pos.device)], **kw),
+                            prev_pos.shape[0])
+
+    reset_utils.sample_absolute_goal_pose = absolute_in_box
+    reset_utils.sample_delta_goal_pose = delta_in_box
+
+
+def box_overhang(pos, quat, size, box_base) -> "np.ndarray":
+    """How far (m) a box of size (3,), centred at pos (..., 3) and turned by quat (..., 4, wxyz), both env
+    frame, sticks out of box_base (robot base frame), over its 8 corners and 6 faces; 0 = inside."""
+    import numpy as np
+    half = 0.5 * np.asarray(size, dtype=np.float64)
+    c = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * half    # (8, 3)
+    w, x, y, z = (np.asarray(quat, dtype=np.float64)[..., None, i] for i in range(4))
+    t = 2 * np.cross(np.stack([x, y, z], -1), c)                                          # R(q) c
+    corners = np.asarray(pos, dtype=np.float64)[..., None, :] + c + w[..., None] * t + np.cross(
+        np.stack([x, y, z], -1), t)
+    lo = np.asarray(box_base[:3], dtype=np.float64) + ROBOT_ROOT_ENV
+    hi = np.asarray(box_base[3:], dtype=np.float64) + ROBOT_ROOT_ENV
+    return np.maximum(np.maximum(lo - corners, corners - hi), 0.0).max(axis=(-1, -2))
 
 
 def conditions() -> list[dict]:
@@ -132,9 +219,29 @@ def main() -> None:
                         "--lift above the start), e.g. to keep goals in the camera's view")
     p.add_argument("--goal_maxs", type=float, nargs=3, default=None, metavar=("X", "Y", "Z"),
                    help="--goals train: the target volume's env-frame maxs instead of training's")
+    p.add_argument("--goal_box", type=float, nargs=6, default=None,
+                   metavar=("XMIN", "YMIN", "ZMIN", "XMAX", "YMAX", "ZMAX"),
+                   help="--goals train: keep the whole eraser in this robot-base-frame box (goals that do not "
+                        "fit are drawn again), instead of --goal_mins / --goal_maxs. Default: DEFAULT_GOAL_BOX")
+    p.add_argument("--no_goal_box", action="store_true",
+                   help="--goals train: no box, training's whole goal volume (or --goal_mins / --goal_maxs)")
     p.add_argument("--save_top", type=int, default=1, help="save this many candidates (--goals train: to top<i>/)")
     AppLauncher.add_app_launcher_args(p)
     args, hydra_args = p.parse_known_args()
+    if args.goal_box is not None and args.no_goal_box:
+        raise SystemExit("--goal_box and --no_goal_box: give one or the other")
+    if (args.goal_box is None and not args.no_goal_box and args.goals == "train"
+            and not (args.goal_mins or args.goal_maxs)):
+        args.goal_box = list(DEFAULT_GOAL_BOX)
+    if args.goal_box is not None and (args.goal_mins or args.goal_maxs):
+        raise SystemExit("--goal_box replaces --goal_mins / --goal_maxs: give one or the other")
+    if args.goal_box is not None and args.goals != "train":
+        raise SystemExit("--goal_box needs --goals train")
+    if args.goal_box is not None:
+        args.goal_mins, args.goal_maxs = goal_volume_from_box(args.goal_box, mesh_box(MESH)[0])
+        print(f"[lift] --goal_box {args.goal_box} (base frame): the whole eraser in it; its centre drawn in "
+              f"{[round(v, 4) for v in args.goal_mins]} .. {[round(v, 4) for v in args.goal_maxs]} (env frame)",
+              flush=True)
     sys.argv = [sys.argv[0]] + hydra_args
     app = AppLauncher(args).app  # noqa: F841
 
@@ -215,6 +322,10 @@ def main() -> None:
         env_cfg.termination.episode_length = 1_000_000          # nor on time
         env_cfg.episode_length_s = 1.0e5
 
+        box_stats = {"goals": 0, "draws": 0}
+        if args.goal_box is not None:
+            from isaacsimenvs.tasks.play.utils import reset_utils
+            fit_goals_in_box(reset_utils, args.goal_box, size, box_stats)
         env = gym.make(TASK, cfg=env_cfg)
         inner = env.unwrapped
         dev = inner.device
@@ -331,6 +442,16 @@ def main() -> None:
         moved = np.linalg.norm(np.diff(rec["goal_pos"], axis=0), axis=-1) > 1e-6
         goals_reached = moved.sum(axis=0)
         meta.update(goals=args.goals, goals_reached_per_env=goals_reached.tolist())
+        if args.goal_box is not None:     # how far the goals the envs set stick out of the box
+            over = box_overhang(rec["goal_pos"], rec["goal_quat"], size, args.goal_box)    # (T, N)
+            meta.update(goal_box_base=list(args.goal_box),
+                        goal_box_draws=box_stats["draws"] / max(box_stats["goals"], 1),
+                        goal_box_overhang={"inside_frac": float((over <= 1e-6).mean()),
+                                           "mean_m": float(over.mean()), "max_m": float(over.max())})
+            print(f"[lift] goals vs --goal_box: {box_stats['goals']} drawn to fit, "
+                  f"{box_stats['draws'] / max(box_stats['goals'], 1):.1f} draws each; inside {100 * (over <= 1e-6).mean():.0f} % of steps, "
+                  f"sticking out by {100 * over.mean():.1f} cm on average, {100 * over.max():.1f} cm at most",
+                  flush=True)
         if args.goals == "train":
             print(f"[lift] goals reached by the clean envs: "
                   f"{np.bincount(goals_reached[clean]).tolist() if clean.any() else []} (count per number)", flush=True)
