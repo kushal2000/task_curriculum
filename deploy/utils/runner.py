@@ -87,7 +87,8 @@ def run(config_path: Path, policy_script: Path, check=None) -> None:
               flush=True)
         stop_node(nodes.get("watch"))
         stop_node(nodes.get("policy"))                  # stops sending targets
-        stop_node(nodes.get("robot"))                   # holds, then stops arm and hand
+        homes = cfg.robot.arm != "sim" and str(cfg.get("run", {}).get("on_interrupt", "hold")) == "home"
+        stop_node(nodes.get("robot"), timeout_s=30.0 if homes else 10.0)   # holds (or goes home), then stops
         if "recorder" in nodes:
             time.sleep(0.3)                             # the last messages
             stop_node(nodes["recorder"], signal.SIGTERM)

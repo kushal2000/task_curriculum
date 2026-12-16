@@ -117,3 +117,33 @@ bounds (training: object / table friction 0.5, fingertips 1.5).
   needs it.
 - Copy the day's recordings to CSAIL (from the robot PC, with a `khain` login):
   `rsync -a deploy/simtoolreal/recordings/2026-12-11 deploy/rigid2deform/recordings/2026-12-11 deploy/rigid2deform/recordings/tvp_logs khain@slurm-login.csail.mit.edu:/data/pulkitag/users/khain/task_curriculum_artifacts/2026-12-11/`
+
+## 2026-12-16: the TinyVP eraser student on the real robot (CPU), and homing
+
+- **Student**: `deploy/simtoolreal/policy/tvp_student/student_last.pth` (sha256 `a813ebf4…`, from CSAIL
+  `tvp_fold/out/dag_r2_ft/`: DAgger round 2 in the MuJoCo deploy sim of the eraser distillation of
+  `nov8_friction1p5_dr`), run in float on the robot PC by `deploy/simtoolreal/policy_tvp.py` (from the tinyvp
+  session, sha256 `4158a48b…`) through `run_tvp.py`. Task: lift the eraser 10 cm at base (0.12, −0.51), set it down
+  at (−0.12, −0.51), open the hand. Its image is ray-cast from FoundationPose's eraser pose (not camera pixels).
+  Needs from CSAIL `tvp_fold/`: `src` (`TVP_SRC`), `tinyvp_v2/src` (`TVP_TINYVP`), `pylib` (`TVP_PYLIB`), and for the
+  teacher `pylib_rlg` (`TVP_PYLIB_RLG`).
+  ```bash
+  C=/data/pulkitag/users/khain/tvp_fold
+  TVP_POSE=object_pose TVP_CKPT=deploy/simtoolreal/policy/tvp_student/student_last.pth TVP_SRC=$C/src \
+  TVP_TINYVP=$C/tinyvp_v2/src TVP_PYLIB=$C/pylib .venv_deploy/bin/python deploy/simtoolreal/run_tvp.py \
+    robot.arm=Rizon4s-063533 robot.hand=WH2KA01260825022 policy.checkpoint=pretrained_policy/nov8_friction1p5_dr.pth \
+    policy.config=pretrained_policy/config.yaml goals.timeout_steps=1200 record.camera=true record.name=<name>
+  ```
+  Teacher on the same task: `TVP_CKPT=teacher TVP_STUDENT_FOR_CAM=<student.pth> TVP_PYLIB_RLG=$C/pylib_rlg`; student
+  driving with the teacher in shadow: add `TVP_DRIVER=student TVP_TRACE=<file>.npz`.
+- **Real results**: teacher 1 of 2 runs placed (3.3 cm from the spot). Student run 1: lifted, then held ~4 cm (mostly
+  height) off goal 1 until the timeout. Shadow run 1: the teacher's arm actions drive the palm at the remaining error
+  (cosine +0.97), the student's do not (+0.04); student/teacher action gap 0.36 on the approach and ~0.8 once lifted
+  (MuJoCo: 0.20–0.23). Shadow run 2: the student did both goals in 5.2 s. Its most out-of-training inputs:
+  `r_middle_finger_mcp_abd` (pos and prev target, ~2.7 sd), palm rot x, index fingertip x, index abduction.
+  Traces `trace_shadow{1,2}.npz` (recordings/2026-12-16; copied to CSAIL `tvp_fold/out/real/`).
+- **Homing** (`deploy/simtoolreal/config.yaml` `run:`, real robot only): `home_at_start: true` (policy / openloop go
+  home first instead of refusing away from it), `on_done: home` (after a normal end the hand lets go, the arm goes
+  home; `policy_tvp.py` sends `policy_done` too), `on_interrupt: home` (Ctrl-C: the hand lets go where it is, the arm
+  goes home, then stop; run.py waits up to 30 s). Not after a safety trip. `go_home` skips the arm when it is already
+  within 0.2° (ruckig rejects a zero-length move).

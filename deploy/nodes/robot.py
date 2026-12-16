@@ -263,8 +263,12 @@ async def go_home(cfg, spec, arm, hand, hand_first: bool = False) -> str:
     if hand_first and not hand.dry_run:
         print("[robot] home: hand (lets go here) ...", flush=True)
         await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
-    print("[robot] home: arm ...", flush=True)
-    await arm.move(home[ARM], max_velocity=v, max_acceleration=2.0 * v, max_jerk=10.0 * v)
+    q_now = read_q(arm, hand)
+    if q_now is not None and np.degrees(np.abs(q_now[ARM] - home[ARM])).max() < 0.2:
+        print("[robot] home: arm already there", flush=True)   # ruckig rejects a zero-length move
+    else:
+        print("[robot] home: arm ...", flush=True)
+        await arm.move(home[ARM], max_velocity=v, max_acceleration=2.0 * v, max_jerk=10.0 * v)
     set_arm_gains(arm, rc, spec)          # move() keeps the gains, but make sure
     if not hand_first and not hand.dry_run:
         print("[robot] home: hand ...", flush=True)
@@ -603,6 +607,16 @@ async def watch(cfg, spec) -> None:
 
 # ------------------------------------------------------------------------------------------ main
 
+def home_at_start(cfg) -> bool:
+    """run.home_at_start (real robot): policy / openloop go home first instead of refusing to start away from it."""
+    return cfg.robot.arm != "sim" and bool(cfg.get("run", {}).get("home_at_start", False))
+
+
+def on_interrupt(cfg) -> str:
+    """run.on_interrupt (real robot): hold (Ctrl-C stops where it is) | home (lets go, the arm home, then stops)."""
+    return str(cfg.get("run", {}).get("on_interrupt", "hold")) if cfg.robot.arm != "sim" else "hold"
+
+
 async def main() -> None:
     cfg = load_config()
     rc = cfg.robot
@@ -629,7 +643,12 @@ async def main() -> None:
         print(f"[robot] mode {rc.mode}; arm {rc.arm}, hand {rc.hand}; "
               f"{'at home' if not far else 'away from home: ' + ', '.join(far)}. Ctrl-C stops.", flush=True)
         if rc.mode in AT_HOME_MODES and far:
-            raise SystemExit("[robot] not at home: run robot.mode=home (or free_drive) first")
+            if not home_at_start(cfg):
+                raise SystemExit("[robot] not at home: run robot.mode=home (or free_drive) first")
+            print(f"[robot] run.home_at_start: going home first", flush=True)
+            why = await go_home(cfg, spec, arm, hand)
+            if why != "home reached":
+                raise SystemExit(f"[robot] {why}")
         if rc.mode == "home":
             reason = await go_home(cfg, spec, arm, hand)
         elif rc.mode == "free_drive":
@@ -640,6 +659,16 @@ async def main() -> None:
             reason = await follow_policy(cfg, spec, arm, hand, status, ws)
     except (KeyboardInterrupt, asyncio.CancelledError):
         reason = "Ctrl-C"
+        if rc.mode in AT_HOME_MODES and on_interrupt(cfg) == "home" and arm.running:
+            # run.on_interrupt=home: let go where it is, then the arm home, before stopping (run.py waits for it)
+            task = asyncio.current_task()
+            while task is not None and task.uncancel() > 0:   # the Ctrl-C was taken: let the home move's awaits run
+                pass
+            try:
+                print("[robot] Ctrl-C: run.on_interrupt=home", flush=True)
+                reason = f"Ctrl-C; {await go_home(cfg, spec, arm, hand, hand_first=True)}"
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                reason = "Ctrl-C; home interrupted"
     finally:
         publisher.cancel()
         await shut_down(arm, hand, "robot")
