@@ -143,8 +143,25 @@ def track_camera(cfg, pub) -> None:
     K = cam.K()  # intrinsics
     print(f"[perception] {cam.name} {cam.serial}, {p.camera_width}x{p.camera_height} at {p.camera_fps} fps, "
           f"extrinsics {calib_path.name}, meshes {[m.name for m in mesh_paths]}", flush=True)
+    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the two poses fused (fuse_poses)
+    second = None
+    if p.get("extrinsics_second"):
+        calib2_path = repo_path(p.extrinsics_second)
+        calib2 = json.loads(calib2_path.read_text())
+        serial2 = calib2.get("camera_serial")
+        if serial2 is None or serial2 == serial:
+            raise SystemExit(f"[perception] {calib2_path.name}: camera_serial {serial2}, it must be another camera")
+        cam2 = RealSense(serial=serial2, width=p.camera_width, height=p.camera_height, fps=p.camera_fps)
+        cam2.start()
+        second = {"cam": cam2, "K": cam2.K(), "T_base_cam": np.asarray(calib2["T_base_cam"], dtype=float),
+                  "name": calib2_path.name}
+        print(f"[perception] second camera {cam2.name} {cam2.serial}, extrinsics {calib2_path.name}; "
+              f"poses fused (disagreement > {p.fuse_max_mm:.0f} mm / {p.fuse_max_deg:.0f} deg: the first camera's)",
+              flush=True)
     parallel = p.parallel_track and len(names) > 1
     ests = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=parallel)
+    if second is not None:
+        second["ests"] = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=False)
     tracker = ParallelTracker(ests) if parallel else None
     stop_frames = threading.Event()
     if p.frame_stream:
@@ -160,7 +177,16 @@ def track_camera(cfg, pub) -> None:
             t0 = time.time()
             T_cam_last[i] = est.register(K=K, rgb=rgb, depth=depth, ob_mask=mask, iteration=p.register_iters)
             print(f"[perception] {name} registered in {time.time() - t0:.2f} s.", flush=True)
-        print(f"[perception] tracking{' in parallel' if parallel else ''}. Ctrl-C stops.", flush=True)
+            if second is not None:
+                print(f"[perception] {name}, SECOND camera ({second['name']}): click 4 corners of a box around it.",
+                      flush=True)
+                rgb2, depth2, _ = second["cam"].latest_rgbd()
+                second["ests"][i].register(K=second["K"], rgb=rgb2, depth=depth2, ob_mask=select_mask(rgb2),
+                                           iteration=p.register_iters)
+                print(f"[perception] {name} registered on the second camera.", flush=True)
+        print(f"[perception] tracking{' in parallel' if parallel else ''}"
+              f"{' with both cameras' if second is not None else ''}. Ctrl-C stops.", flush=True)
+        fuse_stats = {"n": 0, "fallback": 0, "dpos": [], "dang": []}
 
         # 2. track every new frame
         seq, last_t, n, t_print, t_image, track_s = 0, t, 0, time.time(), 0.0, 0.0
@@ -175,8 +201,13 @@ def track_camera(cfg, pub) -> None:
                 T_cam_last = tracker.track(rgb, depth, K, p.track_iters)
             else:
                 T_cam_last = [est.track_one(rgb=rgb, depth=depth, K=K, iteration=p.track_iters) for est in ests]
-            track_s += time.perf_counter() - t0
             T_base_objs = [T_base_cam @ T for T in T_cam_last]
+            if second is not None:
+                rgb2, depth2, _t2 = second["cam"].latest_rgbd()
+                T2 = [second["T_base_cam"] @ est.track_one(rgb=rgb2, depth=depth2, K=second["K"], iteration=p.track_iters)
+                      for est in second["ests"]]
+                T_base_objs = [fuse_poses(A, B, p.fuse_max_mm, p.fuse_max_deg, fuse_stats) for A, B in zip(T_base_objs, T2)]
+            track_s += time.perf_counter() - t0
             pos = np.array([T[:3, 3] for T in T_base_objs])
             send_object_poses(pub, seq, t, names, pos, np.array([matrix_to_quat_wxyz(T[:3, :3]) for T in T_base_objs]))
             seq += 1
@@ -188,12 +219,42 @@ def track_camera(cfg, pub) -> None:
             if time.time() - t_print > 5.0:
                 print(f"[perception] {n / (time.time() - t_print):.1f} Hz, track {1000 * track_s / n:.1f} ms/frame, "
                       f"pos {np.round(pos, 3).tolist()}, latency {1000 * (time.time() - t):.0f} ms", flush=True)
+                if second is not None and fuse_stats["n"]:
+                    d = np.array(fuse_stats["dpos"])
+                    print(f"[perception] cameras: second - first {np.round(1000 * d.mean(0), 1).tolist()} mm (mean), "
+                          f"{np.median(fuse_stats['dang']):.1f} deg; fallbacks {fuse_stats['fallback']}/{fuse_stats['n']}",
+                          flush=True)
+                    fuse_stats.update(n=0, fallback=0, dpos=[], dang=[])
                 n, t_print, track_s = 0, time.time(), 0.0
     finally:
         if tracker is not None:
             tracker.close()
         stop_frames.set()
         cam.stop()
+        if second is not None:
+            second["cam"].stop()
+
+
+def fuse_poses(A: np.ndarray, B: np.ndarray, max_mm: float, max_deg: float, stats: dict) -> np.ndarray:
+    """Two cameras' T_base_obj -> one: position averaged, rotation the mean of the two (B's quaternion sign matched
+    to A's). If they disagree by more than max_mm or max_deg (a wrong or flipped track on one camera), A alone."""
+    qa, qb = matrix_to_quat_wxyz(A[:3, :3]), matrix_to_quat_wxyz(B[:3, :3])
+    if qa @ qb < 0:
+        qb = -qb
+    dpos = B[:3, 3] - A[:3, 3]
+    dang = np.degrees(2 * np.arccos(np.clip(abs(qa @ qb), 0.0, 1.0)))
+    stats["n"] += 1
+    stats["dpos"].append(dpos)
+    stats["dang"].append(dang)
+    if np.linalg.norm(dpos) * 1000 > max_mm or dang > max_deg:
+        stats["fallback"] += 1
+        return A
+    q = (qa + qb) / np.linalg.norm(qa + qb)
+    from scipy.spatial.transform import Rotation
+    T = np.eye(4)
+    T[:3, :3] = Rotation.from_quat([q[1], q[2], q[3], q[0]]).as_matrix()
+    T[:3, 3] = 0.5 * (A[:3, 3] + B[:3, 3])
+    return T
 
 
 class ParallelTracker:

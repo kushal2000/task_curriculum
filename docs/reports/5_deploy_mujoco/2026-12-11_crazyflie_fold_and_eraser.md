@@ -147,3 +147,14 @@ bounds (training: object / table friction 0.5, fingertips 1.5).
   home; `policy_tvp.py` sends `policy_done` too), `on_interrupt: home` (Ctrl-C: the hand lets go where it is, the arm
   goes home, then stop; run.py waits up to 30 s). Not after a safety trip. `go_home` skips the arm when it is already
   within 0.2° (ruckig rejects a zero-length move).
+- **Two-camera FoundationPose** (`deploy/nodes/perception.py`, `perception.extrinsics_second`, on by default in the
+  SimToolReal config with `right_camera_nov14.json`): FoundationPose on both D415s (one box click per camera), the
+  base-frame poses fused (position mean, rotation mean; disagreement > `fuse_max_mm` 20 / `fuse_max_deg` 20: the
+  left camera's alone), the cameras' offset and the fallback count printed every 5 s. At rest: 0.47 mm / 0.50° per
+  step and 0.20–0.26 mm std at 44 Hz (one camera: 0.71 mm per step, 60 Hz). `perception.extrinsics_second=null`: one
+  camera. Offline replay (tinyvp) showed pose jitter is not what separates the student from the teacher on real states.
+- **Zero-shot only**: real runs are evaluation, never training data (decided 2026-12-16). `deploy/simtoolreal/dag_run.sh
+  <NN>` runs the student with the teacher in shadow and keeps its per-step data and trace (refuses to overwrite); the
+  held-out real traces are on CSAIL `tvp_fold/out/real/` (`trace_shadow{1,2}`, `ep_real_01` / `trace_real_01`:
+  both goals in 11.4 s).
+- `policy_tvp.py` sends `goal_pose` in the mesh frame (display only: drawn lying flat, centred on the goal).

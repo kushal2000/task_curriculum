@@ -59,7 +59,7 @@ from deploy.utils.config import load_config, object_names, repo_path  # noqa: E4
 from deploy.utils.link import age, open_publisher, open_subscriber, recv_latest, send  # noqa: E402
 from deploy.utils.observation import build_keypoints_obs, keypoint_distance  # noqa: E402
 from deploy.utils.policy_net import OBJECT_LOST_BELOW_TABLE, action_to_targets, wait_step  # noqa: E402
-from deploy.utils.quat import quat_apply, quat_mul  # noqa: E402
+from deploy.utils.quat import quat_apply, quat_conj, quat_mul  # noqa: E402
 from deploy.utils.robot_model import load_robot_model  # noqa: E402
 from deploy.utils.spec import base_to_env, env_to_base, load_spec  # noqa: E402
 
@@ -461,7 +461,11 @@ def main() -> None:
             prev = targets
             now = time.time()
             send(pub, "joint_target", {"seq": step, "t": now, "targets": targets})
-            gpb, gqb = env_to_base(spec, gp, gq)
+            # goal_pose is drawn with the deploy mesh (its frame, its off-centre origin), as perception's object_pose:
+            # the training-frame box goal turned back into the mesh frame (the inverse of eraser_env). Display only:
+            # the goal test above stays in the training frame.
+            q_goal_mesh = quat_mul(gq, quat_conj(Q_MESH_TRAIN))
+            gpb, gqb = env_to_base(spec, gp - quat_apply(q_goal_mesh, centre_mesh), q_goal_mesh)
             send(pub, "goal_pose", {"seq": step, "t": now, "pos": gpb, "quat_wxyz": gqb, "goal_index": goal_i})
             t_next = wait_step(t_next, dt, step)
             step += 1
