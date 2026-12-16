@@ -104,8 +104,8 @@ robot:
       mesh: deploy/simtoolreal/objects/flat_eraser/flat_eraser.obj   # its frame = the body's = perception's
       pose: [0.012, -0.500, 0.343, 0.699, 0.699, 0.115, 0.101]   # base frame, x y z qw qx qy qz: where the real
                             #   one lay on 2026-12-11 (x, y, on its broad face): 1.4 cm half-thickness + 2 mm above the foam top
-      mass: 0.07            # kg (the DexToolBench eraser, record_lift.py)
-      friction: 0.8         # against the foam, the table, the arm
+      mass: 0.07            # kg: training's (Play density 400 kg/m^3). The REAL eraser weighs 0.011 (2026-12-16): 0.011 for it
+      friction: 0.8         # against the foam, the table, the arm (the real eraser's is low, not measured; training: 0.5)
       fingertip_friction: 1.5   # fingertips on it: nov8_friction1p5_dr's training value
       solref: null          # its contacts' MuJoCo solref, e.g. [0.005, 1.0] (stiffer); null: MuJoCo's soft default [0.02, 1]
       tip_solref: null      # the fingertips' contact solref; null: the hand model's

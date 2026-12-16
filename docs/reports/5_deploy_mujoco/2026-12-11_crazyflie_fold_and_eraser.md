@@ -168,3 +168,12 @@ bounds (training: object / table friction 0.5, fingertips 1.5).
   no worse), the teacher first. MuJoCo, 60 starts: teacher both goals 62 % / placed 28 %, student 48 % / 27 %.
   tinyvp's open-loop check: the sim hand matches the real one in free space (arm 0.13–0.19°, hand 0.8–1.1° rms); the
   differences start at contact.
+- **The real eraser weighs 11 g** (measured 2026-12-16) and has low friction (not measured). Isaac Play training gives
+  eraser cuboids `handle_density` 400 kg/m^3 (`generate_objects.py`), about 70 g at this size, with no mass DR
+  (`set_masses` fails in this Isaac Lab) and no friction DR in nov8 (object 0.5, fingertip 1.5); the MuJoCo deploy
+  sim uses 70 g and 0.8 (`robot.sim.object.mass=0.011` for the real one). So the teacher never saw an object this
+  light; that may explain the sim teacher's in-hand rotations and the real placements sliding 6–9 cm on release.
+  Next (tinyvp): MuJoCo teacher eval at 11 g / friction ~0.4, the Isaac eraser's density set to ~63 kg/m^3 (or a
+  spread) for the teacher fine-tune, contact DR around the real values (mass 8–20 g, friction 0.2–0.6).
+- `tinyvp`'s release fix (`TVP_RELEASE=lift`, policy_tvp.py sha256 `a926d4c7…`, on CSAIL only until a checkpoint
+  passes the gate): lower 8 mm, open over 1 s with the arm holding, lift 7 cm straight up, settle, score, home.
