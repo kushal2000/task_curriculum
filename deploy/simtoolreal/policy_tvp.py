@@ -240,6 +240,8 @@ def student_prop(obs: np.ndarray, obj_rot: bool = False) -> np.ndarray:
 def main() -> None:
     torch.set_num_threads(1)
     cfg = load_config(path=HERE / "config.yaml")
+    if os.environ.get("TVP_REPLAY") and cfg.robot.arm != "sim":
+        raise SystemExit("[policy_tvp] TVP_REPLAY is sim only (robot.arm=sim): it sends recorded targets with no feedback")
     pub = open_publisher(cfg.bus.policy_port)
     spec = load_spec(repo_path(cfg.spec_path))
     model = load_robot_model(spec)
@@ -364,6 +366,11 @@ def main() -> None:
     step_lim = 0.9 * np.radians(np.r_[np.full(spec["num_arm_joints"], rc.max_target_step_arm_deg),
                                       np.full(len(prev) - spec["num_arm_joints"], rc.max_target_step_hand_deg)])
     n_clamped = 0
+    replay = None
+    if os.environ.get("TVP_REPLAY"):   # open loop: send the targets a recorded trace sent (its x's prev targets), in order
+        _r = np.load(os.environ["TVP_REPLAY"])
+        replay = (mu[54:81] + sd[54:81] * _r["x"][1:, 54:81]).astype(np.float64)
+        print(f"[policy_tvp] replaying {len(replay)} recorded targets from {os.environ['TVP_REPLAY']}", flush=True)
     send(pub, "joint_target", {"seq": -1, "t": time.time(), "targets": prev})
     time.sleep(dt)
     t_next = time.perf_counter()
@@ -454,6 +461,11 @@ def main() -> None:
             if dump is not None and step % 10 == 0 and len(dump) < 400:
                 dump.append(img)
             targets = action_to_targets(spec, prev, a[0].numpy().astype(np.float64))
+            if replay is not None:
+                if step >= len(replay):
+                    result = "replay done"
+                    break
+                targets = replay[step].copy()
             d_t = targets - prev
             if (np.abs(d_t) > step_lim).any():
                 n_clamped += 1
@@ -461,10 +473,7 @@ def main() -> None:
             prev = targets
             now = time.time()
             send(pub, "joint_target", {"seq": step, "t": now, "targets": targets})
-            # goal_pose is drawn with the deploy mesh (its frame, its off-centre origin), as perception's object_pose:
-            # the training-frame box goal turned back into the mesh frame (the inverse of eraser_env). Display only:
-            # the goal test above stays in the training frame.
-            q_goal_mesh = quat_mul(gq, quat_conj(Q_MESH_TRAIN))
+            q_goal_mesh = quat_mul(gq, quat_conj(Q_MESH_TRAIN))   # display: the goal in the deploy mesh's frame
             gpb, gqb = env_to_base(spec, gp - quat_apply(q_goal_mesh, centre_mesh), q_goal_mesh)
             send(pub, "goal_pose", {"seq": step, "t": now, "pos": gpb, "quat_wxyz": gqb, "goal_index": goal_i})
             t_next = wait_step(t_next, dt, step)

@@ -158,3 +158,13 @@ bounds (training: object / table friction 0.5, fingertips 1.5).
   held-out real traces are on CSAIL `tvp_fold/out/real/` (`trace_shadow{1,2}`, `ep_real_01` / `trace_real_01`:
   both goals in 11.4 s).
 - `policy_tvp.py` sends `goal_pose` in the mesh frame (display only: drawn lying flat, centred on the goal).
+- **Evaluation protocol** (2026-12-16): the 10 fixed eraser start spots are `deploy/simtoolreal/checks/eval_starts.py`
+  (`eval_starts.py NN` with perception running says how to move / turn the eraser onto spot NN). Success stays
+  training's strict test (1 cm x keypoint_scale 1.5, 10 steps; Kushal's Nov 9 runs used the same); report also the
+  best distance per goal. `policy_tvp.py` (sha256 `9539f224…`) adds `TVP_REPLAY` (open-loop replay of a trace's
+  targets, refused unless `robot.arm=sim`).
+- **Sim first**: no more real runs until a checkpoint passes a MuJoCo deploy-sim gate (proposed: >= 60 fixed starts
+  with realistic perception noise and lag, both goals >= 85-90 %, placed >= 70 %, no trips, held-out real replay gap
+  no worse), the teacher first. MuJoCo, 60 starts: teacher both goals 62 % / placed 28 %, student 48 % / 27 %.
+  tinyvp's open-loop check: the sim hand matches the real one in free space (arm 0.13–0.19°, hand 0.8–1.1° rms); the
+  differences start at contact.
