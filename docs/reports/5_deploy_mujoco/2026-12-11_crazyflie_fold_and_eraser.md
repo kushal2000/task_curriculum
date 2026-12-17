@@ -122,8 +122,8 @@ bounds (training: object / table friction 0.5, fingertips 1.5).
 
 - **Student**: `deploy/simtoolreal/policy/tvp_student/student_last.pth` (sha256 `a813ebf4…`, from CSAIL
   `tvp_fold/out/dag_r2_ft/`: DAgger round 2 in the MuJoCo deploy sim of the eraser distillation of
-  `nov8_friction1p5_dr`), run in float on the robot PC by `deploy/simtoolreal/policy_tvp.py` (from the tinyvp
-  session, sha256 `4158a48b…`) through `run_tvp.py`. Task: lift the eraser 10 cm at base (0.12, −0.51), set it down
+  `nov8_friction1p5_dr`), run in float on the robot PC by `deploy/simtoolreal/policy_tvp.py` (sha256
+  `4158a48b…`) through `run_tvp.py`. Task: lift the eraser 10 cm at base (0.12, −0.51), set it down
   at (−0.12, −0.51), open the hand. Its image is ray-cast from FoundationPose's eraser pose (not camera pixels).
   Needs from CSAIL `tvp_fold/`: `src` (`TVP_SRC`), `tinyvp_v2/src` (`TVP_TINYVP`), `pylib` (`TVP_PYLIB`), and for the
   teacher `pylib_rlg` (`TVP_PYLIB_RLG`).
@@ -152,7 +152,7 @@ bounds (training: object / table friction 0.5, fingertips 1.5).
   base-frame poses fused (position mean, rotation mean; disagreement > `fuse_max_mm` 20 / `fuse_max_deg` 20: the
   left camera's alone), the cameras' offset and the fallback count printed every 5 s. At rest: 0.47 mm / 0.50° per
   step and 0.20–0.26 mm std at 44 Hz (one camera: 0.71 mm per step, 60 Hz). `perception.extrinsics_second=null`: one
-  camera. Offline replay (tinyvp) showed pose jitter is not what separates the student from the teacher on real states.
+  camera. Offline replay showed pose jitter is not what separates the student from the teacher on real states.
 - **Zero-shot only**: real runs are evaluation, never training data (decided 2026-12-16). `deploy/simtoolreal/dag_run.sh
   <NN>` runs the student with the teacher in shadow and keeps its per-step data and trace (refuses to overwrite); the
   held-out real traces are on CSAIL `tvp_fold/out/real/` (`trace_shadow{1,2}`, `ep_real_01` / `trace_real_01`:
@@ -166,14 +166,14 @@ bounds (training: object / table friction 0.5, fingertips 1.5).
 - **Sim first**: no more real runs until a checkpoint passes a MuJoCo deploy-sim gate (proposed: >= 60 fixed starts
   with realistic perception noise and lag, both goals >= 85-90 %, placed >= 70 %, no trips, held-out real replay gap
   no worse), the teacher first. MuJoCo, 60 starts: teacher both goals 62 % / placed 28 %, student 48 % / 27 %.
-  tinyvp's open-loop check: the sim hand matches the real one in free space (arm 0.13–0.19°, hand 0.8–1.1° rms); the
+  An open-loop check: the sim hand matches the real one in free space (arm 0.13–0.19°, hand 0.8–1.1° rms); the
   differences start at contact.
 - **The real eraser weighs 11 g** (measured 2026-12-16) and has low friction (not measured). Isaac Play training gives
   eraser cuboids `handle_density` 400 kg/m^3 (`generate_objects.py`), about 70 g at this size, with no mass DR
   (`set_masses` fails in this Isaac Lab) and no friction DR in nov8 (object 0.5, fingertip 1.5); the MuJoCo deploy
   sim uses 70 g and 0.8 (`robot.sim.object.mass=0.011` for the real one). So the teacher never saw an object this
   light; that may explain the sim teacher's in-hand rotations and the real placements sliding 6–9 cm on release.
-  Next (tinyvp): MuJoCo teacher eval at 11 g / friction ~0.4, the Isaac eraser's density set to ~63 kg/m^3 (or a
+  Next: MuJoCo teacher eval at 11 g / friction ~0.4, the Isaac eraser's density set to ~63 kg/m^3 (or a
   spread) for the teacher fine-tune, contact DR around the real values (mass 8–20 g, friction 0.2–0.6).
-- `tinyvp`'s release fix (`TVP_RELEASE=lift`, policy_tvp.py sha256 `a926d4c7…`, on CSAIL only until a checkpoint
+- A revised release (`TVP_RELEASE=lift`, policy_tvp.py sha256 `a926d4c7…`, on CSAIL only until a checkpoint
   passes the gate): lower 8 mm, open over 1 s with the arm holding, lift 7 cm straight up, settle, score, home.

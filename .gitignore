@@ -1,4 +1,4 @@
-# Claude Code session files
+# local tool state, not for git
 .claude/
 
 # Python

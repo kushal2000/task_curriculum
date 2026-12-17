@@ -136,5 +136,5 @@ Two-camera fusion (`right_camera_nov30_4pm.json`) and click-free startup (`auto_
 ## Context (why this matters now)
 
 The SimToolReal eraser policies (teacher `pretrained_policy/nov8_friction1p5_dr.pth`, TinyVP student) are being improved
-in simulation by another session. No robot runs are planned until a checkpoint passes a simulation gate, so there's time to get
+in simulation separately. No robot runs are planned until a checkpoint passes a simulation gate, so there's time to get
 perception right. When robot runs resume, the hand covers the eraser during the grasp, which is exactly where one camera is weakest.

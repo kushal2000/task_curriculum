@@ -15,8 +15,7 @@ run recipe changes them. Organized into sectioned sub-configclasses:
     domain_randomization    → DomainRandomizationCfg
 
 Values match the legacy isaacgymenvs/cfg/task/Play.yaml defaults with
-the following deliberate deviations (see plan file
-.claude/plans/we-are-currently-in-twinkling-bengio.md):
+the following deliberate deviations:
 
   - `controlFrequencyInv` removed; Isaac Lab's `decimation=2` + `sim.dt=1/120`
     yields the same 60 Hz policy / 120 Hz physics as legacy `dt=1/60 +
