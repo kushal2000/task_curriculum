@@ -1,7 +1,7 @@
 # Real-to-Sim 3D Deformable Objects (Wool Beanie & Green Washcloth) + Firm Foam Backing
 
 **Date:** 2026-12-09  
-**Branch:** `khai/dev` (commits `b1b61d9d`, `fcff3149`)  
+**Branch:** `khai/dev` (commits `4e2ea0ea`, `c3369c6f`)  
 **Policy tested:** `deploy/rigid2deform/policy/pc/stage4_sixfamilies/intersect_from_v18_seg7_ep11700.pth` (`mode=pc_goal`, zero-shot)  
 **Cameras used:** Dual RealSense D415 (`left: 821312062243`, `right: 143122065292`) with FoundationStereo (`fs_11-33-40_384x512_it4_md128.plan`) and calibrated extrinsics (`left_camera_nov7.json`, `right_camera_nov14.json`)
 
@@ -89,7 +89,7 @@ To model the real firm black EVA foam pad without letting fingers sink 15–20 m
 
 ## 5. Offline Laptop Replay Setup & Launch Commands
 
-All runtime assets (policy checkpoint + JSON, robot URDF/meshes/surface samples, hand sysid fit, camera extrinsics `left_camera_nov7.json` / `right_camera_nov14.json`, and both 3D scans) are committed on `origin/khai/dev` (`fcff3149`).
+All runtime assets (policy checkpoint + JSON, robot URDF/meshes/surface samples, hand sysid fit, camera extrinsics `left_camera_nov7.json` / `right_camera_nov14.json`, and both 3D scans) are committed on `origin/khai/dev` (`c3369c6f`).
 
 ```bash
 git pull origin khai/dev

@@ -1,6 +1,6 @@
 # Local Training Setup & RL Pipeline Guide (`kushal` Workstation)
 
-*Audited 2026-12-09 on workstation `kushal` against `/home/kushal/task_curriculum` (`khai/dev` @ `3701e26b`), `/home/kushal/task_curriculum_train` (detached @ `a4f27262`), and `origin/kushal/2026-12-03_finalize_sim_experiments` (`76d5f9eb`).*
+*Audited 2026-12-09 on workstation `kushal` against `/home/kushal/task_curriculum` (`khai/dev` @ `1bab8af6`), `/home/kushal/task_curriculum_train` (detached @ `a4f27262`), and `origin/kushal/2026-12-03_finalize_sim_experiments` (`76d5f9eb`).*
 
 ---
 
@@ -17,7 +17,7 @@
 
 | Path | Git Branch / State | Purpose |
 |---|---|---|
-| `/home/kushal/task_curriculum` | `khai/dev` (`3701e26b`) | Main repo: real-robot deploy, MuJoCo real2sim (`deploy/rigid2deform/`), Newton VBD venv (`.venv_isaaclab3`), deploy venv (`.venv_deploy`), local checkpoints. |
+| `/home/kushal/task_curriculum` | `khai/dev` (`1bab8af6`) | Main repo: real-robot deploy, MuJoCo real2sim (`deploy/rigid2deform/`), Newton VBD venv (`.venv_isaaclab3`), deploy venv (`.venv_deploy`), local checkpoints. |
 | `/home/kushal/task_curriculum_train` | Git worktree of `task_curriculum`, detached HEAD `a4f27262` (Nov 20, 2026) | **Holds the working RTX 5090 PhysX venv (`.venv_isaacsim`)!** Used for local PhysX testing/training in Nov 2026. |
 | `/home/kushal/isaac_newton` | `2026-08-14-deformable-exploration` | Earlier Isaac Lab 3.0 / Newton checkout. **Note:** `task_curriculum/.venv_isaaclab3` editable-imports `isaaclab` and `rl_games` from here (see §2). |
 | `/home/kushal/simtoolreal` | `main` | Upstream SimToolReal reference repo. |
@@ -75,7 +75,7 @@ The active local branch `khai/dev` and the latest cluster RL training branch div
 
 ```text
 7e772652 (2026-11-25: 2vert+hinge & 2flaps+hinge shape groups)
- ├── khai/dev (3701e26b, 2026-12-09)
+ ├── khai/dev (1bab8af6, 2026-12-09)
  │     • Real-robot deploy stack, FoundationStereo dual-cam pc_node,
  │       MuJoCo 3.17 deformable cloth + firm foam + 3D scanned beanie/washcloth
  │     • Stage-4 checkpoint tracked: deploy/rigid2deform/policy/pc/stage4_sixfamilies/intersect_from_v18_seg7_ep11700.pth
