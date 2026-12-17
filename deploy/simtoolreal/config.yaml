@@ -25,6 +25,7 @@ bus:
   joint_state_port: 5561    # robot.py -> joint_state
   policy_port: 5562         # policy.py -> joint_target, goal_pose
   camera_frame_port: 5563   # perception.py -> camera_frame (every camera frame, raw, for the recorder)
+  camera_depth_port: 5564   # perception.py -> camera_depth (every depth frame, aligned to color, for a depth-image policy)
 
 # ----------------------------------------------------------------------------------------- run
 # run.py: robot.py in robot.mode, + viewer.py / recorder.py, + policy.py in policy mode
@@ -216,6 +217,8 @@ perception:
   image_hz: 10.0            # camera_image for the viewer (JPEG); 0 = off
   image_jpeg_quality: 80
   frame_stream: true        # also send every camera frame raw (camera_frame) for recorder.py record.camera
+  depth_stream: false       # also send every depth frame (camera_depth, uint16 mm, aligned to color, with K) for
+                            #   policy_tvp.py TVP_IMAGE=real (the TinyVP student on the D415's depth)
 
   # fake: [x, y, z, qw, qx, qy, qz] in the robot base frame. Default: lying flat at the training
   # table's centre (env (0, 0.29), top z 0.28 + half of 5 cm).

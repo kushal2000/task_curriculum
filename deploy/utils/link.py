@@ -75,6 +75,7 @@ TOPIC_PORTS = {"joint_state": "joint_state_port", "joint_target": "policy_port",
 # send_cloud / recv_cloud), not "<topic> <json>". A config without point_cloud_port has no cloud.
 FRAME_TOPIC, FRAME_PORT = "camera_frame", "camera_frame_port"
 CLOUD_TOPIC, CLOUD_PORT = "point_cloud", "point_cloud_port"
+DEPTH_TOPIC, DEPTH_PORT = "camera_depth", "camera_depth_port"
 
 
 class _DropWhenGone:
@@ -132,6 +133,28 @@ def send_frame(sock: zmq.Socket, seq: int, t: float, rgb: np.ndarray) -> None:
     h, w = rgb.shape[:2]
     header = json.dumps({"seq": seq, "t": t, "width": w, "height": h}).encode()
     sock.send_multipart([f"{FRAME_TOPIC} ".encode(), header, np.ascontiguousarray(rgb, np.uint8)], copy=False)
+
+
+def send_depth(sock: zmq.Socket, seq: int, t: float, depth_m: np.ndarray, K: np.ndarray) -> None:
+    """One depth frame: [b"camera_depth ", json {seq, t, width, height, K (3x3, row-major)}, uint16 mm, 0 = no
+    return]. Never waits."""
+    h, w = depth_m.shape[:2]
+    mm = np.clip(np.nan_to_num(depth_m, nan=0.0) * 1000.0, 0, 65535).astype(np.uint16)
+    header = json.dumps({"seq": seq, "t": t, "width": w, "height": h, "K": np.asarray(K, float).ravel().tolist()}).encode()
+    sock.send_multipart([f"{DEPTH_TOPIC} ".encode(), header, np.ascontiguousarray(mm)], copy=False)
+
+
+def recv_depth_latest(sock: zmq.Socket) -> tuple[dict, np.ndarray] | None:
+    """The newest queued depth frame without waiting: (header, depth (H, W) float32 m, 0 = no return), or None.
+    Subscribe with open_subscriber(host, port, DEPTH_TOPIC, latest_only=False) (CONFLATE drops multipart parts)."""
+    out = None
+    while True:
+        try:
+            _, header, data = sock.recv_multipart(zmq.NOBLOCK)
+        except zmq.Again:
+            return out
+        header = json.loads(header)
+        out = header, np.frombuffer(data, np.uint16).reshape(header["height"], header["width"]).astype(np.float32) / 1000.0
 
 
 def recv_frame(sock: zmq.Socket) -> tuple[dict, np.ndarray] | None:

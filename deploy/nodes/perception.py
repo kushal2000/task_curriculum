@@ -47,7 +47,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # repo root, for deploy.*
 from deploy.utils.config import load_config, object_meshes, object_names, repo_path                      # noqa: E402
-from deploy.utils.link import FRAME_PORT, encode_jpeg, open_publisher, send, send_frame, send_object_poses   # noqa: E402
+from deploy.utils.link import DEPTH_PORT, FRAME_PORT, encode_jpeg, open_publisher, send, send_frame, send_object_poses   # noqa: E402
 
 
 def publish_fake(cfg, pub) -> None:
@@ -190,6 +190,8 @@ def track_camera(cfg, pub) -> None:
 
     if p.frame_stream:
         threading.Thread(target=stream_frames, args=(cam, cfg.bus[FRAME_PORT], stop_frames), daemon=True).start()
+    if p.get("depth_stream"):
+        threading.Thread(target=stream_depth, args=(cam, cfg.bus[DEPTH_PORT], K, stop_frames), daemon=True).start()
     try:
         # 1. register on the first frame (and fit each camera's foam pad plane for automatic recovery)
         T_cam_last = [None] * len(names)   # each object's newest T_cam_obj
@@ -890,6 +892,21 @@ def stream_frames(cam, port: int, stop: threading.Event) -> None:
             continue
         last_t = t
         send_frame(pub, seq, t, rgb)
+        seq += 1
+
+
+def stream_depth(cam, port: int, K: np.ndarray, stop: threading.Event) -> None:
+    """Every new depth frame (aligned to color) -> camera_depth (uint16 mm, with K), until stop."""
+    from deploy.utils.link import send_depth
+    pub = open_publisher(port)
+    seq, last_t = 0, None
+    while not stop.is_set():
+        _rgb, depth, t = cam.latest_rgbd()
+        if t == last_t:
+            time.sleep(0.002)
+            continue
+        last_t = t
+        send_depth(pub, seq, t, depth, K)
         seq += 1
 
 
