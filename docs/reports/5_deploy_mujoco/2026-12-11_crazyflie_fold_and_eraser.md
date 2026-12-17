@@ -1,7 +1,7 @@
 # 2026-12-11: TinyVP fold on the Crazyflie STM32, and the SimToolReal eraser on the real robot and in the MuJoCo deploy sim
 
 Robot PC (the lab workstation), Flexiv Rizon 4s `Rizon4s-063533` + right Wuji Hand 2 `WH2KA01260825022`, two D415s.
-Branch `khai/dev` (commits `618e02a2` … this one). Everything needed to redo the day is in git, on CSAIL, or listed
+Branch `khai/dev` (commits `69dc6262` … this one). Everything needed to redo the day is in git, on CSAIL, or listed
 below as a machine setup step.
 
 ## Results
