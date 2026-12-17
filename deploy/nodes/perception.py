@@ -88,7 +88,7 @@ def track_camera(cfg, pub) -> None:
     K = cam.K()  # intrinsics
     print(f"[perception] {cam.name} {cam.serial}, {p.camera_width}x{p.camera_height} at {p.camera_fps} fps, "
           f"extrinsics {calib_path.name}, meshes {[m.name for m in mesh_paths]}", flush=True)
-    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the two poses fused (fuse_poses)
+    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the two poses fused (PoseFuser)
     second = None
     if p.get("extrinsics_second"):
         calib2_path = repo_path(p.extrinsics_second)
@@ -101,7 +101,7 @@ def track_camera(cfg, pub) -> None:
         second = {"cam": cam2, "K": cam2.K(), "T_base_cam": np.asarray(calib2["T_base_cam"], dtype=float),
                   "name": calib2_path.name}
         print(f"[perception] second camera {cam2.name} {cam2.serial}, extrinsics {calib2_path.name}; "
-              f"poses fused (disagreement > {p.fuse_max_mm:.0f} mm / {p.fuse_max_deg:.0f} deg: the first camera's)",
+              f"poses fused (PoseFuser: learned offset, jump-weighted blend, lost-tracker restart)",
               flush=True)
     parallel = p.parallel_track and len(names) > 1
     ests = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=parallel)
@@ -109,6 +109,7 @@ def track_camera(cfg, pub) -> None:
         second["ests"] = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=False)
     tracker = ParallelTracker(ests) if parallel else None
     stop_frames = threading.Event()
+    debug = DebugRecorder(repo_path(p.debug_dir), names, mesh_paths, p.camera_fps) if p.get("debug_dir") else None
     if p.frame_stream:
         threading.Thread(target=stream_frames, args=(cam, cfg.bus[FRAME_PORT], stop_frames), daemon=True).start()
     try:
@@ -131,7 +132,8 @@ def track_camera(cfg, pub) -> None:
                 print(f"[perception] {name} registered on the second camera.", flush=True)
         print(f"[perception] tracking{' in parallel' if parallel else ''}"
               f"{' with both cameras' if second is not None else ''}. Ctrl-C stops.", flush=True)
-        fuse_stats = {"n": 0, "fallback": 0, "dpos": [], "dang": []}
+        fuser = (PoseFuser(len(names), p.fuse_sigma_mm, p.fuse_lost_mm, p.fuse_lost_deg, p.fuse_lost_frames)
+                 if second is not None else None)
 
         # 2. track every new frame
         seq, last_t, n, t_print, t_image, track_s = 0, t, 0, time.time(), 0.0, 0.0
@@ -147,11 +149,31 @@ def track_camera(cfg, pub) -> None:
             else:
                 T_cam_last = [est.track_one(rgb=rgb, depth=depth, K=K, iteration=p.track_iters) for est in ests]
             T_base_objs = [T_base_cam @ T for T in T_cam_last]
+            base1, T2, T2_cam, _t2, w2 = T_base_objs, None, None, None, None
             if second is not None:
                 rgb2, depth2, _t2 = second["cam"].latest_rgbd()
-                T2 = [second["T_base_cam"] @ est.track_one(rgb=rgb2, depth=depth2, K=second["K"], iteration=p.track_iters)
-                      for est in second["ests"]]
-                T_base_objs = [fuse_poses(A, B, p.fuse_max_mm, p.fuse_max_deg, fuse_stats) for A, B in zip(T_base_objs, T2)]
+                T2_cam = [est.track_one(rgb=rgb2, depth=depth2, K=second["K"], iteration=p.track_iters)
+                          for est in second["ests"]]
+                T2 = [second["T_base_cam"] @ T for T in T2_cam]
+                fused = []
+                for i, (A, B) in enumerate(zip(T_base_objs, T2)):
+                    F, lost = fuser.fuse(i, A, B)
+                    fused.append(F)
+                    if lost is not None:   # restart that camera's tracker from the other's pose
+                        T_base_cam_lost = T_base_cam if lost == 0 else second["T_base_cam"]
+                        est = ests[i] if lost == 0 else second["ests"][i]
+                        restart_tracker(est, np.linalg.inv(T_base_cam_lost) @ fuser.restart_pose(i, lost))
+                        print(f"[perception] {names[i]}: the {('first', 'second')[lost]} camera lost it "
+                              f"(disagreed > {p.fuse_lost_mm:.0f} mm / {p.fuse_lost_deg:.0f} deg for "
+                              f"{p.fuse_lost_frames} frames): its tracker restarted from the other's pose", flush=True)
+                w2 = fuser.stats["w2"][-len(T2):]
+                T_base_objs = fused
+            if debug is not None:
+                inv1 = np.linalg.inv(T_base_cam)
+                debug.put({"t": t, "t2": _t2, "base1": base1, "base2": T2, "fused": T_base_objs,
+                           "w2": w2,
+                           "cam1": (rgb, K, T_cam_last, [inv1 @ T for T in T_base_objs] if second is not None else None),
+                           "cam2": (rgb2, second["K"], T2_cam, None) if second is not None else None})
             track_s += time.perf_counter() - t0
             pos = np.array([T[:3, 3] for T in T_base_objs])
             send_object_poses(pub, seq, t, names, pos, np.array([matrix_to_quat_wxyz(T[:3, :3]) for T in T_base_objs]))
@@ -164,14 +186,13 @@ def track_camera(cfg, pub) -> None:
             if time.time() - t_print > 5.0:
                 print(f"[perception] {n / (time.time() - t_print):.1f} Hz, track {1000 * track_s / n:.1f} ms/frame, "
                       f"pos {np.round(pos, 3).tolist()}, latency {1000 * (time.time() - t):.0f} ms", flush=True)
-                if second is not None and fuse_stats["n"]:
-                    d = np.array(fuse_stats["dpos"])
-                    print(f"[perception] cameras: second - first {np.round(1000 * d.mean(0), 1).tolist()} mm (mean), "
-                          f"{np.median(fuse_stats['dang']):.1f} deg; fallbacks {fuse_stats['fallback']}/{fuse_stats['n']}",
-                          flush=True)
-                    fuse_stats.update(n=0, fallback=0, dpos=[], dang=[])
+                msg = fuser.report() if fuser is not None else ""
+                if msg:
+                    print(f"[perception] {msg}", flush=True)
                 n, t_print, track_s = 0, time.time(), 0.0
     finally:
+        if debug is not None:
+            debug.close()
         if tracker is not None:
             tracker.close()
         stop_frames.set()
@@ -180,26 +201,210 @@ def track_camera(cfg, pub) -> None:
             second["cam"].stop()
 
 
-def fuse_poses(A: np.ndarray, B: np.ndarray, max_mm: float, max_deg: float, stats: dict) -> np.ndarray:
-    """Two cameras' T_base_obj -> one: position averaged, rotation the mean of the two (B's quaternion sign matched
-    to A's). If they disagree by more than max_mm or max_deg (a wrong or flipped track on one camera), A alone."""
-    qa, qb = matrix_to_quat_wxyz(A[:3, :3]), matrix_to_quat_wxyz(B[:3, :3])
-    if qa @ qb < 0:
-        qb = -qb
-    dpos = B[:3, 3] - A[:3, 3]
-    dang = np.degrees(2 * np.arccos(np.clip(abs(qa @ qb), 0.0, 1.0)))
-    stats["n"] += 1
-    stats["dpos"].append(dpos)
-    stats["dang"].append(dang)
-    if np.linalg.norm(dpos) * 1000 > max_mm or dang > max_deg:
-        stats["fallback"] += 1
-        return A
-    q = (qa + qb) / np.linalg.norm(qa + qb)
-    from scipy.spatial.transform import Rotation
-    T = np.eye(4)
-    T[:3, :3] = Rotation.from_quat([q[1], q[2], q[3], q[0]]).as_matrix()
-    T[:3, 3] = 0.5 * (A[:3, 3] + B[:3, 3])
-    return T
+class DebugRecorder:
+    """perception.debug_dir: what each camera saw and tracked, for finding which one lost the object and why.
+    <dir>/cam1.mp4, cam2.mp4: every tracked frame, each object's box drawn where THAT camera's own FoundationPose
+    puts it (green; the fused pose in the first camera: yellow). <dir>/poses.jsonl: per frame t, t2, and per object
+    cam1 / cam2 (raw) / fused base-frame pose [x y z qw qx qy qz] and w2 (the second camera's weight). Written on a thread
+    (frames dropped, and counted, if it falls behind), so tracking keeps its rate."""
+
+    def __init__(self, out_dir, names, mesh_paths, fps: float) -> None:
+        import queue
+        import trimesh
+        self.dir = Path(out_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.names, self.fps = names, fps
+        self.corners = []
+        for m in mesh_paths:
+            lo, hi = trimesh.load(m, force="mesh").bounds
+            self.corners.append(np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1])
+                                          for z in (lo[2], hi[2])]))
+        self.q = queue.Queue(maxsize=60)
+        self.dropped = 0
+        self.log = open(self.dir / "poses.jsonl", "w")
+        self.videos = {}
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        print(f"[perception] debug recording -> {self.dir}", flush=True)
+
+    def put(self, item: dict) -> None:
+        try:
+            self.q.put_nowait(item)
+        except Exception:
+            self.dropped += 1
+
+    def _box(self, img, K, T_cam_obj, corners, color):
+        import cv2
+        P = (T_cam_obj[:3, :3] @ corners.T).T + T_cam_obj[:3, 3]
+        if np.any(P[:, 2] <= 0.01):
+            return
+        uv = (K @ P.T).T
+        uv = (uv[:, :2] / uv[:, 2:3]).astype(int)
+        for a in range(8):
+            for b in range(a + 1, 8):
+                if bin(a ^ b).count("1") == 1:   # the 12 edges: corners differing in one coordinate
+                    cv2.line(img, tuple(map(int, uv[a])), tuple(map(int, uv[b])), color, 2)
+
+    def _run(self) -> None:
+        from deploy.utils.video import VideoWriter
+        while True:
+            item = self.q.get()
+            if item is None:
+                break
+            row = {"t": item["t"], "t2": item.get("t2"), "objects": {}}
+            for i, name in enumerate(self.names):
+                o = {k: (np.r_[T[i][:3, 3], matrix_to_quat_wxyz(T[i][:3, :3])].round(5).tolist() if T is not None
+                         else None) for k, T in (("cam1", item["base1"]), ("cam2", item.get("base2")),
+                                                 ("fused", item["fused"]))}
+                o["w2"] = round(float(item["w2"][i]), 3) if item.get("w2") else 0.0   # the second camera's weight
+                row["objects"][name] = o
+            self.log.write(json.dumps(row) + "\n")
+            for cam in ("cam1", "cam2"):
+                if item.get(cam) is None:
+                    continue
+                rgb, K, T_cam, T_fused_cam = item[cam]
+                img = np.ascontiguousarray(rgb).copy()
+                for i in range(len(self.names)):
+                    self._box(img, K, T_cam[i], self.corners[i], (0, 255, 0))
+                    if T_fused_cam is not None:
+                        self._box(img, K, T_fused_cam[i], self.corners[i], (255, 255, 0))
+                try:
+                    if cam not in self.videos:
+                        h, w = img.shape[:2]   # libx264: this env's ffmpeg needs a newer driver for NVENC
+                        self.videos[cam] = VideoWriter(self.dir / f"{cam}.mp4", w, h, self.fps, codec="libx264",
+                                                       quality=23)
+                    if self.videos[cam] is not None:
+                        self.videos[cam].write(img)
+                except (BrokenPipeError, OSError) as e:
+                    print(f"[perception] debug video {cam} stopped: {e!r}", flush=True)
+                    self.videos[cam] = None
+
+    def close(self) -> None:
+        self.q.put(None)
+        self.thread.join(timeout=30)
+        self.log.close()
+        for v in self.videos.values():
+            if v is not None:
+                v.close()
+        print(f"[perception] debug recording saved in {self.dir} ({self.dropped} frames dropped)", flush=True)
+
+
+class PoseFuser:
+    """Two cameras' base-frame poses of each object -> one pose, without jumps, and which camera (if either) has lost
+    the object. Positions in mm, angles in deg, 1 deg counted as 1 mm.
+    1. Offset: the calibrations disagree by a near-constant amount (2026-12-16: 15-19 mm, 3-4 deg). The second
+       camera's pose is moved into the first camera's frame by an offset learned from the frames where both agree
+       and are still (slowly, so it follows the object's position). Absolute accuracy is the first camera's, as
+       before; the first camera alone was used for every robot run up to 2026-12-16.
+    2. Blend: each camera weighted by 1 / (sigma^2 + e^2), e its own recent jitter (its frame-to-frame jump, smoothed
+       over a few frames). A camera whose view is blocked jumps around and loses weight smoothly, so the output never
+       switches between cameras; at rest both count about equally.
+    3. Lost: if the two (offset-corrected) stay further apart than lost_mm / lost_deg for lost_frames frames, the
+       camera that jumped more over those frames has lost the object: fuse() names it and restart_pose() gives the
+       pose to restart its tracker from (the other camera's)."""
+
+    def __init__(self, n: int, sigma_mm: float = 3.0, lost_mm: float = 40.0, lost_deg: float = 30.0,
+                 lost_frames: int = 10, offset_rate: float = 0.01) -> None:
+        self.sigma, self.lost_mm, self.lost_deg, self.lost_frames, self.rate = (sigma_mm, lost_mm, lost_deg,
+                                                                                 lost_frames, offset_rate)
+        self.F = [None] * n          # the last fused pose
+        self.off_t = [None] * n      # second - first, base frame (m)
+        self.off_R = [None] * n      # R_second @ R_first^T
+        self.bad = [0] * n
+        self.bad_e = [np.zeros(2) for _ in range(n)]
+        self.prev = [None] * n       # the last raw (A, B_raw)
+        self.jit = [np.zeros(2) for _ in range(n)]
+        self.stats = {"n": 0, "w2": [], "d": [], "lost": [0, 0]}
+
+    @staticmethod
+    def _dist(A: np.ndarray, B: np.ndarray) -> tuple[float, float]:
+        from scipy.spatial.transform import Rotation
+        dp = 1000 * float(np.linalg.norm(A[:3, 3] - B[:3, 3]))
+        da = float(np.degrees(Rotation.from_matrix(A[:3, :3].T @ B[:3, :3]).magnitude()))
+        return dp, da
+
+    def fuse(self, i: int, A: np.ndarray, B_raw: np.ndarray) -> tuple[np.ndarray, int | None]:
+        """A, B_raw: the first / second camera's T_base_obj -> (fused T_base_obj, the lost camera 0 / 1 or None)."""
+        from scipy.spatial.transform import Rotation
+        if self.off_t[i] is None:                       # learn the offset from the first frame they roughly agree on
+            dp, da = self._dist(A, B_raw)
+            if dp > self.lost_mm or da > self.lost_deg:
+                self.F[i] = A
+                return A, None
+            self.off_t[i] = B_raw[:3, 3] - A[:3, 3]
+            self.off_R[i] = B_raw[:3, :3] @ A[:3, :3].T
+        B = np.eye(4)
+        B[:3, :3] = self.off_R[i].T @ B_raw[:3, :3]
+        B[:3, 3] = B_raw[:3, 3] - self.off_t[i]
+        if self.prev[i] is not None:
+            steps = np.array([np.hypot(*self._dist(A, self.prev[i][0])), np.hypot(*self._dist(B_raw, self.prev[i][1]))])
+            self.jit[i] = 0.7 * self.jit[i] + 0.3 * steps
+        self.prev[i] = (A, B_raw)
+        e = self.jit[i]
+        w = 1.0 / (self.sigma ** 2 + e ** 2)
+        w /= w.sum()
+        dp, da = self._dist(A, B)
+        lost = None
+        if dp > self.lost_mm or da > self.lost_deg:     # one has lost the object, or both are wrong
+            self.bad[i] += 1
+            self.bad_e[i] += e
+            if self.bad[i] >= self.lost_frames:
+                lost = int(np.argmax(self.bad_e[i]))
+                self.stats["lost"][lost] += 1
+                w = np.array([0.0, 1.0]) if lost == 0 else np.array([1.0, 0.0])
+                self.bad[i], self.bad_e[i] = 0, np.zeros(2)
+        else:
+            self.bad[i], self.bad_e[i] = 0, np.zeros(2)
+            if dp < 10.0 and da < 5.0 and e.max() < 3.0:   # agree and still: refine the offset
+                r = self.rate
+                self.off_t[i] = self.off_t[i] + r * ((B_raw[:3, 3] - A[:3, 3]) - self.off_t[i])
+                step = Rotation.from_matrix(self.off_R[i].T @ (B_raw[:3, :3] @ A[:3, :3].T)).as_rotvec()
+                self.off_R[i] = self.off_R[i] @ Rotation.from_rotvec(r * step).as_matrix()
+        qa, qb = matrix_to_quat_wxyz(A[:3, :3]), matrix_to_quat_wxyz(B[:3, :3])
+        if qa @ qb < 0:
+            qb = -qb
+        q = w[0] * qa + w[1] * qb
+        q /= np.linalg.norm(q)
+        F = np.eye(4)
+        F[:3, :3] = Rotation.from_quat([q[1], q[2], q[3], q[0]]).as_matrix()
+        F[:3, 3] = w[0] * A[:3, 3] + w[1] * B[:3, 3]
+        self.F[i] = F
+        self.stats["n"] += 1
+        self.stats["w2"].append(w[1])
+        self.stats["d"].append((dp, da))
+        return F, lost
+
+    def restart_pose(self, i: int, cam: int) -> np.ndarray:
+        """The fused pose as camera cam's own T_base_obj (the second camera's: with the offset put back)."""
+        F = self.F[i]
+        if cam == 0:
+            return F
+        T = np.eye(4)
+        T[:3, :3] = self.off_R[i] @ F[:3, :3]
+        T[:3, 3] = F[:3, 3] + self.off_t[i]
+        return T
+
+    def report(self) -> str:
+        s = self.stats
+        if not s["n"]:
+            return ""
+        d = np.array(s["d"])
+        off = [f"{1000 * np.linalg.norm(o):.1f} mm / "
+               f"{np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))):.1f} deg"
+               for o, R in zip(self.off_t, self.off_R) if o is not None]
+        msg = (f"cameras: offset learned {off}; after it, apart {np.median(d[:, 0]):.1f} mm / "
+               f"{np.median(d[:, 1]):.1f} deg (median); second camera's weight {np.mean(s['w2']):.2f}; "
+               f"restarts first {s['lost'][0]}, second {s['lost'][1]}")
+        self.stats = {"n": 0, "w2": [], "d": [], "lost": s["lost"]}
+        return msg
+
+
+def restart_tracker(est, T_cam_obj: np.ndarray) -> None:
+    """Restart a FoundationPose tracker at T_cam_obj (the pose track_one would return): its pose_last is kept for the
+    mesh centred at its origin, track_one returns pose_last @ get_tf_to_centered_mesh()."""
+    import torch
+    tf = est.get_tf_to_centered_mesh()
+    est.pose_last = torch.as_tensor(T_cam_obj, dtype=torch.float, device="cuda") @ torch.linalg.inv(tf)
 
 
 class ParallelTracker:
