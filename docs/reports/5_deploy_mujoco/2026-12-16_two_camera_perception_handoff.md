@@ -112,6 +112,27 @@ elsewhere, still 10 s**, with `perception.debug_dir` on. Pass if, over 3 runs:
 
 Then a robot check: the eraser policy with the hand closing over the eraser, comparing one camera against two in the same recording.
 
+## Update (2026-12-16 evening): depth fit check, auto-recovery, `nov30_4pm` calibration, and acceptance runs
+
+### 1. Calibration comparison (`left_camera_nov7.json` vs right calibrations)
+Measured on a live dual-D415 snapshot with the flat eraser at rest on the foam pad:
+- `right_camera_nov14.json`: **17.0 mm / 3.8°** disagreement (`[+13.2, -9.2, +5.7]` mm, pad Z 0.3286 m vs left 0.3229 m).
+- `right_camera_nov30_4pm.json`: **7.1 mm / 2.9°** disagreement (`[+1.6, -6.8, -1.0]` mm, pad Z 0.3242 m vs left 0.3229 m) — **2.4× closer**.
+
+### 2. Implemented in `deploy/nodes/perception.py` & `deploy/simtoolreal/config.yaml`
+- **`DepthFitChecker`** (GPU `nvdiffrast_render`, ~0.8 ms/cam on RTX 5090; 2-cam live rate **38.8–39.0 Hz**): renders each object's expected depth at `T_cam_obj`, classifies observed D415 depth pixels into `inlier` (`|dz| <= 10 mm`), `occ` (closer hand/occluder), and `bg` (background behind mesh = drifted tracker), plus workspace bounds around the pad. Rejects if `inlier < 0.30`, `bg > 0.30`, or `vis_inlier < 0.55`; computes a smooth `quality` ramping continuously from `0` at `(min_inlier, max_bg)` to `1` at `(1, 0)` (no weight jump at the gate boundary).
+- **`PadObjectDetector`**: fits each camera's foam-pad plane `z = a*x + b*y + c` via 2-pass robust least squares (absorbing 1–2° calibration tilt), extracts proud blobs (`10–75 mm` above plane), rejects any blob adjacent to tall hand/arm pixels (`75–350 mm`), and checks 3D PCA `(L, W, H)` against mesh extents (~3 ms). Used for click-free startup (`auto_register: true`, falling back to 4-corner click if unavailable) and automatic re-registration (`auto_reregister: true`).
+- **Fit-aware `PoseFuser`**: weights passing cameras by `quality / (sigma^2 + jitter^2)`; failing cameras get weight `0` immediately and are only restarted from a passing camera. Offset `(off_t, off_R)` is updated only when both cameras pass, agree, and are still. When **neither** camera passes, cross-copying is disabled: holds last good pose up to `fuse_hold_s` (`0.30 s`), then pauses `object_pose` publication and runs throttled (`0.4 s`) click-free `PadObjectDetector` + `register()` verified by `DepthFitChecker`.
+- **`DebugRecorder`**: logs `valid`, `fit1`, `fit2` into `poses.jsonl`, draws failed-fit camera boxes in red (passing in green, fused in yellow), and omits the yellow fused box when `valid=False`.
+
+### 3. Verification results
+- **Live injected dual-loss test** (`+8 cm` cam1, `-8 cm` cam2): **0 wrong frames published**, click-free auto-recovery in **0.67 s** to **0.47 mm** error (post-recovery 0.58 mm).
+- **Physical acceptance runs** (`left_camera_nov7.json` + `right_camera_nov30_4pm.json`, click-free startup in ~0.74 s, **38.8–39.0 Hz**, full protocol: rest → mid-air hand move → hide from left → hide from right → reposition & rest):
+  - **`accept_1`** (118.6 s, 4609 frames): initial rest fused p95 **0.91 mm** (`|fused-cam1|` med 0.22 mm), final rest **0.99 mm** (cam1 1.46 mm), left blocked **2.22 mm** (cam1 drifted 109 mm onto hand, gated out with `w2=1.00`), right blocked **2.20 mm** (`w2=0.00`), 0 off-pad while blocked, 0 s wrong pose, end-frame boxes dead-on in both videos (`apart 0.8 mm / 0.7°`).
+  - **`accept_2`** (126.3 s, 4923 frames): initial rest fused p95 **1.01 mm** (cam1 1.41, cam2 1.93; `|fused-cam1|` med 0.31 mm), final rest **0.71 mm**, right blocked **1.97 mm**, left blocked **3.08 mm** before the smooth-quality fix (caught boundary flicker at `inlier ≈ 0.30` -> **2.71 mm** on replay after fix), 0 off-pad while blocked, 0 s wrong pose, end-frame boxes dead-on in both videos after 90° rotation (`apart 0.7 mm / 0.5°`).
+
+Two-camera fusion (`right_camera_nov30_4pm.json`) and click-free startup (`auto_register: true`) are now enabled by default in `deploy/simtoolreal/config.yaml`. Next step remains the robot grasp check once simulation-gated policies are ready.
+
 ## Context (why this matters now)
 
 The SimToolReal eraser policies (teacher `pretrained_policy/nov8_friction1p5_dr.pth`, TinyVP student) are being improved

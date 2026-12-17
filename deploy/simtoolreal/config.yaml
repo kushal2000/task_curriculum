@@ -162,14 +162,24 @@ perception:
   foundationpose_dir: ~/FoundationPose   # the kushal2000/FoundationPose checkout (estimater.py, generate_mask.py, weights/)
   extrinsics: deploy/calibration/extrinsics/left_camera_nov7.json   # T_base_cam from calibrate_compare.py (D415 821312062243)
   camera_serial: null       # null = the extrinsics file's camera_serial; perception.py refuses any other camera
-  extrinsics_second: null   # a second camera's extrinsics (e.g. deploy/calibration/extrinsics/right_camera_nov14.json,
-                            #   its serial from the file): FoundationPose on both, poses fused (PoseFuser). Off by default:
-                            #   on 2026-12-16 the two calibrations disagreed by 15-19 mm / 3-4 deg (recalibrate first)
-                            #   (nov14: the right camera's calibration that agrees best with left_camera_nov7)
-  fuse_sigma_mm: 3.0        # two cameras (PoseFuser): each weighted 1 / (sigma^2 + its own recent jitter^2)
+  extrinsics_second: deploy/calibration/extrinsics/right_camera_nov30_4pm.json
+                            # a second camera's extrinsics (its serial from the file): FoundationPose on both, poses fused
+                            #   (PoseFuser + per-camera depth fit check). right_camera_nov30_4pm agrees with left_camera_nov7
+                            #   within 7.1 mm / 2.9 deg (vs 17.0 mm / 3.8 deg for nov14); PoseFuser learns the residual offset.
+                            #   Set null to revert to single-camera (left only).
+  fuse_sigma_mm: 3.0        # two cameras (PoseFuser): each weighted quality / (sigma^2 + its own recent jitter^2)
   fuse_lost_mm: 40.0        # ... apart by more than this (after the learned offset) ...
   fuse_lost_deg: 30.0       # ... or turned more than this ...
-  fuse_lost_frames: 10      # ... for this many frames: the jumpier one lost it, its tracker restarted from the other
+  fuse_lost_frames: 10      # ... for this many frames: the worse/jumpier one lost it, restarted from a passing camera
+  fuse_hold_s: 0.30         # when BOTH cameras fail the depth fit check: hold last good pose up to this long, then stop publishing until re-registered
+  fit_check: true           # render mesh depth (nvdiffrast, ~0.8 ms/cam) to verify each camera's pose against observed depth
+  fit_tol_mm: 10.0          # rendered vs observed depth agreement tolerance (mm)
+  fit_min_inlier: 0.30      # min fraction of rendered pixels matching observed depth (rejects heavy occlusion / loss)
+  fit_max_bg: 0.30          # max fraction of rendered pixels seeing empty background behind mesh (rejects drift)
+  fit_min_vis_inlier: 0.55  # min inlier fraction among unoccluded pixels (n_in / (n_in + n_bg))
+  auto_register: true       # true: try depth-based mask at startup before falling back to manual 4-corner click
+  auto_reregister: true     # true: automatically re-register from pad depth mask (no click) when tracking is lost
+  reregister_period_s: 0.4  # throttle between automatic re-registration attempts while lost
   debug_dir: null           # a folder: each camera's video with its own tracked box, and per-frame cam1 / cam2 /
                             #   fused poses (poses.jsonl), for diagnosing tracking; null = off
   camera_width: 640         # FoundationPose crops around the object, so a small image is enough
