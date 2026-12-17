@@ -21,7 +21,9 @@ outputs/
 deploy/logs/
 deploy/calibration/captures/
 deploy/calibration/compare/
-deploy/calibration/extrinsics/
+deploy/calibration/extrinsics/*
+!deploy/calibration/extrinsics/*_camera_*.json
+deploy/calibration/extrinsics/*_prev.json
 wandb/
 videos/
 evals/

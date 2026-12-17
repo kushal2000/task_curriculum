@@ -1,4 +1,5 @@
 recordings/
 logs/
 policy/
-objects/
+*.heic
+*.HEIC
