@@ -17,6 +17,8 @@ environment on the robot PC (needs its GPU), from the repo root:
   3. With perception.frame_stream (default on), a thread sends every camera frame raw (camera_frame,
      camera_frame_port) at the camera's fps, whatever FoundationPose's speed; recorder.py
      record.camera=true encodes them to an mp4. Nothing listening: the frames are dropped.
+     perception.frame_depth=true: each frame also carries its depth (aligned to color, mm) and K, and
+     the recorder writes them to <name>.depth.mkv: the full RGB-D input, to rerun FoundationPose offline.
 
   Follows upstream's live_tracking.py (github.com/kushal2000/FoundationPose, RealSense, UDP), with
   ZMQ instead of UDP. Frames: FoundationPose gives T_cam_obj (cam =
@@ -134,7 +136,23 @@ def track_camera(cfg, pub) -> None:
     planes2 = [None] * len(names)
 
     if p.frame_stream:
-        threading.Thread(target=stream_frames, args=(cam, cfg.bus[FRAME_PORT], stop_frames), daemon=True).start()
+        depth_K = K if p.get("frame_depth", False) else None
+        threading.Thread(target=stream_frames, args=(cam, cfg.bus[FRAME_PORT], stop_frames, depth_K),
+                         daemon=True).start()
+        if second is not None:
+            # the second camera's frames on its `cameras` entry's port (matched by serial), so recorder.py
+            # record.extra_cameras=[<name>] records it; camera_stream.py cannot open a camera this process holds
+            match = [n for n, c in (cfg.get("cameras") or {}).items() if str(c.serial) == str(second["cam"].serial)]
+            if match:
+                port2 = cfg.cameras[match[0]].port
+                depth_K2 = second["K"] if p.get("frame_depth", False) else None
+                threading.Thread(target=stream_frames, args=(second["cam"], port2, stop_frames, depth_K2),
+                                 daemon=True).start()
+                print(f"[perception] second camera's frames -> port {port2} (record.extra_cameras=[{match[0]}])",
+                      flush=True)
+            else:
+                print(f"[perception] second camera {second['cam'].serial}: not in `cameras`, its frames are not "
+                      "streamed (nothing to record)", flush=True)
     try:
         # 1. register on the first frame (and fit each camera's foam pad plane for automatic recovery)
         T_cam_last = [None] * len(names)   # each object's newest T_cam_obj
@@ -824,17 +842,25 @@ class ParallelTracker:
         self.pool.shutdown(wait=True)
 
 
-def stream_frames(cam, port: int, stop: threading.Event) -> None:
-    """Every new camera frame -> camera_frame (raw RGB), until stop. Its own socket (one per thread)."""
+def stream_frames(cam, port: int, stop: threading.Event, depth_K: np.ndarray | None = None) -> None:
+    """Every new camera frame -> camera_frame (raw RGB), until stop. Its own socket (one per thread).
+    depth_K (perception.frame_depth): also the depth FoundationPose sees (aligned to color, uint16 mm,
+    0 = no depth) and these intrinsics, so the recorder keeps the full RGB-D input."""
     pub = open_publisher(port)
     seq, last_t = 0, None
     while not stop.is_set():
-        rgb, t = cam.latest_color()
+        if depth_K is None:
+            rgb, t = cam.latest_color()
+            depth_mm = None
+        else:
+            rgb, depth, t = cam.latest_rgbd()
         if t == last_t:
             time.sleep(0.002)
             continue
         last_t = t
-        send_frame(pub, seq, t, rgb)
+        if depth_K is not None:
+            depth_mm = np.clip(np.rint(depth * 1000.0), 0, 65535).astype(np.uint16)
+        send_frame(pub, seq, t, rgb, depth_mm, depth_K)
         seq += 1
 
 

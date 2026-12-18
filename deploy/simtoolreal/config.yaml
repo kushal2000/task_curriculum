@@ -194,6 +194,8 @@ perception:
   image_hz: 10.0            # camera_image for the viewer (JPEG); 0 = off
   image_jpeg_quality: 80
   frame_stream: true        # also send every camera frame raw (camera_frame) for recorder.py record.camera
+  frame_depth: false        # ... with its depth (mm, aligned to color) and K: recorder.py then also writes
+                            #   <name>.depth.mkv (lossless, ~3.5 MB/s = 200 MB/min at 640 x 480 60 fps)
 
   # fake: [x, y, z, qw, qx, qy, qz] in the robot base frame. Default: lying flat at the training
   # table's centre (env (0, 0.29), top z 0.28 + half of 5 cm).
@@ -223,9 +225,23 @@ record:
   camera: false             # also record every camera frame (camera_frame) -> <file>.camera.mp4 (H.264)
   camera_codec: libx264     # libx264 (CPU, ~0.4 core at 640x480 60 fps) | h264_nvenc (GPU; this ffmpeg needs driver >= 610)
   camera_quality: 23        # x264 -crf / nvenc -cq: lower = better and bigger; 18 ~ visually lossless
+  extra_cameras: []         # names in `cameras`: also record their RGB-D (streamed by perception.py for its second
+                            #   camera, else camera_stream.py) -> <file>.<name>.camera.mp4 + .<name>.depth.mkv, e.g. [right]
   dir: deploy/simtoolreal/recordings
   video_fps: 60             # playback.py's mp4 export
   video_height: 480         # px; the 3D view is 4:3, the camera image is scaled to the same height
+
+# --------------------------------------------------------------------------------------- cameras
+# More RealSenses' RGB-D streams, for recorder.py record.extra_cameras. perception.py's first camera is
+# perception.extrinsics' (the left one, on bus.camera_frame_port). Who streams one of these: perception.py itself
+# when it is perception.extrinsics_second's camera (same serial), else camera_stream.py stream.camera=<name>.
+cameras:
+  right:
+    serial: "143122065292"  # D415
+    extrinsics: deploy/calibration/extrinsics/right_camera_nov30_4pm.json   # T_base_cam, stored with the recording
+    port: 5564              # its camera_frame stream
+stream:
+  camera: right             # camera_stream.py: which of `cameras` to stream
 
 # ---------------------------------------------------------------------------------------- viewer
 # viewer.py: a live viser page of everything on the bus (only listens, never publishes)

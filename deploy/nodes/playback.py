@@ -39,6 +39,8 @@ def load_recording(path: Path) -> tuple[dict, dict]:
             d = json.loads(line)
             if d["topic"] == "meta":
                 config = d["msg"]["config"]
+            elif "t" not in d["msg"]:   # camera_info as recorded before it had t (2026-12-18); not drawn
+                continue
             else:
                 topics.setdefault(d["topic"], []).append(from_json(d["msg"]))
     return config, {k: (np.array([m["t"] for m in msgs]), msgs) for k, msgs in topics.items()}

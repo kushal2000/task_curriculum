@@ -15,6 +15,15 @@ record.camera=true: every camera frame (camera_frame from perception.py, at the 
 <same name>.camera.mp4 (H.264, deploy/utils/video.py; record.camera_codec, record.camera_quality), and each
 frame's time to the .jsonl:
     {"topic": "camera_frame", "msg": {"seq": <perception's>, "t": <camera frame time>, "frame": <index in the mp4>}}
+With perception.frame_depth=true (perception.py's setting) the frames carry depth too: it goes to
+<same name>.depth.mkv (FFV1, lossless uint16 mm aligned to the color image, 0 = no depth; frame k = the
+mp4's frame k; read it with deploy.utils.video.read_depth), and a camera_info line holds K:
+    {"topic": "camera_info", "msg": {"t": <first frame time>, "width", "height", "K": 3x3, "depth_unit_m": 0.001,
+                                      "video", "depth", "extrinsics": <file>, "T_base_cam": 4x4}}
+record.extra_cameras=[right, ...]: the same for each of those cameras (`cameras` in the config, streamed by
+camera_stream.py stream.camera=<name>): <same name>.<name>.camera.mp4 and .<name>.depth.mkv, and the
+topics camera_frame_<name> / camera_info_<name> in the .jsonl. All frame times are time.time() on this PC,
+so the cameras line up by t.
 About 15 MB/min without the camera (joint_state at 200 Hz is most of it).
 """
 
@@ -31,7 +40,7 @@ from omegaconf import OmegaConf
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # repo root, for deploy.*
 from deploy.utils.config import load_config, repo_path              # noqa: E402
 from deploy.utils.link import FRAME_PORT, FRAME_TOPIC, TOPIC_PORTS, open_subscriber, recv_frame   # noqa: E402
-from deploy.utils.video import VideoWriter                                                     # noqa: E402
+from deploy.utils.video import DepthWriter, VideoWriter                                        # noqa: E402
 
 
 def main() -> None:
@@ -51,11 +60,18 @@ def main() -> None:
     poller = zmq.Poller()
     for s in subs:
         poller.register(s, zmq.POLLIN)
-    camera = None
+    cams = []
     if rc.camera:
-        camera = Camera(open_subscriber(cfg.bus.host, cfg.bus[FRAME_PORT], FRAME_TOPIC, latest_only=False),
-                        path.with_suffix(".camera.mp4"), cfg)
-        poller.register(camera.sub, zmq.POLLIN)
+        cams.append(Camera(open_subscriber(cfg.bus.host, cfg.bus[FRAME_PORT], FRAME_TOPIC, latest_only=False),
+                           path.with_suffix(".camera.mp4"), cfg, None, cfg.perception.extrinsics))
+    for name in rc.get("extra_cameras") or []:
+        if name not in cfg.get("cameras", {}):
+            raise SystemExit(f"[recorder] record.extra_cameras: {name} not in cameras {list(cfg.get('cameras', {}))}")
+        c = cfg.cameras[name]
+        cams.append(Camera(open_subscriber(cfg.bus.host, c.port, FRAME_TOPIC, latest_only=False),
+                           path.with_name(f"{path.stem}.{name}.camera.mp4"), cfg, name, c.extrinsics))
+    for cam in cams:
+        poller.register(cam.sub, zmq.POLLIN)
 
     stop = []
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -63,7 +79,7 @@ def main() -> None:
     parent = os.getppid()
 
     counts = dict.fromkeys(topics, 0)
-    print(f"[recorder] {', '.join(topics + ([FRAME_TOPIC] if camera else []))} -> {path}", flush=True)
+    print(f"[recorder] {', '.join(topics + [cam.frame_topic for cam in cams])} -> {path}", flush=True)
     with open(path, "w") as f:
         meta = {"t": time.time(), "config": OmegaConf.to_container(cfg, resolve=True)}
         f.write(json.dumps({"topic": "meta", "msg": meta}) + "\n")
@@ -73,8 +89,9 @@ def main() -> None:
             for s in subs:
                 if s in ready:
                     _drain(s, f, counts)
-            if camera and camera.sub in ready:
-                camera.drain(f)
+            for cam in cams:
+                if cam.sub in ready:
+                    cam.drain(f)
             if time.time() - t_flush > 1.0:
                 f.flush()
                 t_flush = time.time()
@@ -82,25 +99,39 @@ def main() -> None:
                     break
         for s in subs:                       # whatever arrived during the last poll
             _drain(s, f, counts)
-        if camera:
-            camera.drain(f)
+        for cam in cams:
+            cam.drain(f)
 
     size = path.stat().st_size / 1e6
     print(f"[recorder] saved {path} ({size:.1f} MB): " + ", ".join(f"{t} {n}" for t, n in counts.items()), flush=True)
-    if camera:
-        camera.close()
+    for cam in cams:
+        cam.close()
 
 
 class Camera:
-    """camera_frame -> the mp4 (opened at the first frame, its size) + one line per frame in the .jsonl."""
+    """One camera's camera_frame stream -> the mp4 (opened at the first frame, its size) + one line per frame
+    in the .jsonl. Frames with depth also go to <...>.depth.mkv, and the first one's intrinsics (with the
+    camera's extrinsics) to a camera_info line. label: None = perception's camera (topics camera_frame,
+    camera_info), else an extra camera's name (camera_frame_<label>, camera_info_<label>)."""
 
-    def __init__(self, sub, path: Path, cfg) -> None:
-        self.sub, self.path, self.cfg = sub, path, cfg
-        self.video, self.failed = None, False
+    def __init__(self, sub, path: Path, cfg, label: str | None, extrinsics: str | None) -> None:
+        self.sub, self.path, self.cfg, self.label, self.extrinsics = sub, path, cfg, label, extrinsics
+        self.depth_path = path.with_name(path.name.replace(".camera.mp4", ".depth.mkv"))
+        self.frame_topic = FRAME_TOPIC if label is None else f"{FRAME_TOPIC}_{label}"
+        self.info_topic = "camera_info" if label is None else f"camera_info_{label}"
+        self.video, self.depth, self.failed = None, None, False
+
+    def _info(self, header: dict) -> dict:
+        info = {"t": header["t"], "width": header["width"], "height": header["height"], "K": header.get("K"),
+                "depth_unit_m": 0.001, "video": self.path.name, "depth": self.depth_path.name,
+                "extrinsics": self.extrinsics, "T_base_cam": None}
+        if self.extrinsics and repo_path(self.extrinsics).is_file():
+            info["T_base_cam"] = json.loads(repo_path(self.extrinsics).read_text())["T_base_cam"]
+        return info
 
     def drain(self, f) -> None:
         while (got := recv_frame(self.sub)) is not None:
-            header, rgb = got
+            header, rgb, depth = got
             if self.failed:
                 continue
             try:
@@ -108,24 +139,36 @@ class Camera:
                     rc = self.cfg.record
                     self.video = VideoWriter(self.path, header["width"], header["height"],
                                              self.cfg.perception.camera_fps, rc.camera_codec, rc.camera_quality)
+                    if depth is not None:
+                        self.depth = DepthWriter(self.depth_path, header["width"], header["height"],
+                                                 self.cfg.perception.camera_fps)
+                        f.write(json.dumps({"topic": self.info_topic, "msg": self._info(header)}) + "\n")
                 k = self.video.n
                 self.video.write(rgb)
+                if self.depth is not None:
+                    if depth is None:
+                        raise ValueError("a frame without depth after frames with it")
+                    self.depth.write(depth)
             except (BrokenPipeError, ValueError) as e:
-                print(f"[recorder] camera video stopped: {e!r} (ffmpeg's error above)", flush=True)
+                print(f"[recorder] {self.frame_topic} video stopped: {e!r} (ffmpeg's error above)", flush=True)
                 self.failed = True
                 continue
-            f.write(json.dumps({"topic": FRAME_TOPIC, "msg": {"seq": header["seq"], "t": header["t"], "frame": k}})
+            f.write(json.dumps({"topic": self.frame_topic, "msg": {"seq": header["seq"], "t": header["t"], "frame": k}})
                     + "\n")
 
     def close(self) -> None:
         if self.video is None:
-            print("[recorder] record.camera: no camera_frame arrived (perception.py running, with "
-                  "perception.frame_stream=true?); no camera video", flush=True)
+            where = ("perception.py running, with perception.frame_stream=true?" if self.label is None
+                     else f"camera_stream.py stream.camera={self.label} running?")
+            print(f"[recorder] {self.frame_topic}: no frame arrived ({where}); no video", flush=True)
             return
-        code = self.video.close()
-        size = self.path.stat().st_size / 1e6 if self.path.exists() else 0.0
-        print(f"[recorder] saved {self.path} ({size:.1f} MB, {self.video.n} frames"
-              f"{'' if code == 0 else f', ffmpeg exit code {code}'})", flush=True)
+        for w in (self.video, self.depth):
+            if w is None:
+                continue
+            code = w.close()
+            size = w.path.stat().st_size / 1e6 if w.path.exists() else 0.0
+            print(f"[recorder] saved {w.path} ({size:.1f} MB, {w.n} frames"
+                  f"{'' if code == 0 else f', ffmpeg exit code {code}'})", flush=True)
 
 
 def _drain(sock, f, counts: dict) -> None:

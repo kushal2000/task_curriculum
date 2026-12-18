@@ -15,6 +15,7 @@ Every message has seq (counts up from 0, the sender counts) and t (time.time(), 
 | camera_image | perception.py (camera)      | object_pose_port   | jpeg (base64 text), image_hz; for the viewer   |
 | camera_frame | perception.py (camera)      | camera_frame_port  | every camera frame, raw RGB (binary, see        |
 |              |                             |                    | send_frame); width, height; for the recorder   |
+|              |                             |                    | perception.frame_depth: + depth (mm) and K     |
 | joint_state  | robot.py                    | joint_state_port   | q (27), dq (27), tripped (None or the safety   |
 |              |                             |                    | trip's reason), ready (policy mode: hand home, |
 |              |                             |                    | forwarding targets); t = when measured         |
@@ -91,22 +92,33 @@ def send_object_poses(sock: zmq.Socket, seq: int, t: float, names: list[str], po
         send(sock, "object_poses", {"seq": seq, "t": t, "names": names, "pos": pos, "quat_wxyz": quat})
 
 
-def send_frame(sock: zmq.Socket, seq: int, t: float, rgb: np.ndarray) -> None:
-    """One camera frame, raw: [b"camera_frame ", json {seq, t, width, height}, the RGB bytes]. Never waits."""
+def send_frame(sock: zmq.Socket, seq: int, t: float, rgb: np.ndarray, depth_mm: np.ndarray | None = None,
+               K: np.ndarray | None = None) -> None:
+    """One camera frame, raw: [b"camera_frame ", json {seq, t, width, height[, K]}, the RGB bytes[, the depth
+    bytes]]. depth_mm: (H, W) uint16, aligned to the color image, mm, 0 = no depth. K: the color intrinsics.
+    Never waits."""
     h, w = rgb.shape[:2]
-    header = json.dumps({"seq": seq, "t": t, "width": w, "height": h}).encode()
-    sock.send_multipart([f"{FRAME_TOPIC} ".encode(), header, np.ascontiguousarray(rgb, np.uint8)], copy=False)
+    header = {"seq": seq, "t": t, "width": w, "height": h}
+    if K is not None:
+        header["K"] = np.asarray(K).tolist()
+    parts = [f"{FRAME_TOPIC} ".encode(), json.dumps(header).encode(), np.ascontiguousarray(rgb, np.uint8)]
+    if depth_mm is not None:
+        parts.append(np.ascontiguousarray(depth_mm, "<u2"))
+    sock.send_multipart(parts, copy=False)
 
 
-def recv_frame(sock: zmq.Socket) -> tuple[dict, np.ndarray] | None:
-    """The next queued camera frame without waiting: (header, rgb (H, W, 3) uint8), or None.
-    Subscribe with open_subscriber(host, port, FRAME_TOPIC, latest_only=False)."""
+def recv_frame(sock: zmq.Socket) -> tuple[dict, np.ndarray, np.ndarray | None] | None:
+    """The next queued camera frame without waiting: (header, rgb (H, W, 3) uint8, depth (H, W) uint16 mm or
+    None if the sender sent none), or None. Subscribe with open_subscriber(host, port, FRAME_TOPIC,
+    latest_only=False)."""
     try:
-        _, header, data = sock.recv_multipart(zmq.NOBLOCK)
+        _, header, data, *rest = sock.recv_multipart(zmq.NOBLOCK)
     except zmq.Again:
         return None
     header = json.loads(header)
-    return header, np.frombuffer(data, np.uint8).reshape(header["height"], header["width"], 3)
+    h, w = header["height"], header["width"]
+    depth = np.frombuffer(rest[0], "<u2").reshape(h, w) if rest else None
+    return header, np.frombuffer(data, np.uint8).reshape(h, w, 3), depth
 
 
 def open_subscriber(host: str, port: int, topic: str, latest_only: bool = True) -> zmq.Socket:

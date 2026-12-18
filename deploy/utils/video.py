@@ -40,7 +40,7 @@ class VideoWriter:
                "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
                *ENCODERS[codec](quality), "-pix_fmt", "yuv420p", "-g", str(int(round(2 * fps))),
                "-movflags", "+faststart", str(self.path)]
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, start_new_session=True)   # no Ctrl-C: closed by close()
 
     def write(self, rgb: np.ndarray) -> None:
         """Raises BrokenPipeError if ffmpeg has stopped (its error is on stderr)."""
@@ -56,6 +56,38 @@ class VideoWriter:
         except BrokenPipeError:
             pass
         return self.proc.wait()
+
+
+class DepthWriter(VideoWriter):
+    """Depth frames (H, W) uint16 (mm, 0 = no depth) -> a lossless FFV1 .mkv (gray16le): every value kept,
+    about a third of the raw size. Read it back with read_depth."""
+
+    def __init__(self, path: Path, width: int, height: int, fps: float) -> None:
+        self.path, self.width, self.height, self.n = Path(path), width, height, 0
+        cmd = [ffmpeg_exe(), "-loglevel", "error", "-y",
+               "-f", "rawvideo", "-pix_fmt", "gray16le", "-s", f"{width}x{height}", "-framerate", str(fps), "-i", "-",
+               "-c:v", "ffv1", "-level", "3", "-slices", "4", "-g", "1", "-pix_fmt", "gray16le", str(self.path)]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, start_new_session=True)   # no Ctrl-C: closed by close()
+
+    def write(self, depth_mm: np.ndarray) -> None:
+        if depth_mm.shape != (self.height, self.width):
+            raise ValueError(f"depth {depth_mm.shape}, the video is {self.height} x {self.width}")
+        self.proc.stdin.write(np.ascontiguousarray(depth_mm, "<u2").data)
+        self.n += 1
+
+
+def read_depth(path: Path, width: int, height: int):
+    """Yield every depth frame of a DepthWriter .mkv as (H, W) uint16 mm, in order (frame k = the k-th
+    camera_frame line with depth in the .jsonl; width, height from its camera_info line)."""
+    proc = subprocess.Popen([ffmpeg_exe(), "-loglevel", "error", "-i", str(path), "-f", "rawvideo",
+                             "-pix_fmt", "gray16le", "-"], stdout=subprocess.PIPE)
+    size = width * height * 2
+    try:
+        while len(buf := proc.stdout.read(size)) == size:
+            yield np.frombuffer(buf, "<u2").reshape(height, width)
+    finally:
+        proc.stdout.close()
+        proc.wait()
 
 
 class VideoReader:
