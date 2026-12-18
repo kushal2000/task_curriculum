@@ -152,6 +152,9 @@ objects:
   flat_eraser:
     scale: [2.5, 0.7, 1.25]   # 10 x 2.8 x 5 cm grasp box
     mesh: deploy/simtoolreal/objects/flat_eraser/flat_eraser.obj   # 12.5 x 2.8 x 5 cm, x from -2.75 to 9.75 cm
+  wood_block:
+    scale: [3.5, 1.125, 1.125]   # 14 x 4.5 x 4.5 cm grasp box
+    mesh: deploy/simtoolreal/objects/wood_block/wood_block.obj   # 14 x 4.5 x 4.5 cm box centred on the origin, x long; ends (±x) light wood (214, 180, 135), ±y red (255, 0, 0), ±z green (0, 255, 0) (make_box.py)
 
 # ----------------------------------------------------------------------------------- perception
 perception:
