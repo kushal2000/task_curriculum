@@ -1,9 +1,0 @@
-"P7 residual + grip_rew 0.5 (thumb+2)":
-  checkpoint: outputs/2026-12-16/02-38-49/0_pxpool_plate2_grip_P7_s1_449519/nn/snap_0_pxpool_plate2_grip_P7_s1_449519_ep_1500.pth
-  recipe: experiments/dec15_plate2_hold/plate2_grip_P7.yaml
-"P8 residual, thumb+3":
-  checkpoint: outputs/2026-12-16/03-35-57/0_pxpool_plate2_grip_P8_s1_449593/nn/snap_0_pxpool_plate2_grip_P8_s1_449593_ep_1400.pth
-  recipe: experiments/dec15_plate2_hold/plate2_grip_P8.yaml
-"P6 residual (thumb+2)":
-  checkpoint: outputs/2026-12-16/00-50-23/0_pxpool_plate2_grip_P6_s1_449437/nn/snap_0_pxpool_plate2_grip_P6_s1_449437_ep_2300.pth
-  recipe: experiments/dec15_plate2_hold/plate2_grip_P6.yaml

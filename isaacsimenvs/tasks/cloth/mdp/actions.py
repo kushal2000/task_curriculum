@@ -34,28 +34,6 @@ class JointController:
         self.targets = torch.zeros(num_envs, n_joints, device=device)
         self.prev_targets = torch.zeros(num_envs, n_joints, device=device)
         self.action_delay = DelayLine(num_envs, cfg.domain_randomization.action.delay_max, n_joints, device)
-        # A pinched start (``start_ramp``): the hand targets it starts from and the ramp steps left.
-        self.ramp_from = torch.zeros(num_envs, len(layout.hand_joint_ids), device=device)
-        self.ramp_left = torch.zeros(num_envs, dtype=torch.long, device=device)
-        self.ramp_steps = 0
-        # A pinched start whose hand acts AROUND its stored targets (``start_residual``).
-        self.residual_on = torch.zeros(num_envs, dtype=torch.bool, device=device)
-        self.residual_scale = 0.0
-
-    def start_residual(self, env_ids: torch.Tensor, on: torch.Tensor, targets: torch.Tensor, scale: float) -> None:
-        """For the envs of ``env_ids`` that are ``on``, for the whole episode: the hand action is an
-        offset from ``targets`` (n, J Lab order), ``scale`` x half the joint range at |a| = 1, instead
-        of an absolute position."""
-        self.residual_scale = float(scale)
-        self.ramp_from[env_ids] = targets[:, self.layout.hand_joint_ids]
-        self.residual_on[env_ids] = on
-
-    def start_ramp(self, env_ids: torch.Tensor, on: torch.Tensor, targets: torch.Tensor, steps: int) -> None:
-        """For the envs of ``env_ids`` that are ``on``: over the next ``steps`` policy steps the hand
-        targets go linearly from ``targets`` (n, J Lab order) to what the policy asks for."""
-        self.ramp_steps = int(steps)
-        self.ramp_from[env_ids] = targets[:, self.layout.hand_joint_ids]
-        self.ramp_left[env_ids] = on.long() * int(steps)
 
     def process(self, actions: torch.Tensor, start: torch.Tensor) -> None:
         """This policy step's ``actions`` (N, J, canonical) -> ``targets`` (Lab order). ``start``:
@@ -81,15 +59,7 @@ class JointController:
         arm = torch.clamp(arm, layout.arm_lower, layout.arm_upper)
 
         hand_raw = layout.hand_lower + 0.5 * (actions[:, n_arm:] + 1.0) * (layout.hand_upper - layout.hand_lower)
-        if self.residual_scale > 0.0:
-            around = self.ramp_from + self.residual_scale * 0.5 * actions[:, n_arm:] * (layout.hand_upper - layout.hand_lower)
-            hand_raw = torch.where(self.residual_on.unsqueeze(1), around, hand_raw)
         hand = act_cfg.hand_moving_average * hand_raw + (1.0 - act_cfg.hand_moving_average) * prev[:, n_arm:]
-        if self.ramp_steps > 0:
-            ramping = self.ramp_left > 0
-            w = (1.0 - self.ramp_left.float() / self.ramp_steps).unsqueeze(1)      # 0 on the first step
-            hand = torch.where(ramping.unsqueeze(1), w * hand + (1.0 - w) * self.ramp_from, hand)
-            self.ramp_left = (self.ramp_left - 1).clamp(min=0)
         hand = torch.clamp(hand, layout.hand_lower, layout.hand_upper)
 
         self.targets[:, layout.arm_joint_ids] = arm
@@ -124,5 +94,3 @@ class JointController:
         self.prev_targets[env_ids] = joint_pos
         self.targets[env_ids] = joint_pos
         self.action_delay.clear(env_ids)
-        self.ramp_left[env_ids] = 0
-        self.residual_on[env_ids] = False

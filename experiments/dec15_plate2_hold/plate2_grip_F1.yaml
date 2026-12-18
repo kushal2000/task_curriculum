@@ -1,4 +1,4 @@
-# F1: flat start, both finger conditions (P1's): is the flat start still feasible on the stiff plate?
+# F1: flat start, the hand gripping with the thumb + 2 fingers (pressing, and near for the fold progress).
 base: experiments/dec15_plate2_hold/plate2_grip.yaml
 
 env:

@@ -4,10 +4,12 @@ against the one ``half_fold`` goal tasks give the rigid pool: CPU."""
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import torch
 
 from isaacsimenvs.tasks.cloth.mdp.fold import FoldGeometry
+from isaacsimenvs.tasks.cloth.mdp.task import ClothTask, distance_to_rectangle
 from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
 from isaacsimenvs.tasks.cloth.mdp.geometry.grid import corner_indices, grid_mesh
 from isaacsimenvs.tasks.cloth.mdp.state import SheetLayout
@@ -107,27 +109,25 @@ def test_goal_angle_targets():
     assert float((x_axis - want).abs().max()) < 1e-6
 
 
-def test_thumb_and_others_and_goal_limits():
-    """The finger condition (the thumb and k others) and the goal angle's limits (closed cap, away from the start)."""
-    import math
-    from types import SimpleNamespace
-
-    import torch
-
-    from isaacsimenvs.tasks.cloth.mdp.task import ClothTask
-
+def test_grip_helpers():
+    """The thumb-and-k-others condition, and the pad distance to a rectangle (inside it, past an edge, past a corner)."""
     task = SimpleNamespace(thumb=4)
-    on = torch.tensor([[1, 1, 0, 0, 1], [1, 1, 1, 1, 0], [0, 0, 0, 1, 1], [1, 0, 1, 0, 1]], dtype=torch.bool)
-    assert ClothTask._thumb_and_others(task, on, 2).tolist() == [True, False, False, True]
+    fingers = torch.tensor([[1, 1, 0, 0, 1], [1, 1, 1, 1, 0], [0, 0, 0, 1, 1], [1, 0, 1, 0, 1]], dtype=torch.bool)
+    assert ClothTask._thumb_and_others(task, fingers, 2).tolist() == [True, False, False, True]
 
-    n = 4000
-    goal = torch.empty(n).uniform_(math.radians(30), math.pi)
-    task = SimpleNamespace(
-        goal_angle_range=(math.radians(30), math.pi), cfg=SimpleNamespace(cloth=SimpleNamespace(goal_angle_closed_cap=True)),
-        geometry=SimpleNamespace(goal_angle=goal.clone()),
-    )
-    start = torch.full((n,), math.radians(70)); closed = torch.full((n,), math.radians(160))
-    ClothTask.limit_goal_angle(task, torch.arange(n), start, closed, torch.full((n,), math.radians(20)))
-    out = task.geometry.goal_angle
-    assert float(out.max()) <= math.radians(160) + 1e-6 and float(out.min()) >= math.radians(30) - 1e-6
-    assert float(((out - start).abs() < math.radians(20)).float().mean()) < 1e-3
+    origin, corner_u, corner_v = torch.tensor([[0.0, 0.0, 0.0]]), torch.tensor([[0.1, 0.0, 0.0]]), torch.tensor([[0.0, 0.2, 0.0]])
+    points = torch.tensor([[[0.05, 0.1, 0.01], [0.13, 0.1, 0.0], [0.13, 0.24, 0.0]]])
+    dist = distance_to_rectangle(points, origin, corner_u, corner_v)
+    assert torch.allclose(dist, torch.tensor([[0.01, 0.03, 0.05]]), atol=1e-6)
+
+
+def test_draw_goal_angle():
+    """Uniform in the range, and not past the angle the sheet can close to."""
+    n, lo, hi = 4000, math.radians(30), math.pi
+    task = SimpleNamespace(goal_angle_range=(lo, hi), device="cpu", geometry=SimpleNamespace(goal_angle=torch.zeros(n)))
+    ClothTask.draw_goal_angle(task, torch.arange(n), None)
+    angle = task.geometry.goal_angle
+    assert lo <= float(angle.min()) and float(angle.max()) <= hi and float(angle.mean()) > math.radians(100)
+    closable = torch.full((n,), math.radians(160))
+    ClothTask.draw_goal_angle(task, torch.arange(n), closable)
+    assert lo <= float(task.geometry.goal_angle.min()) and float(task.geometry.goal_angle.max()) <= math.radians(160)

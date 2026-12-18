@@ -1,5 +1,13 @@
 # dec15_plate2_hold: fold plate2 to a goal angle (30-180 deg) and hold it, with several fingers
 
+**Status (2026-12-17): failed, kept as a record.** No run reached a usable policy. The full experiment (pinched
+starts from a bank of grasps, ramp / residual hand actions, all recipes, tools and viewer lists) is commit
+`9abd7a8b`: check it out to rerun anything below. After it the pinched starts and the ramp / residual hand
+actions were removed from the code; the goal angle and the finger conditions stay. What is left here runs on
+the current code: `plate2_stiff.yaml`, `plate2_grip.yaml`, `plate2_grip_F1.yaml`. Changed since the runs: a goal
+angle is drawn uniformly up to the closable angle (it was clamped to it), and the logged keys are now
+`fingers_pressing / gripping / fold_in_tolerance / longest_fold_hold / fingers_near`.
+
 Task `Isaacsimenvs-RigidCloth-Direct-v0`, Flexiv Rizon 4s + right Wuji hand, keypoint observations, SAPG,
 24576 envs, prior `pretrained_policy/flexiv_right_wuji/nov8_dr_friction_0p5.pth`. wandb project
 `task_curriculum`, run names `0_pxpool_plate2_grip_<tag>_s1_<job>`.

@@ -1,6 +1,0 @@
-# P7: P6 (the hand acts around the squeezing targets) plus P4's grip reward (0.5 per step the thumb + 2 press).
-base: experiments/dec15_plate2_hold/plate2_grip_P6.yaml
-
-env:
-  reward:
-    grip_rew: 0.5

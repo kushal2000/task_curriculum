@@ -1,9 +1,0 @@
-"P4 near+contact + grip_rew 0.5":
-  checkpoint: outputs/2026-12-16/00-47-39/0_pxpool_plate2_grip_P4_s1_449435/nn/snap_0_pxpool_plate2_grip_P4_s1_449435_ep_2500.pth
-  recipe: experiments/dec15_plate2_hold/plate2_grip_P4.yaml
-"P1 near+contact":
-  checkpoint: outputs/2026-12-15/23-35-33/0_pxpool_plate2_grip_P1_s1_449393/nn/snap_0_pxpool_plate2_grip_P1_s1_449393_ep_2800.pth
-  recipe: experiments/dec15_plate2_hold/plate2_grip_P1.yaml
-"P3 no finger condition":
-  checkpoint: outputs/2026-12-15/23-41-29/0_pxpool_plate2_grip_P3_s1_449395/nn/snap_0_pxpool_plate2_grip_P3_s1_449395_ep_3000.pth
-  recipe: experiments/dec15_plate2_hold/plate2_grip_P3.yaml

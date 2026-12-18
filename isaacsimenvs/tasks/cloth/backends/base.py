@@ -115,14 +115,14 @@ class ClothBackend:
         than ``termination.max_finger_penetration`` inside the sheet. Called once per policy step."""
         raise NotImplementedError
 
-    def finger_contact_force(self):
+    def finger_contact_force(self) -> torch.Tensor | None:
         """(N, 5) each finger's contact force on the sheet this step [N], in ``RobotSpec.fingertip_link_names``
         order (read by :meth:`finger_penetration_steps`), or None when not measured."""
         return None
 
-    def goal_angle_limits(self, env_ids: torch.Tensor):
-        """``(start (n,), closed (n,))`` [rad] of the episodes just reset: the fold angle the sheet starts
-        at and the largest one it can close to; or None."""
+    def closable_fold_angle(self, env_ids: torch.Tensor) -> torch.Tensor | None:
+        """(n,) the largest fold angle [rad] the sheet of each of ``env_ids`` can close to this episode,
+        or None when nothing stops it short of 180 deg. Called after :meth:`end_reset`."""
         return None
 
     #: Whether :meth:`sheet_off_table` is implemented (``termination.sheet_off_table``).
@@ -131,11 +131,6 @@ class ClothBackend:
     def sheet_off_table(self, overhang: float = 0.0) -> torch.Tensor:
         """(N,) bool: any point of the sheet more than ``overhang`` [m] outside the table top (xy) this step."""
         raise NotImplementedError
-
-    def grasp_start(self, env_ids: torch.Tensor):
-        """Episodes of this reset that start with the sheet pinched in the hand: ``(on (n,) bool,
-        joint_pos (n, J), joint_target (n, J), table_z (n,))``, or None (no such starts)."""
-        return None
 
     #: Whether :meth:`write_sheet` honours ``reset.init_sheet_on_table``.
     places_sheet_on_table = False

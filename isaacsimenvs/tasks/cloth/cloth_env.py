@@ -25,8 +25,6 @@ marker, sheet), reads the sheet's points and writes resets; the task never sees 
 
 from __future__ import annotations
 
-import math
-
 import torch
 from isaaclab.envs import DirectRLEnv
 
@@ -141,10 +139,9 @@ class ClothEnv(DirectRLEnv):
         """An env-frame pose (n, 7) in the world frame."""
         return torch.cat([pose[:, :3] + self.scene.env_origins[env_ids], pose[:, 3:]], dim=-1)
 
-    def _reset_table(self, env_ids: torch.Tensor, pinned_z: torch.Tensor | None = None) -> None:
-        """Draw the table's pose and move it there. ``pinned_z`` (n,): a height instead of the draw, NaN = drawn."""
-        pose = self.task.sample_table(env_ids, pinned_z)
-        self.table.write_root_pose_to_sim(self._to_world(env_ids, pose), env_ids=env_ids)
+    def _reset_table(self, env_ids: torch.Tensor) -> None:
+        """Draw the table's pose and move it there."""
+        self.table.write_root_pose_to_sim(self._to_world(env_ids, self.task.sample_table(env_ids)), env_ids=env_ids)
 
     def _derive_sheet(self) -> FoldView:
         """The fold from the sheet alone (no robot read): at startup and after a reset's writes."""
@@ -207,38 +204,18 @@ class ClothEnv(DirectRLEnv):
         super()._reset_idx(env_ids)
         # Draws in a fixed order (it sets the random stream): robot, table, sheet, then DR.
         joint_pos, joint_vel = self.controller.sample_reset(ids)
-        # Pinched starts (the backend's, drawn in begin_reset): the hand around the sheet, at rest,
-        # its targets the squeezing ones, on the table height the state was made on.
-        grasp = self.backend.grasp_start(ids)
-        pinned_z = None
-        if grasp is not None:
-            on, grasp_pos, grasp_target, grasp_table_z = grasp
-            joint_pos = torch.where(on.unsqueeze(1), grasp_pos, joint_pos)
-            joint_vel = torch.where(on.unsqueeze(1), torch.zeros_like(joint_vel), joint_vel)
-            pinned_z = torch.where(on, grasp_table_z, torch.nan)
         self.robot.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=ids)
-        self.controller.reset(ids, joint_pos if grasp is None else torch.where(on.unsqueeze(1), grasp_target, joint_pos))
-        ramp = int(self.cfg.fold_pool.grasp_start_ramp_steps) if grasp is not None else 0
-        if ramp > 0:
-            self.controller.start_ramp(ids, on, grasp_target, ramp)
-        residual = float(self.cfg.fold_pool.grasp_start_residual) if grasp is not None else 0.0
-        if residual > 0.0:
-            self.controller.start_residual(ids, on, grasp_target, residual)
-        self._reset_table(ids, pinned_z)
+        self.controller.reset(ids, joint_pos)
+        self._reset_table(ids)
         self.backend.write_sheet(ids, self._to_world(ids, self.task.sample_sheet(ids)))
         self.task.reset(ids)
         self.dr.reset(ids)
         self.observations.reset(ids)
-        self._write_goal(self._derive_sheet())
         self.backend.end_reset(ids)
-        # The goal angle against this episode's start and physics (drawn by now): not past the closed
-        # sheet, and for a pinched start not where it already is.
-        limits = self.backend.goal_angle_limits(ids) if self.task.goal_angle_range is not None else None
-        if limits is not None:
-            start, closed = limits
-            min_diff = (start > 0.0).float() * math.radians(float(self.cfg.fold_pool.grasp_start_min_goal_deg))
-            self.task.limit_goal_angle(ids, start, closed, min_diff)
-            self._write_goal(self._derive_sheet())
+        # The goal angle after the backend's DR draw (end_reset), which sets how far the sheet can close.
+        if self.task.goal_angle_range is not None:
+            self.task.draw_goal_angle(ids, self.backend.closable_fold_angle(ids))
+        self._write_goal(self._derive_sheet())
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
         state = self.sim_state()
@@ -262,31 +239,22 @@ class ClothEnv(DirectRLEnv):
         final["stationary_drift"] = task.drift.clone()
         final["stationary_drift_max"] = task.drift_max.clone()
         final["stationary_yaw"] = task.yaw.clone()
-        fold = task.termination_reasons.get("fold")
-        if task.goal_angle_range is not None and fold is not None:
-            # The fold rate by goal angle: fold x [angle in the third] x 3, whose mean over episodes is
-            # the rate within that third of the range (the logger averages over all finished episodes).
+        if task.goal_angle_range is not None:
+            # The fold rate in each third of the goal angle range: fold x [goal in that third] x 3,
+            # whose mean over the finished episodes (the logger's) is the rate within that third.
             lo, hi = task.goal_angle_range
             third = ((task.geometry.goal_angle - lo) / max(hi - lo, 1e-9) * 3.0).long().clamp(0, 2)
+            fold = task.termination_reasons["fold"].float()
             for k, name in enumerate(("low", "mid", "high")):
-                final[f"fold_goal_{name}"] = fold.float() * (third == k).float() * 3.0
-        grasp = getattr(self.backend, "grasp", None)
-        if grasp is not None and fold is not None:
-            # Likewise by start: pinched in the hand / flat on the table.
-            p = grasp.prob
-            final["start_pinched"] = grasp.active.float()
-            if p > 0.0:
-                final["fold_from_pinched"] = fold.float() * grasp.active.float() / p
-            if p < 1.0:
-                final["fold_from_flat"] = fold.float() * (~grasp.active).float() / (1.0 - p)
-        if self.backend.finger_contact_force() is not None:
-            # At the episode's last step: fingers pressing on the sheet, pads near it, the criterion
-            # without the finger condition, and the longest hold [steps].
-            final["fingers_touching"] = task.fingers_touching.float()
+                final[f"fold_goal_{name}"] = fold * (third == k).float() * 3.0
+        if int(self.cfg.termination.hold_contact_fingers) > 0:
+            # At the episode's last step.
+            final["fingers_pressing"] = task.fingers_pressing.float()
+            final["gripping"] = task.gripping.float()
+            final["fold_in_tolerance"] = task.fold_in_tolerance.float()
+            final["longest_fold_hold"] = task.longest_fold_hold.float()
+        if int(self.cfg.reward.progress_near_fingers) > 0:
             final["fingers_near"] = task.fingers_near.float()
-            final["grip_ok"] = task.grip_ok.float()
-            final["in_tolerance"] = task.in_tolerance.float()
-            final["hold_best"] = task.best_fold_hold.float()
         if task.surface:
             final["aligned_dist"] = task.aligned_dist.clamp(max=1.0)          # inf: no frozen goal yet
             if task.surface_layered:

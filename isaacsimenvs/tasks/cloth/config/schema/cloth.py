@@ -125,19 +125,16 @@ class ClothCfg:
     sheet would measure the tolerance rather than the fold."""
 
     goal_angle_deg: tuple[float, float] | None = None
-    """``[lo, hi]`` [deg]: the goal is the moving half turned an angle about the crease, drawn uniformly
-    from this range per episode, instead of the full fold (``mdp/task.py``, rigid pool only). The
-    fold criterion is then the keypoints within tolerance alone; hold it with
-    ``termination.success_steps``. ``None``: the full fold (180 deg)."""
+    """``[lo, hi]`` [deg]: the goal is the moving half turned about the crease by an angle drawn
+    uniformly from this range per episode, instead of the full fold (rigid pool, keypoint criterion:
+    ``termination.success: fold_error``). The draw stops at the angle the plates can close to
+    (``ClothBackend.closable_fold_angle``). The criterion is then the keypoints within tolerance alone,
+    held for ``termination.success_steps``. ``None``: the full fold (180 deg)."""
 
     keypoint_tolerance_deg: float = 0.0
-    """With ``goal_angle_deg``: the tolerance is at least the chord the moving half's far corners
-    travel in this angle [deg], so a large sheet is not held to a tighter angle than a small one
-    (``keypoint_tolerance`` is 17 deg on a 10 cm sheet, 6 deg on a 30 cm one). 0: ``keypoint_tolerance`` alone."""
-
-    goal_angle_closed_cap: bool = False
-    """With ``goal_angle_deg``: no goal past the angle the plates' contact shells let the sheet close to
-    (180 deg less ``asin(2 x rest offset / half side)``, per episode); such a draw becomes that angle."""
+    """With ``goal_angle_deg``: the keypoint tolerance is at least the chord the moving half's far
+    corners travel in this angle [deg], so a large sheet is not held to a tighter angle than a small
+    one (``keypoint_tolerance`` 1.5 cm is 17 deg on a 10 cm sheet, 6 deg on a 30 cm one). 0: off."""
 
     nan_policy: str = "raise"
     """What to do when any observed quantity goes non-finite: ``"raise"`` or ``"reset"``.
@@ -152,9 +149,13 @@ class ClothCfg:
     everything; the failure has been seen roughly once per three 900-step evals."""
 
     def check(self) -> None:
-        """Reject a sheet that would spawn inside the table: it presents as violent instability rather
-        than as a configuration error, which is exactly how it was first diagnosed here -- as a
-        solver problem."""
+        """Reject a goal angle range outside (0, 180] deg, and a sheet that would spawn inside the
+        table: that presents as violent instability rather than as a configuration error, which is
+        exactly how it was first diagnosed here -- as a solver problem."""
+        if self.goal_angle_deg is not None:
+            lo, hi = (float(v) for v in self.goal_angle_deg)
+            if not 0.0 < lo <= hi <= 180.0:
+                raise ValueError(f"cloth.goal_angle_deg must be 0 < lo <= hi <= 180, got {[lo, hi]}")
         if self.start_height <= self.table_half_thickness:
             raise ValueError(
                 f"cloth start_height {self.start_height:.3f} m does not clear the table: "

@@ -131,8 +131,6 @@ _REST_NAMES = {
     "_keypoint_offsets": "corner_offsets", "mv_folded_rest": "mv", "kp_folded_rest": "kp",
     "sheet_folded_rest": "sheet", "st_rest_centroid": "st_centroid", "st_rest_centred": "st_centred",
 }
-#: The folded rest positions, computed on read from each env's goal angle (``enable_goal_angle``).
-_ANGLE_NAMES = ("mv_folded_rest", "kp_folded_rest", "sheet_folded_rest")
 
 class FoldGeometry:
     """Rest-frame fold quantities, and their live counterparts from the sheet's points."""
@@ -158,7 +156,7 @@ class FoldGeometry:
         ax = self.axis
         crease_local = rest[:, ax].max() - layout.size / 2.0  # the crease at the sheet's midline (= 0)
         self._crease_local = float(crease_local)
-        #: ``(N,)`` each env's goal fold angle [rad] (``enable_goal_angle``); None: the full fold, 180 deg.
+        #: ``(N,)`` each env's goal fold angle [rad] (``enable_goal_angle``); None: the full fold (180 deg).
         self.goal_angle = None
         self.moving_idx = torch.tensor(
             sorted(set(half_indices(layout.resolution, layout.fold_axis, positive=True))), device=device, dtype=torch.long
@@ -225,43 +223,45 @@ class FoldGeometry:
         return self.scale3 * torch.stack((torch.ones_like(a), a, torch.ones_like(a)), dim=-1).unsqueeze(1)
 
     def enable_goal_angle(self) -> None:
-        """The goal becomes the moving half turned ``goal_angle`` [rad, (N,)] about the crease, an
-        angle per env (``cloth.goal_angle_deg``; the task draws it per episode), instead of the full
-        fold: targets, goal pose and goal sheet all follow it. At pi it is the full fold."""
+        """The goal becomes the moving half turned ``goal_angle`` [rad] about the crease, one angle per
+        env, instead of the full fold. Everything built on the goal follows it: the keypoint targets,
+        the goal pose and the goal sheet (the goal point cloud). The task draws the angle per episode."""
         if not self.per_env:
             raise NotImplementedError("cloth.goal_angle_deg needs per-env sheet geometry (the rigid pool)")
         if self.goal_tasks is not None:
             raise NotImplementedError("cloth.goal_angle_deg with fold_pool.goal_task")
         self.goal_angle = torch.full((self.num_envs,), math.pi, device=self.device)
-        moving = torch.zeros(self.rest_local.shape[0], dtype=torch.bool, device=self.device)
-        moving[self.moving_idx] = True
-        self._moving_mask = moving.view(1, -1, 1)
-        for name in _ANGLE_NAMES:
-            self.__dict__.pop(name, None)
+        self._is_moving = torch.zeros(self.rest_local.shape[0], dtype=torch.bool, device=self.device)
+        self._is_moving[self.moving_idx] = True
 
-    def _folded_at_goal_angle(self, name: str) -> torch.Tensor:
-        """``(N, M, 3)`` rest-frame positions with the moving half at each env's goal angle: a point
-        ``d`` past the crease goes to ``d cos`` along the fold axis and ``d sin`` up, plus the ply
-        lift blended in toward the full fold (all of it at 180 deg, as the fixed targets have it)."""
+    def _goal_rest(self, full_fold_rest: torch.Tensor, idx: torch.Tensor | None = None) -> torch.Tensor:
+        """Rest-frame goal positions of the sheet's points ``idx`` (all of them when None): the full
+        fold's ``full_fold_rest``, or with a goal angle the sheet turned to it (:meth:`_sheet_at_goal_angle`)."""
+        if self.goal_angle is None:
+            return full_fold_rest
+        sheet = self._sheet_at_goal_angle()
+        return sheet if idx is None else sheet[:, idx]
+
+    def _sheet_at_goal_angle(self) -> torch.Tensor:
+        """``(N, P, 3)`` the sheet in its rest frame with the moving half turned each env's goal angle
+        about the crease: a point ``d`` past the crease goes to ``d cos`` along the fold axis and
+        ``d sin`` up. The ply gap (``fold_lift``) is added in proportion ``(1 - cos) / 2``, so that at
+        180 deg this is exactly the full fold's goal."""
         ax = self.axis
-        r3 = self._rest3() if self._aspect_fn is not None else self.scale3
-        rest = self.rest_local.unsqueeze(0) * r3
-        crease = self._crease_local * r3[..., ax]
-        d = rest[..., ax] - crease
-        c, s = torch.cos(self.goal_angle).unsqueeze(1), torch.sin(self.goal_angle).unsqueeze(1)
-        turned = rest.clone()
-        turned[..., ax] = crease + d * c
-        turned[..., 2] = rest[..., 2] + d * s + 0.5 * (1.0 - c) * self.layout.fold_lift
-        out = torch.where(self._moving_mask, turned, rest)
-        if name == "sheet_folded_rest":
-            return out
-        return out[:, self.moving_idx if name == "mv_folded_rest" else self.keypoint_idx]
+        scale = self._rest3() if self._aspect_fn is not None else self.scale3
+        flat = self.rest_local.unsqueeze(0) * scale
+        crease = self._crease_local * scale[..., ax]
+        past_crease = flat[..., ax] - crease
+        cos = torch.cos(self.goal_angle).unsqueeze(1)
+        sin = torch.sin(self.goal_angle).unsqueeze(1)
+        turned = flat.clone()
+        turned[..., ax] = crease + past_crease * cos
+        turned[..., 2] = flat[..., 2] + past_crease * sin + 0.5 * (1.0 - cos) * self.layout.fold_lift
+        return torch.where(self._is_moving.view(1, -1, 1), turned, flat)
 
     def __getattr__(self, name: str):
         # Only reached for the rest-geometry names when they are not plain attributes (a pool with a
-        # non-square sheet, or a goal angle per env): computed for each env's sheet now.
-        if name in _ANGLE_NAMES and self.__dict__.get("goal_angle") is not None:
-            return self._folded_at_goal_angle(name)
+        # non-square sheet): scale the nominal tensor to each env's sheet now.
         nominal = self.__dict__.get("_nominal")
         key = _REST_NAMES.get(name)
         if nominal is None or key is None:
@@ -346,7 +346,7 @@ class FoldGeometry:
         """The stage-1 fold: the moving half's corners onto the stationary half."""
         r, c = self.stationary_frame(points_w)
         keypoints = points_w[:, self.keypoint_idx, :]
-        targets = self.folded_w(r, c, self.kp_folded_rest)
+        targets = self.folded_w(r, c, self._goal_rest(self.kp_folded_rest, self.keypoint_idx))
         # The max, not the mean: a fold with one corner still flat on the table is not a fold.
         fold_error = (keypoints - targets).norm(dim=-1).amax(dim=-1)
         return FoldView(
@@ -404,25 +404,25 @@ class FoldGeometry:
     # ------------------------------------------------------------------ the goal
 
     def goal_rotation(self, frame_r: torch.Tensor) -> torch.Tensor:
-        """``(N, 3, 3)``: the moving half's orientation after the fold -- 180 deg about the crease,
-        composed with the stationary half's live rotation. With ``any_fold`` goal tasks: the task's
+        """``(N, 3, 3)``: the moving half's orientation after the fold -- 180 deg about the crease, or
+        the goal angle, composed with the stationary half's live rotation. With ``any_fold`` goal tasks: the task's
         own fold rotation, composed with the live rotation of the part it leaves in place."""
         g = self._active_goal_tasks()
         if g is not None and g.any_fold:
             return torch.bmm(frame_r, g.rot[g.task])
-        flip = torch.eye(3, device=self.device).repeat(self.num_envs, 1, 1)
-        if self.goal_angle is not None:
-            # The turn about the crease by each env's goal angle (the flip below at 180 deg).
-            c, s = torch.cos(self.goal_angle), torch.sin(self.goal_angle)
-            ax = self.axis
-            flip[:, ax, ax] = c
-            flip[:, 2, 2] = c
-            flip[:, 2, ax] = s
-            flip[:, ax, 2] = -s
-            return torch.bmm(frame_r, flip)
-        flip[:, self.axis, self.axis] = -1.0
-        flip[:, 2, 2] = -1.0
-        return torch.bmm(frame_r, flip)
+        # The turn about the crease (the axis in the sheet plane across the fold axis).
+        ax = self.axis
+        turn = torch.eye(3, device=self.device).repeat(self.num_envs, 1, 1)
+        if self.goal_angle is None:
+            turn[:, ax, ax] = -1.0
+            turn[:, 2, 2] = -1.0
+        else:
+            cos, sin = torch.cos(self.goal_angle), torch.sin(self.goal_angle)
+            turn[:, ax, ax] = cos
+            turn[:, 2, 2] = cos
+            turn[:, 2, ax] = sin
+            turn[:, ax, 2] = -sin
+        return torch.bmm(frame_r, turn)
 
     def goal_pose(self, view: FoldView) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``(goal_pos_w, goal_quat, marker_pose)``: the targets' centre and the folded half's
@@ -448,8 +448,8 @@ class FoldGeometry:
         (``mdp/geometry/fold_states.task_arrays(only_half=True)``) up to the folded ply's height."""
         if self.goal_tasks is None:
             frame_r, frame_c = self.stationary_frame(points_w)
-            goal_now_w = self.folded_w(frame_r, frame_c, self.sheet_folded_rest)
-            goal_own_frame = self.sheet_folded_rest
+            goal_own_frame = self._goal_rest(self.sheet_folded_rest)
+            goal_now_w = self.folded_w(frame_r, frame_c, goal_own_frame)
             if not self.per_env:
                 goal_own_frame = goal_own_frame.unsqueeze(0).expand(points_w.shape[0], -1, -1)
             return goal_now_w, goal_own_frame
@@ -485,7 +485,7 @@ class FoldGeometry:
     def folded_half_w(self, view: FoldView) -> torch.Tensor:
         """``(N, M, 3)``: where every point of the moving half belongs when folded -- the goal drawn
         as a copy of the sheet, from the same construction as the scored targets."""
-        return self.folded_w(view.frame_r, view.frame_c, self.mv_folded_rest)
+        return self.folded_w(view.frame_r, view.frame_c, self._goal_rest(self.mv_folded_rest, self.moving_idx))
 
     def folded_half_topology(self) -> list[int]:
         """Triangle indices for :meth:`folded_half_w`. Winding reversed: a fold is a reflection, and

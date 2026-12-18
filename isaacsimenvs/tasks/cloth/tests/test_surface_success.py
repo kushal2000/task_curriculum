@@ -154,8 +154,8 @@ def test_config_rejects_bad_gate(cfg):
     c = copy.deepcopy(cfg)
     c.termination.success = "fold_error"
     c.termination.max_in_place_dist = 0.05
-    with pytest.raises(ValueError):
-        c.termination.check()
+    with pytest.raises(ValueError, match="max_in_place_dist"):
+        c.check()
 
 
 def test_drift_translation_and_yaw(cfg):

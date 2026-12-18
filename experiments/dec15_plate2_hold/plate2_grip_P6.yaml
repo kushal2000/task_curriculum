@@ -1,9 +1,0 @@
-# P6: P1 with the hand acting AROUND the stored squeezing targets in a pinched episode (an offset of at most
-# 0.25 x half the joint range), instead of an absolute position: P1 / P3 at 300 epochs let go of the plate when
-# the ramp ended, because the policy's own absolute hand targets are an open hand. No ramp (nothing to ramp to).
-base: experiments/dec15_plate2_hold/plate2_grip_P1.yaml
-
-env:
-  fold_pool:
-    grasp_start_ramp_steps: 0
-    grasp_start_residual: 0.25
