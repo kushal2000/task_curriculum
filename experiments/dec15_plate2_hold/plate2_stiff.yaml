@@ -1,0 +1,12 @@
+# plate2 with an elastic, stiff, lightly damped hinge: no plasticity (the fold springs back when let go),
+# hinge stiffness 5e-3 .. 5e-2 N m/rad (plate2: 2e-6 .. 2e-3), damping 2e-4 .. 2e-3 (plate2: 2e-3 .. 2e-2).
+# The sheet keeps an angle only while the hand holds it there.
+base: experiments/nov25_better_rigidcloth/plate2/plate2.yaml
+
+env:
+  rigid_cloth:
+    joint_damping: 2.0e-4              # x hinge_damping_scale [1, 10] -> 2e-4 .. 2e-3
+  domain_randomization:
+    cloth:
+      hinge_stiffness: [5.0e-3, 5.0e-2]
+      hinge_yield_deg: [0.0, 0.0]

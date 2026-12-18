@@ -168,6 +168,21 @@ class RewardCfg:
     slide_step_cap: float = MISSING
     """At most this travel [m] is paid per policy step: a sheet thrown off the table would otherwise
     cost more than a fold pays."""
+    progress_near_fingers: int = 0
+    """> 0: the fold progress is paid only on a step where the thumb and at least this many other
+    fingertip pads are within ``progress_near_dist`` of the sheet's surface (the best fold error still
+    ratchets: progress made without them is lost, not deferred). 0: always paid."""
+    progress_near_dist: float = 0.03
+    """That distance [m], pad point to the nearer plate's mid-plane rectangle (the contact shell, up to
+    1 cm, lies inside it)."""
+    grip_rew: float = 0.0
+    """Paid on every step the thumb and ``termination.hold_contact_fingers`` other fingers press on the
+    sheet (the hold's finger condition), folded or not; 0: off. Keep ``grip_rew`` x the episode's steps
+    well under what a fold pays, or holding without folding is the better policy."""
+    hold_rew: float = 0.0
+    """Paid on every step that makes the unbroken hold of the fold criterion longer than any before
+    it this episode; 0 turns it off. With ``termination.success_steps`` > 1 it pays the steps of the
+    hold that the bonus then ends."""
 
 
 @configclass
@@ -296,13 +311,23 @@ class TerminationCfg:
     slab itself (``backends/rigid/penetration.py``). Rigid backend only."""
     finger_penetration_steps: int = MISSING
     """Policy steps in a row deeper than ``max_finger_penetration`` that end the episode (>= 1)."""
+    hold_contact_fingers: int = 0
+    """> 0: a step counts towards the fold (``success_steps``, the hold reward) only while the thumb and
+    at least this many other fingers each press on the sheet with ``hold_contact_force`` or more (the
+    finger's links against the plates, ``backends/rigid/penetration.py``; needs
+    ``max_finger_penetration`` > 0, which builds that readout). 0: no such condition."""
+    hold_contact_force: float = 0.1
+    """That force [N]."""
+    measure_finger_force: bool = False
+    """Read the fingers' contact forces (and log ``fingers_touching``) without the condition."""
     sheet_off_table: bool = MISSING
     """End the episode as a failure once any point of the sheet is outside the table top in xy, at
     any height (reason ``off_table``; a fold entered on that step does not count). Tested on every
     plate's polygon vertices, the sheet's exact outline at its mid-plane. Rigid backend only."""
     off_table_curriculum: OffTableCurriculumCfg = OffTableCurriculumCfg()
 
-    def check(self) -> None:
+    def check(self, goal_angle: bool = False) -> None:
+        """``goal_angle``: the task has a goal angle (``cloth.goal_angle_deg``), whose in-place gate is the drift."""
         if float(self.max_finger_penetration) < 0.0:
             raise ValueError(f"termination.max_finger_penetration must be >= 0, got {self.max_finger_penetration}")
         if int(self.finger_penetration_steps) < 1:
@@ -314,8 +339,10 @@ class TerminationCfg:
         gc = self.gate_curriculum
         if len(gc.max_in_place_dist) != len(gc.slide_penalty_scale):
             raise ValueError("termination.gate_curriculum: max_in_place_dist and slide_penalty_scale need one length")
-        if (len(gc.max_in_place_dist) or float(self.max_in_place_dist) < float("inf")) and self.success != "surface":
-            raise ValueError("termination.max_in_place_dist / gate_curriculum need success: surface")
+        if (len(gc.max_in_place_dist) or float(self.max_in_place_dist) < float("inf")) and self.success != "surface" and not goal_angle:
+            raise ValueError("termination.max_in_place_dist / gate_curriculum need success: surface (or cloth.goal_angle_deg)")
+        if int(self.hold_contact_fingers) > 0 and float(self.max_finger_penetration) <= 0.0:
+            raise ValueError("termination.hold_contact_fingers needs max_finger_penetration > 0 (the contact readout)")
         overhang = [float(v) for v in self.off_table_curriculum.overhang]
         if overhang and not self.sheet_off_table:
             raise ValueError("termination.off_table_curriculum needs sheet_off_table: true")
@@ -536,6 +563,6 @@ class ClothEnvCfg(DirectRLEnvCfg):
         defaults, before task.yaml, recipes or the command line). ``ClothEnv`` calls it."""
         self.cloth.check()
         self.reset.check()
-        self.termination.check()
+        self.termination.check(goal_angle=self.cloth.goal_angle_deg is not None)
         if self.termination.success == "surface" and self.termination.surface.layered and self.cloth.resolution % 2 != 1:
             raise ValueError(f"termination.surface.layered needs an odd cloth.resolution (a crease row), got {self.cloth.resolution}")

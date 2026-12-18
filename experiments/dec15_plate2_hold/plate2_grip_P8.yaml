@@ -1,0 +1,9 @@
+# P8: P6 (the hand acts around the squeezing targets) asking for the thumb + 3 other fingers, near and pressing,
+# instead of the thumb + 2: P1 / P4 learn exactly the count the condition asks for (3 fingers), P6 keeps 4 - 5.
+base: experiments/dec15_plate2_hold/plate2_grip_P6.yaml
+
+env:
+  reward:
+    progress_near_fingers: 3
+  termination:
+    hold_contact_fingers: 3

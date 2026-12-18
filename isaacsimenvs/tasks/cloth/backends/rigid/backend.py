@@ -15,6 +15,7 @@ size (``env_size``); the task scales its rest geometry by ``xy_scale``.
 
 from __future__ import annotations
 
+import math
 import os
 
 import numpy as np
@@ -26,6 +27,7 @@ from isaacsimenvs.tasks.cloth.backends.scene import table_half_xy
 from isaacsimenvs.tasks.cloth.backends.rigid import checks, contacts
 from isaacsimenvs.tasks.cloth.backends.rigid import scene as pool_scene
 from isaacsimenvs.tasks.cloth.backends.rigid.physx import DEFAULT_MU, size_gpu_buffers
+from isaacsimenvs.tasks.cloth.backends.rigid.grasp_start import GraspStart
 from isaacsimenvs.tasks.cloth.backends.rigid.penetration import FingerPenetration, author_contact_report, finger_link_names
 from isaacsimenvs.tasks.cloth.backends.rigid.plasticity import HingePlasticity
 from isaacsimenvs.tasks.cloth.backends.rigid.randomization import PlateRandomization
@@ -138,6 +140,7 @@ class RigidBackend(ClothBackend):
         self.goal_tasks = None
         #: Set by :meth:`start`: until then resets keep the shape the startup proofs left in place.
         self.started = False
+        self.grasp = None   # pinched starts (fold_pool.grasp_start_prob), built in start()
         self.physics_dr: PlateRandomization | None = None
         self.plasticity: HingePlasticity | None = None
         self.penetration: FingerPenetration | None = None
@@ -177,8 +180,12 @@ class RigidBackend(ClothBackend):
             self.penetration = FingerPenetration(
                 self, self._finger_link_names, self.cfg.termination.max_finger_penetration
             )
+            term = self.cfg.termination
+            self.penetration.measure_force = bool(term.measure_finger_force) or int(term.hold_contact_fingers) > 0
         self.shape_weights = self.shape_weights.to(self.device)
         pool_scene.init_start_folds(self)
+        if float(self.cfg.fold_pool.grasp_start_prob) > 0.0:
+            self.grasp = GraspStart(self)
         if self.goal_tasks is not None:
             pool_scene.start_goal_tasks(self)
         self.started = True
@@ -230,6 +237,8 @@ class RigidBackend(ClothBackend):
         if self.cfg.reset.init_sheet_on_table:
             xy_w, yaw = self._fit_on_table(env_ids, xy_w, yaw)
         self.pool.place(env_ids, xy_w, yaw)
+        if self.grasp is not None:
+            self.grasp.write_sheet(env_ids)
 
     def _fit_on_table(self, env_ids: torch.Tensor, xy_w: torch.Tensor, yaw: torch.Tensor):
         """``reset.init_sheet_on_table``: the drawn start moved so the whole sheet lies on the table
@@ -304,6 +313,14 @@ class RigidBackend(ClothBackend):
     def begin_reset(self, env_ids: torch.Tensor) -> None:
         if self.started:
             self.draw_episode(env_ids)
+            if self.grasp is not None:
+                self.grasp.draw(env_ids)
+
+    def grasp_start(self, env_ids: torch.Tensor):
+        """The pinched starts of this reset (``grasp_start.GraspStart.robot_state``), or None."""
+        if self.grasp is None or not self.started:
+            return None
+        return self.grasp.robot_state(env_ids)
 
     def draw_episode(self, env_ids: torch.Tensor) -> None:
         """The episode's shape and folded start for ``env_ids`` (a viewer may override it)."""
@@ -312,6 +329,23 @@ class RigidBackend(ClothBackend):
     def draw_start_folds(self, env_ids: torch.Tensor, shapes: torch.Tensor) -> None:
         """The folded start of ``env_ids``, running ``shapes``."""
         pool_scene.draw_start_folds(self, env_ids, shapes)
+
+    def finger_contact_force(self):
+        return None if self.penetration is None else self.penetration.finger_force
+
+    def goal_angle_limits(self, env_ids: torch.Tensor):
+        """The start angle is the pinched start's hinge (0 for a flat one); the closed angle is pi less
+        the angle the two contact shells (rest offset each) keep the far edges apart by."""
+        n = int(env_ids.numel())
+        start = torch.zeros(n, device=self.device)
+        if self.grasp is not None:
+            start = torch.where(self.grasp.active[env_ids], self.grasp.hinge[self.grasp.entry[env_ids]], start)
+        closed = torch.full((n,), math.pi, device=self.device)
+        if self.physics_dr is not None and "contact_margin" in self.physics_dr.sample:
+            half = 0.5 * torch.as_tensor(self.env_size_np, device=self.device, dtype=torch.float32)[env_ids]
+            margin = self.physics_dr.sample["contact_margin"][env_ids]
+            closed = math.pi - torch.asin((2.0 * margin / half).clamp(0.0, 1.0))
+        return start, closed
 
     def end_reset(self, env_ids: torch.Tensor) -> None:
         if self.physics_dr is not None:

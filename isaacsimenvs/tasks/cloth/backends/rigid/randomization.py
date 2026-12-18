@@ -47,6 +47,9 @@ class PlateRandomization:
         self._split_rng = torch.Generator(device=b.device)
         self._split_rng.manual_seed(20261201 + int(getattr(b.cfg, "seed", 0) or 0))
         self.sample["contact_margin"] = torch.full((n,), self.contact_margin, device=b.device)
+        #: (N,) a rest offset [m] the next draw gives the env instead of drawing one; NaN: drawn
+        #: (``grasp_start.py``: a pinched start keeps the rest offset it was made with).
+        self.pin_contact_margin = torch.full((n,), float("nan"), device=b.device)
         rd = b.cfg.domain_randomization.cloth
         if rd.hinge_stiffness_log and min(float(v) for v in rd.hinge_stiffness) <= 0.0:
             raise ValueError(f"hinge_stiffness_log needs hinge_stiffness > 0 at both ends, got {tuple(rd.hinge_stiffness)}")
@@ -143,6 +146,8 @@ class PlateRandomization:
 
         if varies(rd.contact_margin_offset) and self.contact_margin > 0.0:
             margin = (self.contact_margin + uni(rd.contact_margin_offset)).clamp(min=0.0)
+            pin = self.pin_contact_margin[ids]
+            margin = torch.where(torch.isnan(pin), margin, pin)
             m_cpu = margin.cpu().unsqueeze(1)
             for art, (keep, local, l_cpu) in zip(arts, rows):
                 if local.numel() == 0:

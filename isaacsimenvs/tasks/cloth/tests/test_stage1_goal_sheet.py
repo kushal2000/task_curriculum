@@ -70,3 +70,64 @@ def test_stage1_goal_follows_the_sheet_and_lift():
     # A sheet folded exactly onto its goal meets the fold criterion's targets: zero fold error.
     folded_view = geometry.derive(goal_w, torch.zeros_like(goal_w))
     assert float(folded_view.fold_error.max()) < 1e-5
+
+
+def test_goal_angle_targets():
+    """``enable_goal_angle``: at 180 deg the targets are the full fold's; at any angle a sheet whose
+    moving half is turned that angle about the crease has no fold error, and one left flat is off by
+    the chord of the angle at its far corners."""
+    num_envs, fold_lift = 6, 0.002
+    xy_scale = torch.rand(num_envs) * 0.8 + 0.7
+    fixed = _stage1_geometry(num_envs, xy_scale, fold_lift)
+    geometry = _stage1_geometry(num_envs, xy_scale, fold_lift)
+    geometry.enable_goal_angle()
+    for name in ("mv_folded_rest", "kp_folded_rest", "sheet_folded_rest"):
+        assert float((getattr(geometry, name) - getattr(fixed, name)).abs().max()) < 1e-6
+    flip = fixed.goal_rotation(torch.eye(3).repeat(num_envs, 1, 1))
+    assert float((geometry.goal_rotation(torch.eye(3).repeat(num_envs, 1, 1)) - flip).abs().max()) < 1e-6
+
+    angle = torch.rand(num_envs) * (math.pi - 0.5) + 0.5
+    geometry.goal_angle[:] = angle
+    rest = geometry.rest_local.unsqueeze(0) * geometry.scale3                       # (N, P, 3), crease on x = 0
+    turned = rest.clone()
+    d = rest[:, geometry.moving_idx, 0]
+    turned[:, geometry.moving_idx, 0] = d * torch.cos(angle).unsqueeze(1)
+    turned[:, geometry.moving_idx, 2] = d * torch.sin(angle).unsqueeze(1)
+    yaw_rot = _yaw_rot(torch.rand(num_envs) * 2.0 * math.pi)
+    to_world = lambda p: torch.einsum("nij,npj->npi", yaw_rot, p) + torch.tensor([0.3, -0.2, TABLE_Z])
+    zero = torch.zeros(num_envs, rest.shape[1], 3)
+    lift = 0.5 * (1.0 - torch.cos(angle)) * fold_lift
+    assert float((geometry.derive(to_world(turned), zero).fold_error - lift).abs().max()) < 1e-5
+    half = 0.5 * xy_scale * fixed.layout.size
+    chord = 2.0 * half * torch.sin(0.5 * angle)
+    assert float((geometry.derive(to_world(rest), zero).fold_error - chord).abs().max()) < fold_lift + 1e-5
+    # The goal's orientation is the turned half's: its rest x axis points along (cos, 0, sin) in the sheet frame.
+    x_axis = geometry.goal_rotation(torch.eye(3).repeat(num_envs, 1, 1))[:, :, 0]
+    want = torch.stack((torch.cos(angle), torch.zeros(num_envs), torch.sin(angle)), dim=-1)
+    assert float((x_axis - want).abs().max()) < 1e-6
+
+
+def test_thumb_and_others_and_goal_limits():
+    """The finger condition (the thumb and k others) and the goal angle's limits (closed cap, away from the start)."""
+    import math
+    from types import SimpleNamespace
+
+    import torch
+
+    from isaacsimenvs.tasks.cloth.mdp.task import ClothTask
+
+    task = SimpleNamespace(thumb=4)
+    on = torch.tensor([[1, 1, 0, 0, 1], [1, 1, 1, 1, 0], [0, 0, 0, 1, 1], [1, 0, 1, 0, 1]], dtype=torch.bool)
+    assert ClothTask._thumb_and_others(task, on, 2).tolist() == [True, False, False, True]
+
+    n = 4000
+    goal = torch.empty(n).uniform_(math.radians(30), math.pi)
+    task = SimpleNamespace(
+        goal_angle_range=(math.radians(30), math.pi), cfg=SimpleNamespace(cloth=SimpleNamespace(goal_angle_closed_cap=True)),
+        geometry=SimpleNamespace(goal_angle=goal.clone()),
+    )
+    start = torch.full((n,), math.radians(70)); closed = torch.full((n,), math.radians(160))
+    ClothTask.limit_goal_angle(task, torch.arange(n), start, closed, torch.full((n,), math.radians(20)))
+    out = task.geometry.goal_angle
+    assert float(out.max()) <= math.radians(160) + 1e-6 and float(out.min()) >= math.radians(30) - 1e-6
+    assert float(((out - start).abs() < math.radians(20)).float().mean()) < 1e-3

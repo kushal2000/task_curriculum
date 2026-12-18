@@ -1,0 +1,8 @@
+# F1: flat start, both finger conditions (P1's): is the flat start still feasible on the stiff plate?
+base: experiments/dec15_plate2_hold/plate2_grip.yaml
+
+env:
+  reward:
+    progress_near_fingers: 2
+  termination:
+    hold_contact_fingers: 2

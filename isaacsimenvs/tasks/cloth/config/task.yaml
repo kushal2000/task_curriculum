@@ -45,6 +45,9 @@ common:
     fold_axis: x
     max_folded_footprint: 0.65
     keypoint_tolerance: 0.04
+    goal_angle_deg: null                 # [lo, hi] deg: a goal fold angle per episode instead of the full fold (rigid only)
+    goal_angle_closed_cap: false         # with goal_angle_deg: no goal past the angle the contact shells let the sheet close to
+    keypoint_tolerance_deg: 0.0          # with goal_angle_deg: the tolerance is at least this angle's chord at the far corners
 
   # --- what the policy and critic read
   obs:
@@ -85,6 +88,10 @@ common:
     slide_penalty_scale: 0.0             # per metre of stationary-half xy travel; 0: off
     slide_deadband: 0.005                # m/s
     slide_step_cap: 0.005                # m per policy step (0.3 m/s)
+    progress_near_fingers: 0             # > 0: fold progress paid only with the thumb + this many other pads near the sheet
+    progress_near_dist: 0.03
+    grip_rew: 0.0                        # per step the hold's finger condition is met (termination.hold_contact_fingers); 0: off
+    hold_rew: 0.0                        # per step that lengthens the hold of the fold criterion; 0: off
 
   reset:
     reset_position_noise_x: 0.1
@@ -105,6 +112,9 @@ common:
     success: fold_error                  # fold_error | surface (mdp/surface_match.py)
     max_finger_penetration: 0.0          # > 0: a finger deeper than this inside a plate [m] ...
     finger_penetration_steps: 10         # ... for this many policy steps in a row ends the episode as a failure (rigid only)
+    hold_contact_fingers: 0              # > 0: the hold counts only with the thumb + this many other fingers pressing on the sheet
+    hold_contact_force: 0.1              # N
+    measure_finger_force: false          # read and log the fingers' contact forces without that condition
     sheet_off_table: false               # true: any point of the sheet off the table top ends the episode as a failure (rigid only)
     off_table_curriculum:                # empty list: off
       overhang: []                       # per stage, m past the table's edges allowed (.inf: no end)
@@ -195,6 +205,11 @@ rigid:
     init_fold_prob: 0.0
     init_fold_deg: [15.0, 120.0]
     init_fold_starts: single             # single | other
+    grasp_start_prob: 0.0                # share of episodes starting with the sheet pinched in the hand
+    grasp_start_ramp_steps: 0            # policy steps over which a pinched start's hand targets go from the stored ones to the policy's
+    grasp_start_residual: 0.0            # > 0: a pinched start's hand action is an offset from the stored targets (x half the joint range)
+    grasp_start_min_goal_deg: 0.0        # a pinched start's goal angle at least this far from its start angle
+    grasp_start_bank: null               # the bank of those states (.npz)
     goal_task:
       mode: "off"                        # off | half_fold | any_fold
       accept_lookalike: false

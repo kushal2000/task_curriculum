@@ -124,6 +124,21 @@ class ClothCfg:
     folded flap settles wherever the drape puts it, and demanding rigid-body precision from a
     sheet would measure the tolerance rather than the fold."""
 
+    goal_angle_deg: tuple[float, float] | None = None
+    """``[lo, hi]`` [deg]: the goal is the moving half turned an angle about the crease, drawn uniformly
+    from this range per episode, instead of the full fold (``mdp/task.py``, rigid pool only). The
+    fold criterion is then the keypoints within tolerance alone; hold it with
+    ``termination.success_steps``. ``None``: the full fold (180 deg)."""
+
+    keypoint_tolerance_deg: float = 0.0
+    """With ``goal_angle_deg``: the tolerance is at least the chord the moving half's far corners
+    travel in this angle [deg], so a large sheet is not held to a tighter angle than a small one
+    (``keypoint_tolerance`` is 17 deg on a 10 cm sheet, 6 deg on a 30 cm one). 0: ``keypoint_tolerance`` alone."""
+
+    goal_angle_closed_cap: bool = False
+    """With ``goal_angle_deg``: no goal past the angle the plates' contact shells let the sheet close to
+    (180 deg less ``asin(2 x rest offset / half side)``, per episode); such a draw becomes that angle."""
+
     nan_policy: str = "raise"
     """What to do when any observed quantity goes non-finite: ``"raise"`` or ``"reset"``.
 

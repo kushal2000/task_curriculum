@@ -101,7 +101,7 @@ class LiveViewer:
         with gui.add_folder("Scene"):
             g_env = gui.add_dropdown("show env", [self.env_label(w) for w in range(self.n_env)])
             g_start = gui.add_dropdown("start pose", list(self.reset_starts))
-            g_tol = gui.add_slider("fold tolerance [mm]", 5.0, 60.0, 0.5, float(inner.cfg.cloth.keypoint_tolerance) * 1e3)
+            g_tol = gui.add_slider("fold tolerance [mm]", 1.0, 60.0, 0.5, float(inner.cfg.cloth.keypoint_tolerance) * 1e3)
             g_reset = gui.add_button("reset this env")
             g_reset_all = gui.add_button("reset all envs")
             for f in self.features:

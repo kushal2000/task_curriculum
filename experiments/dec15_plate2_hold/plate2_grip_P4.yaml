@@ -1,0 +1,8 @@
+# P4: P1 plus 0.5 per step the thumb + 2 other fingers press on the sheet (reward.grip_rew), folded or not:
+# P1 at 300 epochs let go of the plate when the ramp ended (4.8 fingers on it at step 5, 1.3 at step 45).
+# At most 0.5 x 600 steps an episode, against 600 + 1000 for a completed hold.
+base: experiments/dec15_plate2_hold/plate2_grip_P1.yaml
+
+env:
+  reward:
+    grip_rew: 0.5

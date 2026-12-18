@@ -88,6 +88,14 @@ class FingerPenetration:
         #: Per plate count: (its contact view, the env of each sensor row); built on the first read.
         self.views: list[tuple[object, torch.Tensor]] | None = None
         self.episode_max = torch.zeros(b.num_envs, device=b.device)
+        #: ``measure_force``: also read each finger's contact force on the plates, ``finger_force`` (N, F) [N]
+        #: -- per finger of ``RobotSpec.fingertip_link_names`` (that order), summed over its links and the plates.
+        self.measure_force = False
+        self.finger_prefixes = [name.rsplit("_", 1)[0] + "_" for name in b.robot_spec.fingertip_link_names]
+        self.finger_force = torch.zeros(b.num_envs, len(self.finger_prefixes), device=b.device)
+
+    def _finger_of(self, link: str) -> int:
+        return next(i for i, prefix in enumerate(self.finger_prefixes) if link.startswith(prefix))
 
     def _build_views(self) -> None:
         from isaacsim.core.simulation_manager import SimulationManager
@@ -127,7 +135,10 @@ class FingerPenetration:
                 [int(re.search(r"/env_(\d+)/", path).group(1)) for path in view.sensor_paths],
                 device=b.device, dtype=torch.long,
             )
-            self.views.append((view, sensor_env))
+            sensor_finger = torch.tensor(
+                [self._finger_of(path.rsplit("/", 1)[-1]) for path in view.sensor_paths], device=b.device, dtype=torch.long,
+            )
+            self.views.append((view, sensor_env, sensor_finger))
         self.physics_dt = float(b.sim.get_physics_dt())
         print(
             f"[finger_penetration] contact readout on {len(self.link_names)} finger links x the plates "
@@ -140,7 +151,14 @@ class FingerPenetration:
         if self.views is None:
             self._build_views()
         depth = torch.zeros(b.num_envs, device=b.device)
-        for view, sensor_env in self.views:
+        n_fingers = len(self.finger_prefixes)
+        if self.measure_force:
+            self.finger_force = torch.zeros(b.num_envs * n_fingers, device=b.device)
+        for view, sensor_env, sensor_finger in self.views:
+            if self.measure_force:
+                # (sensors, plates, 3) the net force of each finger link / plate pair this physics step.
+                force = view.get_contact_force_matrix(dt=self.physics_dt).to(b.device).norm(dim=-1).sum(dim=-1)
+                self.finger_force.index_add_(0, sensor_env * n_fingers + sensor_finger, force)
             _force, _point, _normal, separation, pair_counts, pair_starts = view.get_contact_data(dt=self.physics_dt)
             pair_counts = pair_counts.to(b.device).long()             # (sensors, plates)
             num_contacts = int(pair_counts.sum())
@@ -154,6 +172,8 @@ class FingerPenetration:
             contact_depth = (-separation.to(b.device).reshape(-1)[contact_index]).clamp(min=0.0)
             contact_env = sensor_env[pair_of_contact // pair_counts.shape[1]]
             depth.scatter_reduce_(0, contact_env, contact_depth, "amax")
+        if self.measure_force:
+            self.finger_force = torch.nan_to_num(self.finger_force.view(b.num_envs, n_fingers), nan=0.0, posinf=0.0)
         self.episode_max = torch.maximum(self.episode_max, depth)
         self.deep_steps = torch.where(depth > self.threshold, self.deep_steps + 1, torch.zeros_like(self.deep_steps))
         return depth

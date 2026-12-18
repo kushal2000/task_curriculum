@@ -1,0 +1,29 @@
+# plate2_grip (2026-12-16): the goal-angle hold on the STIFF ELASTIC plate (plate2_stiff.yaml), with what
+# the first three runs (plate2_hold_*) showed was missing. Shared by the four runs below; on its own it is
+# the flat start with no finger condition.
+#
+#   sheet       plate2_stiff: no plasticity, hinge 5e-3 .. 5e-2 N m/rad, damping 2e-4 .. 2e-3
+#   goal        an angle in 30-180 deg per episode, not past the angle the contact shells let the sheet close to
+#   success     keypoints within the chord of 5 deg at the far corners (floor 4 mm) for 120 steps (2 s) in a row,
+#               the stationary half within the in-place gate (12 -> 2 cm by stages, with the slide penalty:
+#               the earlier in-place curriculum's values)
+#   reward      plate2's, plus 5 per step that lengthens the hold, the 1000 bonus when the hold is complete
+#   logged      fingers_touching / fingers_near / grip_ok / in_tolerance / hold_best at each episode's end
+base: experiments/dec15_plate2_hold/plate2_stiff.yaml
+
+env:
+  cloth:
+    goal_angle_deg: [30.0, 180.0]
+    goal_angle_closed_cap: true
+    keypoint_tolerance: 0.004
+    keypoint_tolerance_deg: 5.0
+  reward:
+    hold_rew: 5.0
+  termination:
+    success_steps: 120
+    measure_finger_force: true
+    gate_curriculum:
+      max_in_place_dist:   [0.12, 0.09, 0.06, 0.04, 0.03, 0.02]
+      slide_penalty_scale: [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0]
+      advance_rate: 0.5
+      window_episodes: 50000

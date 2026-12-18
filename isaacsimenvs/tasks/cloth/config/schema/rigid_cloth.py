@@ -361,12 +361,42 @@ class FoldPoolCfg:
       folds (corners, strips, diagonals, bottom-up), each part at its own angle. A shape whose only
       fold is the target (``box2``) starts flat."""
 
+    grasp_start_prob: float = 0.0
+    """Share of episodes that start with the sheet already pinched in the hand: the moving plate
+    lifted, the thumb on its inner face and the four fingers on its outer one, taken from
+    ``grasp_start_bank`` (``backends/rigid/grasp_start.py``). 0 = never."""
+
+    grasp_start_bank: str | None = None
+    """The bank of pinched start states (``.npz``, made by ``experiments/dec15_plate2_hold/tools/make_bank.py``),
+    relative to the repository root. Needed with ``grasp_start_prob`` > 0."""
+
+    grasp_start_ramp_steps: int = 0
+    """A pinched start's hand targets go from the stored squeezing ones to the policy's over this many
+    policy steps (linearly), instead of being the policy's from step 1: the hand action is an absolute
+    position, and an action that knows nothing of the grasp opens it within two steps. 0: off."""
+
+    grasp_start_residual: float = 0.0
+    """> 0: in an episode that starts pinched the hand action is an offset from the stored squeezing
+    targets for the whole episode -- this x half the joint range at |a| = 1 -- instead of an absolute
+    position (``JointController.start_residual``). 0: absolute, as everywhere else."""
+
+    grasp_start_min_goal_deg: float = 0.0
+    """With ``cloth.goal_angle_deg``: a pinched start's goal angle is redrawn (a few times) while it is
+    within this many degrees of the angle the sheet starts at, so holding still is not a fold."""
+
     goal_task: GoalTaskCfg = GoalTaskCfg()
     """One-fold goal tasks, the look-alike criterion and the travel sector (``GoalTaskCfg``)."""
 
     def check(self) -> None:
         if not 0.0 <= float(self.init_fold_prob) <= 1.0:
             raise ValueError(f"fold_pool.init_fold_prob must be in [0, 1], got {self.init_fold_prob}")
+        if not 0.0 <= float(self.grasp_start_prob) <= 1.0:
+            raise ValueError(f"fold_pool.grasp_start_prob must be in [0, 1], got {self.grasp_start_prob}")
+        if float(self.grasp_start_prob) > 0.0:
+            if not self.grasp_start_bank:
+                raise ValueError("fold_pool.grasp_start_prob > 0 needs fold_pool.grasp_start_bank")
+            if float(self.init_fold_prob) > 0.0 or self.merged_view or not self.one_shape_per_env:
+                raise ValueError("fold_pool.grasp_start_prob needs one_shape_per_env, init_fold_prob 0 and no merged_view")
         if self.init_fold_starts not in ("single", "other"):
             raise ValueError(f"fold_pool.init_fold_starts must be single or other, got {self.init_fold_starts!r}")
         lo, hi = (float(v) for v in self.init_fold_deg)
