@@ -112,9 +112,9 @@ class VbdClothCfg(ClothCfg):
 
     # --- coupling (defaults carried from the cable result) --------------------------------
     proxy_mode: str = MISSING
-    """See `docs/phase4_cable_env.md`. `lagged` syncs the hand's *begin* pose with its *end*
-    velocities; the mismatch scales with hand speed and was the single change that took the cable
-    from ~0 to 5 goals in an episode."""
+    """See `docs/reports/0_before_cloth/phase4_cable_env.md`. `lagged` syncs the hand's *begin* pose
+    with its *end* velocities; the mismatch scales with hand speed and was the single change that took
+    the cable from ~0 to 5 goals in an episode."""
 
     substeps: int = MISSING
     """Cloth substeps inside one coupled step, i.e. the VBD timestep is ``sim.dt / newton.num_substeps

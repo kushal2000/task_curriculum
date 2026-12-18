@@ -296,7 +296,8 @@ def main() -> None:
         # CUDA_VISIBLE_DEVICES, and both --rl_device and --sim_device default to cuda:0 -- so
         # without this every rank puts its whole scene on GPU 0 and dies in Warp's allocator,
         # which presents as an out-of-memory bug rather than a device-binding one. The same trap
-        # was hit once already in the throughput benchmark (docs/phase4_cable_env.md:664).
+        # was hit once already in the throughput benchmark
+        # (docs/reports/0_before_cloth/phase4_cable_env.md:664).
         import torch
 
         from isaacsimenvs.scripts.evaluation.protocol import use_single_object_variant

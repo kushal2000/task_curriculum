@@ -12,7 +12,7 @@ without ever seeing cloth. Zero-shot on the Newton VBD cloth it folds 81% pinned
 the 4 cm cutoff and 46% / 29% at 1.5 cm. For reference, the policy trained directly on the cloth
 scores 100% / 97% (4 cm) and 84% / 47% (1.5 cm). The follow-up fine-tune of run 2 on 7 shapes
 (ft7, 1.2e9 env-steps) was evaluated on the wrong checkpoint, one from about epoch 10. **Whether that
-fine-tune helped is not yet known.** See `4_physx/finetune_7shapes.md` and `docs/training_plan.md`.
+fine-tune helped is not yet known.** See `4_physx/finetune_7shapes.md`.
 
 ## Glossary
 
@@ -31,6 +31,17 @@ fine-tune helped is not yet known.** See `4_physx/finetune_7shapes.md` and `docs
 | **coef 0** | SAPG block 5 (task reward only). Every eval uses it. |
 
 ## The line of work and its reports
+
+### 0. Before cloth folding: `0_before_cloth/`
+
+The phases before the cloth task. Their code is gone (the cable task) or has changed since; they are
+kept as the record of what was measured then.
+
+| report | what it covers |
+|---|---|
+| `phase1_baseline.md` | the pretrained SimToolReal policy on the Play task, PhysX: 13.6 goals per episode |
+| `phase3_newton_transfer.md` | the same policy on Newton / MJWarp: it transfers |
+| `phase4_cable_env.md` | a cable goal-reaching task on Newton (removed since); the `proxy_mode: lagged` hand coupling the VBD cloth still uses |
 
 ### 1. Training directly on the VBD cloth (Aug - Sep): `1_vbd_cloth/`
 
@@ -123,13 +134,11 @@ run 3 s3, 157622 s1.
   last one.** Normally the two are minutes apart, but in a fine-tune the best checkpoint can stay at
   the very start, as it did for ft7. To evaluate a fine-tune, use `nn/last_*_ep_<N>_*.pth`.
 
-## Planned work
+## Planned work (2026-10-11)
 
-`docs/training_plan.md` (drafted 2026-10-11, awaiting confirmation): re-evaluate the ft7 ep_1526
-checkpoints, then continue training ft-flat and ft-initfold, with a learning-rate comparison.
+Re-evaluate the ft7 ep_1526 checkpoints, then continue training ft-flat and ft-initfold, with a
+learning-rate comparison. (The plan document, `docs/training_plan.md`, is not in this repository.)
 
-## Earlier documents
+## Setup
 
-`docs/phase1_baseline.md`, `docs/phase3_newton_transfer.md` and `docs/phase4_cable_env.md` cover the
-phases before cloth folding (Play task baseline, transfer to Newton, the cable task).
-`docs/isaacsim_installation.md` covers environment setup.
+`docs/installation/README.md` covers environment setup.

@@ -86,8 +86,14 @@ isaacsimenvs/
     visualization/  live viewer, interactive captures, design diagrams
     robots/         asset fetch, self-collision pairs, Wuji hand sysid replay
 experiments/        launchers, and the recipes of past studies (<date>_<study>/)
+deploy/             the real robot: nodes (robot, perception, viewer, recorder) talking over ZMQ
+  simtoolreal/      the Play policy on the real robot (README: setup, modes, safety)
+  rigid2deform/     the fold policies on the real robot: keypoint and point-cloud
+  nodes/ utils/     shared by both; calibration/: camera extrinsics, FoundationStereo crops
+assets/             the robot (flexiv_wuji/: URDFs, vendor meshes, Wuji hand sysid) and table URDFs
 rl_games/           vendored rl_games (PPO, SAPG)
-docs/               installation, phase notes, reports
+third_party/        aioflexiv, aiowuji (submodules: the arm and hand drivers)
+docs/               installation, reports (docs/reports/README.md is the index)
 ```
 
 Tests are Kit-free and beside the code: `experiments/newton_py -m pytest`.
