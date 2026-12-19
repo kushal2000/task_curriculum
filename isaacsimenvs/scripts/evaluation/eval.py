@@ -152,10 +152,11 @@ def _goal_student_success(env_cfg) -> None:
     if getattr(obs, "object", None) != "pointcloud" or obs.pointcloud.goal not in GOAL_CLOUDS:
         return
     term = env_cfg.termination
-    term.success = "surface"
+    if term.success != "surface_ordered":       # a student trained on the designated fold keeps it
+        term.success = "surface"
     term.surface.ref_step = int(obs.pointcloud.ref_step)
     print(
-        f"[episodes] goal point-cloud student ({obs.pointcloud.goal}): success surface, "
+        f"[episodes] goal point-cloud student ({obs.pointcloud.goal}): success {term.success}, "
         + (f"tolerance {float(term.surface.tolerance_m)} m, " if float(term.surface.tolerance_m) > 0
            else f"tolerance {float(term.surface.tolerance_frac)} x side, ")
         + f"goal frozen at step {term.surface.ref_step}, "

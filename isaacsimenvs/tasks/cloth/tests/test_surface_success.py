@@ -288,3 +288,30 @@ def test_absolute_tolerance_replaces_the_fraction(cfg):
     c.termination.surface.tolerance_m = -0.01
     with pytest.raises(ValueError):
         c.termination.check()
+
+
+def test_surface_ordered_counts_only_the_designated_fold(cfg):
+    """``surface_ordered``: the designated fold, moved and turned on the table, counts; the mirror
+    fold (which ``surface`` accepts) and the flat sheet do not; the in-place gate is per particle."""
+    c = copy.deepcopy(cfg)
+    c.termination.success = "surface_ordered"
+    flat = _flat()
+    goal = _fold(flat, -1)
+    task = _task(c, goal)
+    ref = int(c.termination.surface.ref_step)
+    task._update_surface(_view(flat), _steps(ref))
+    assert not bool(task.is_folded(_view(flat)).any())
+    moved = _rotz(goal, 90.0) + torch.tensor([0.05, -0.04, 0.0])
+    task._update_surface(_view(moved), _steps(ref + 1))
+    assert bool(task.is_folded(_view(moved)).all()) and torch.all(task.aligned_dist < 1e-5)
+    assert torch.all(task.in_place_dist > 0.04)
+    for mirror in (_fold(flat, +1), _rotz(_fold(flat, +1), 180.0), _rotz(_fold(flat, +1), 90.0) + torch.tensor([0.05, -0.04, 0.0])):
+        task._update_surface(_view(mirror), _steps(ref + 2))
+        assert not bool(task.is_folded(_view(mirror)).any()) and torch.all(task.aligned_dist > 0.3 * SIZE)
+
+    c.termination.max_in_place_dist = 0.02
+    gated = _task(c, goal)
+    gated._update_surface(_view(goal + torch.tensor([0.01, 0.0, 0.0])), _steps(ref))
+    assert bool(gated.is_folded(_view(goal)).all())
+    gated._update_surface(_view(moved), _steps(ref + 1))
+    assert not bool(gated.is_folded(_view(moved)).any())

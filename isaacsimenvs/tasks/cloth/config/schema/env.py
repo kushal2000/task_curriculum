@@ -293,11 +293,13 @@ class TerminationCfg:
     the designated goal and the footprint halved (look-alikes with ``accept_lookalike``).
     ``surface``: the sheet's surface within ``surface.tolerance_frac`` of its side of the goal sheet's
     surface, both ways, after the best in-plane placement -- any fold that looks like the goal
-    (needs ``fold_pool.goal_task``)."""
+    (needs ``fold_pool.goal_task``). ``surface_ordered``: as ``surface``, but each particle against
+    its own place in the goal sheet -- only the designated fold (left over right is not right over
+    left); ``surface.layered`` / ``skip_far`` / ``fine_side`` and the alignment settings are not used."""
     surface: SurfaceSuccessCfg = SurfaceSuccessCfg()
     max_in_place_dist: float = MISSING
     """The in-place gate [m]; ``.inf``: off. With ``success: surface`` a fold also needs the two-sided
-    max distance to the frozen goal, NOT aligned, below this; with ``cloth.goal_angle_deg`` it needs
+    max distance to the frozen goal, NOT aligned, below this (``surface_ordered``: the per-particle one); with ``cloth.goal_angle_deg`` it needs
     the stationary half's drift below it. Neither: not allowed."""
     drift_settle_steps: int = MISSING
     """Policy steps into the episode at which the stationary half's anchor is latched; its drift and
@@ -328,8 +330,8 @@ class TerminationCfg:
             raise ValueError(f"termination.max_finger_penetration must be >= 0, got {self.max_finger_penetration}")
         if int(self.finger_penetration_steps) < 1:
             raise ValueError(f"termination.finger_penetration_steps must be >= 1, got {self.finger_penetration_steps}")
-        if self.success not in ("fold_error", "surface"):
-            raise ValueError(f"termination.success must be fold_error or surface, got {self.success!r}")
+        if self.success not in ("fold_error", "surface", "surface_ordered"):
+            raise ValueError(f"termination.success must be fold_error, surface or surface_ordered, got {self.success!r}")
         if float(self.surface.tolerance_m) < 0.0:
             raise ValueError(f"termination.surface.tolerance_m must be >= 0, got {self.surface.tolerance_m}")
         gc = self.gate_curriculum
@@ -565,8 +567,8 @@ class ClothEnvCfg(DirectRLEnvCfg):
         if goal_angle and term.success != "fold_error":
             raise ValueError("cloth.goal_angle_deg needs termination.success: fold_error (the keypoint criterion)")
         in_place_gate = len(term.gate_curriculum.max_in_place_dist) or float(term.max_in_place_dist) < float("inf")
-        if in_place_gate and term.success != "surface" and not goal_angle:
-            raise ValueError("termination.max_in_place_dist / gate_curriculum need success: surface or cloth.goal_angle_deg")
+        if in_place_gate and term.success == "fold_error" and not goal_angle:
+            raise ValueError("termination.max_in_place_dist / gate_curriculum need success: surface / surface_ordered or cloth.goal_angle_deg")
         if float(self.reward.grip_rew) != 0.0 and int(term.hold_contact_fingers) <= 0:
             raise ValueError("reward.grip_rew needs termination.hold_contact_fingers > 0")
         if self.termination.success == "surface" and self.termination.surface.layered and self.cloth.resolution % 2 != 1:

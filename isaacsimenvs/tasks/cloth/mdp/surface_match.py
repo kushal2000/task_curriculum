@@ -31,6 +31,11 @@ neighbour a fraction of a millimetre farther than the nearest, never a nearer on
 never underestimated. (``torch.cdist`` without its matmul shortcut is exact but 30x slower: 360 ms
 for 7680 envs.)
 
+``ordered_distance`` (``termination.success: surface_ordered``): the same two distances WITH the
+particle correspondence -- the farthest any particle is from its own place in the goal sheet. Only the
+designated fold counts: on a square sheet, left over right is not right over left (no turn in the table
+plane takes one to the other).
+
 ``distance_lower_bound``: a cheap number no in-plane placement can get below, to skip the alignment
 of sheets that cannot be folded (``termination.surface.skip_far``).
 
@@ -43,7 +48,8 @@ import math
 
 import torch
 
-__all__ = ["aligned_distance", "cloud_extent", "dense_grid", "distance_lower_bound", "in_place_distance", "samples_nest", "two_sided_distance"]
+__all__ = ["aligned_distance", "cloud_extent", "dense_grid", "ordered_distance", "distance_lower_bound", "in_place_distance",
+           "samples_nest", "two_sided_distance"]
 
 
 def dense_grid(grid_points: torch.Tensor, resolution: int, side: int) -> torch.Tensor:
@@ -231,3 +237,19 @@ def in_place_distance(sheet: torch.Tensor, goal: torch.Tensor, resolution: int, 
     dist_max, _ = two_sided_distance(dense_grid(sheet - centre, resolution, fine_side),
                                      dense_grid(goal - centre, resolution, fine_side), env_chunk=env_chunk)
     return dist_max
+
+
+def ordered_distance(sheet: torch.Tensor, goal: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Particle ``i`` of the sheet against particle ``i`` of the goal (module doc); ``(N, P, 3)`` grids, one frame.
+
+    Returns ``(N,)`` each: ``in_place`` the farthest particle from its goal place as the sheet lies;
+    ``max`` the same after the sheet is turned about z by ``yaw`` and shifted in x, y to the least-squares
+    fit of its particles to their goal places (closed form; never tilted or lifted)."""
+    in_place = (sheet - goal).norm(dim=-1).amax(dim=1)
+    sheet_c = torch.cat((sheet[..., :2] - sheet[..., :2].mean(dim=1, keepdim=True), sheet[..., 2:]), dim=-1)
+    goal_c = torch.cat((goal[..., :2] - goal[..., :2].mean(dim=1, keepdim=True), goal[..., 2:]), dim=-1)
+    cross = (sheet_c[..., 0] * goal_c[..., 1] - sheet_c[..., 1] * goal_c[..., 0]).sum(dim=1)
+    dot = (sheet_c[..., :2] * goal_c[..., :2]).sum(dim=(1, 2))
+    yaw = torch.atan2(cross, dot)
+    aligned = (_rotate_about_z(sheet_c, yaw) - goal_c).norm(dim=-1).amax(dim=1)
+    return {"max": aligned, "in_place": in_place, "yaw": yaw}

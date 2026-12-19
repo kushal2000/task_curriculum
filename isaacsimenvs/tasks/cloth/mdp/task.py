@@ -28,8 +28,10 @@ looks like the goal counts, wherever it was made. With ``surface.layered`` (the 
 compared only with the goal's same ply under that placement (``mdp/surface_layered.py``), so a top ply
 misaligned over the bottom one fails. ``termination.max_in_place_dist`` (``.inf`` by default)
 also requires the two-sided max distance to the frozen goal WITHOUT alignment below it: the in-place
-gate. With ``surface`` the old criterion is still reported (``fold_designated``), not acted on; the
-fold progress reward stays the designated fold error.
+gate. ``surface_ordered``: as ``surface`` (frozen goal, tolerance, placement, gate), but every
+particle against its OWN place in the goal sheet (``surface_match.ordered_distance``): only the
+designated fold counts, left over right is not right over left. With either the old criterion is still
+reported (``fold_designated``), not acted on; the fold progress reward stays the designated fold error.
 
 **A goal angle** (``cloth.goal_angle_deg: [lo, hi]``, rigid pool). The goal is the moving half turned
 about the crease by an angle drawn per episode, instead of the full fold (``FoldGeometry.
@@ -213,8 +215,9 @@ class ClothTask:
         # The surface criterion (module doc): the frozen goal sheet (world frame, particle grid) and
         # this step's distances to it [m] -- after the best in-plane placement (the unlabelled one and,
         # with ``surface.layered``, the layered one), and as it is.
-        self.surface = self.cfg.termination.success == "surface"
-        self.surface_layered = self.surface and bool(self.cfg.termination.surface.layered)
+        self.surface_ordered = self.cfg.termination.success == "surface_ordered"
+        self.surface = self.surface_ordered or self.cfg.termination.success == "surface"
+        self.surface_layered = self.cfg.termination.success == "surface" and bool(self.cfg.termination.surface.layered)
         n_particles = int(self.geometry.layout.resolution) ** 2
         self.frozen_goal_w = torch.zeros(n, n_particles, 3, device=dev)
         self.goal_is_frozen = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -290,7 +293,7 @@ class ClothTask:
     @property
     def surface_dist(self) -> torch.Tensor:
         """``(N,)`` the distance the surface criterion holds below its tolerance: the layered one with
-        ``surface.layered``, else the unlabelled aligned one."""
+        ``surface.layered``, else the aligned one (unlabelled; per particle with ``surface_ordered``)."""
         return self.layered_dist if self.surface_layered else self.aligned_dist
 
     def surface_tolerance(self) -> torch.Tensor:
@@ -541,6 +544,12 @@ class ClothTask:
         # No distance before the goal is frozen, nor for a diverged sheet (reset this step anyway).
         no_distance = ~torch.isfinite(view.points_w).all(dim=-1).all(dim=-1) | ~self.goal_is_frozen
         inf = torch.full((self.num_envs,), float("inf"), device=self.device, dtype=sheet.dtype)
+        if self.surface_ordered:
+            ordered = surface_match.ordered_distance(sheet, self.frozen_goal_w)
+            self.aligned_dist = torch.where(no_distance, inf, ordered["max"])
+            self.in_place_dist = torch.where(no_distance, inf, ordered["in_place"])
+            self.aligned_yaw = ordered["yaw"]
+            return
 
         # ``surface.skip_far``: the alignment (most of this function's time) only where the sheet can
         # be within the tolerance. ``far``: no placement brings it there (``distance_lower_bound`` above

@@ -108,7 +108,7 @@ common:
 
   termination:
     success_steps: 1
-    success: fold_error                  # fold_error | surface (mdp/surface_match.py)
+    success: fold_error                  # fold_error | surface | surface_ordered (mdp/surface_match.py)
     max_finger_penetration: 0.0          # > 0: a finger deeper than this inside a plate [m] ...
     finger_penetration_steps: 10         # ... for this many policy steps in a row ends the episode as a failure (rigid only)
     hold_contact_fingers: 0              # > 0: the hold counts only with the thumb + this many other fingers pressing on the sheet (rigid only)
