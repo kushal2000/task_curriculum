@@ -13,6 +13,11 @@ env:
   physx_chain:
     friction_model: cloth_min
   domain_randomization:
+    pointcloud:                 # version C: block pointcloud as it was until 12-19 (extrinsic errors, 0-6 steps)
+      delay_max: 6
+      cam_pos_noise: [0.05, 0.05, 0.05]
+      calib_xyz: [0.015, 0.015, 0.01]
+      calib_rot_deg: 2.0
     cloth:
       slat_friction_scale: [0.7, 1.5]
       robot_friction_scale: [0.7, 1.3]

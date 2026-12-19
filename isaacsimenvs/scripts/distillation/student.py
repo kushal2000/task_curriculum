@@ -23,8 +23,7 @@ __all__ = [
     "PointNet", "TeacherNet", "StudentNet", "SplitStudentNet",
 ]
 
-#: The camera errors the 11-16 students called version C (``--noise``): ``config/dr/pointcloud.yaml``
-#: without its delay.
+#: The camera errors the 11-16 students called version C (``--noise``): extrinsic errors, depth noise, drops.
 _VERSION_C = {
     "cam_pos_noise": [0.05, 0.05, 0.05], "calib_xyz": [0.015, 0.015, 0.01], "calib_rot_deg": 2.0,
     "depth_noise_std_range": [0.001, 0.004], "drop_prob_range": [0.0, 0.3],

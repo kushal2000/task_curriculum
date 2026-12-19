@@ -10,11 +10,14 @@ says what it belongs to. Built from the sim's state without rendering:
   dilation); a candidate is seen by a camera when it is inside the image (the D415 depth field of
   view) and within ``depth_tol`` of the nearest surface in its pixel. One model for every kind of
   occlusion: cloth by robot, robot by cloth, either by itself;
-* noise -- per-camera calibration error, depth noise along the ray, random drops, a per-episode
-  delay of the whole cloud (all off by default; ``domain_randomization.pointcloud``);
-* real-cloud effects -- what the real cloud was measured to differ by (also off by default; DR
-  block ``pointcloud_real``): robot points lost close over the table, floating points, a larger
-  cloth share; and ``cameras`` builds the cloud from one camera instead of two;
+* noise (``domain_randomization.pointcloud``, all off by default), in two layers:
+  any depth camera (DR block ``pointcloud``): depth noise along the ray, random drops, a per-episode
+  delay of the whole cloud;
+  the real perception pipeline (DR block ``pointcloud_real``): robot points lost close over the
+  table, floating points, a larger cloth share.
+  The cameras are taken as calibrated (the newest extrinsics); a per-camera calibration error is
+  there (``calib_*``, ``cam_pos_noise``) but in neither block;
+* ``cameras`` builds the cloud from one camera instead of two;
 * crop and count -- the box, then ``n_points`` candidates drawn with probability proportional to
   the surface area each stands for (uniform density over what is visible, like a voxel filter).
 
@@ -112,12 +115,13 @@ class PointCloudSetup:
     cam_a_base: tuple[float, float, float] = (0.6446, -0.9631, 0.8564)
     """Camera A's optical centre in the robot base frame (left_camera_nov7.json, ``T_base_cam``).
     Env frame = base + ``robot_root_pos``."""
-    cam_b_base: tuple[float, float, float] = (-0.5352, -0.9046, 0.8636)
-    """Camera B (right_camera_nov10.json)."""
+    cam_b_base: tuple[float, float, float] = (-0.5348, -0.9155, 0.8813)
+    """Camera B (right_camera_nov30_4pm.json). Both are the newest files of deploy/calibration/extrinsics/
+    (``tests/test_camera_extrinsics.py`` checks them against the files): after a new calibration, here too."""
     cam_a_rot: tuple[float, ...] | None = (0.45143, 0.56156, -0.69344, 0.89216, -0.26982, 0.36229, 0.01635, -0.78221, -0.62280)
     """Camera A's rotation in the base frame (``T_base_cam[:3, :3]``, row-major): its columns are
     the camera's x (right), y (down), z (forward) axes. ``None``: look at the box centre, no roll."""
-    cam_b_rot: tuple[float, ...] | None = (0.37935, -0.59643, 0.70736, -0.92303, -0.19097, 0.33399, -0.06412, -0.77962, -0.62297)
+    cam_b_rot: tuple[float, ...] | None = (0.38810, -0.60970, 0.69112, -0.91895, -0.19902, 0.34047, -0.07003, -0.76724, -0.63752)
     fov_h_deg: float = 65.0
     fov_v_deg: float = 40.0
     img_w: int = 208
@@ -131,17 +135,19 @@ class PointCloudSetup:
     chunk: int = 1024
     """Envs per batch (memory)."""
 
-    # --- camera errors (all off by default; domain_randomization.pointcloud) ---
-    cam_pos_noise: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    calib_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    calib_rot_deg: float = 0.0
-    """Per-episode rigid error of EACH camera's cloud, about the box centre."""
+    # --- any depth camera (all off by default; DR block pointcloud) ---
     depth_noise_std_range: tuple[float, float] = (0.0, 0.0)
     drop_prob_range: tuple[float, float] = (0.0, 0.0)
     delay_max: int = 0
     """The cloud is this many policy steps old at most (per-episode lag, uniform in 0..max)."""
 
-    # --- real-cloud effects (all off by default; DR block pointcloud_real) ---
+    # --- extrinsic errors (off, in no DR block: the cameras are calibrated; the 11-16 students' version C had them) ---
+    cam_pos_noise: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    calib_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    calib_rot_deg: float = 0.0
+    """Per-episode rigid error of EACH camera's cloud, about the box centre."""
+
+    # --- the real perception pipeline (all off by default; DR block pointcloud_real) ---
     near_table_drop_episode_prob: float = 0.0
     """The share of episodes that lose robot points close over the table (the real black hand and arm
     vanish with the black table there). The cloth's points stay."""

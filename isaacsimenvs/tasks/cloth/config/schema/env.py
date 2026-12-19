@@ -381,20 +381,23 @@ class PointCloudDRCfg:
     """The sheet as the point-cloud policy sees it (``obs.object: pointcloud``): the two depth cameras'
     errors; ``perception/pointcloud.py``. Per-episode draws unless marked."""
 
+    # Any depth camera (DR block ``pointcloud``).
     delay_max: int = 0
     """Lag of the whole cloud in policy steps, uniform in ``0 .. delay_max``."""
+    depth_noise_std_range: tuple[float, float] = (0.0, 0.0)
+    """The std of the per-point noise along the camera ray [m], drawn in this range; the noise every step."""
+    drop_prob_range: tuple[float, float] = (0.0, 0.0)
+    """The share of visible points dropped (holes, segmentation misses), drawn in this range; the drops every step."""
+
+    # Extrinsic errors: in no DR block (the cameras are calibrated; the 11-16 students' version C had them).
     cam_pos_noise: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """Each camera's position, uniform in +- this per axis [m] (what it can see from where)."""
     calib_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """Rigid offset of each camera's cloud, uniform in +- this per axis [m]: the two clouds do not coincide."""
     calib_rot_deg: float = 0.0
     """Rigid turn of each camera's cloud about the box centre, per axis up to this angle."""
-    depth_noise_std_range: tuple[float, float] = (0.0, 0.0)
-    """The std of the per-point noise along the camera ray [m], drawn in this range; the noise every step."""
-    drop_prob_range: tuple[float, float] = (0.0, 0.0)
-    """The share of visible points dropped (holes, segmentation misses), drawn in this range; the drops every step."""
 
-    # What the real cloud was measured to differ by (DR block ``pointcloud_real``).
+    # What the real perception pipeline does to the cloud (DR block ``pointcloud_real``).
     near_table_drop_episode_prob: float = 0.0
     """The share of episodes that lose robot points close over the table (real: the black hand and arm
     go with the black table). The cloth's points stay."""

@@ -82,7 +82,8 @@ independent in both.
 | --- | --- | --- |
 | `proprio` | `domain_randomization.proprio` | every field but the sheet's 0-3 steps late, joint position / velocity noise |
 | `keypoints` | `domain_randomization.keypoints` | the sheet pose the keypoints come from: 0-5 steps late, noise 1 cm / 5 deg, per-episode bias 5 / 5 / 2 mm, 3 deg |
-| `pointcloud` | `domain_randomization.pointcloud` | the cloud: 0-6 steps late, camera position, per-camera calibration, depth noise, dropped points |
+| `pointcloud` | `domain_randomization.pointcloud` | the cloud as any depth camera gives it: 0-8 steps late, depth noise, dropped points (the cameras calibrated) |
+| `pointcloud_real` | `domain_randomization.pointcloud` | on top of `pointcloud`, what the real perception pipeline does: robot points lost near the table, floating points, the cloth's share of the cloud |
 | `action` | `domain_randomization.action` | action delay 0-3 steps, action noise 0.05 |
 | `robot` | `domain_randomization.robot` | PD gains x0.7-1.3; hand joint friction x0.7-1.3 and torque limit x0.85-1.15 (needs `hand_sysid`) |
 | `cloth` | `domain_randomization.cloth` | plate / robot / table friction (needs `cloth_min`); hinge damping, stiffness, plate mass (PhysX only) |

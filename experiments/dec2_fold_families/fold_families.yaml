@@ -9,7 +9,7 @@
 #                 sheet side 10-25 cm, aspect 0.5 / 0.75 / 1, 1 mm plates. 288 pool shapes.
 #   observation   the Play student's: 64 live cloth points (768 candidates, Warp visibility), 64 goal points
 #                 (goal_fixed, frozen at step 12), one PointNet per cloud; critic: 7 x 7 sheet grids, no keypoints.
-#   camera DR     pointcloud block without the extrinsics (cameras calibrated): depth noise, drops, cloud 0-6 steps late.
+#   camera DR     pointcloud block (cameras calibrated): depth noise, drops; the cloud 0-6 steps late.
 #   material      plate2's: 1-10 kg/m^2, bending rigidity 1e-6 .. 1e-3 N m (log), rest offset 0-10 mm; plasticity OFF.
 #   hinges        material x geometric factor, then per episode, log-uniform: centre damping x[1, 10],
 #                 non-centre stiffness x[1, 10], damping x[0.05, 1]; armature 1e-4.
@@ -66,10 +66,7 @@ env:
     hinge_armature: 1.0e-4
 
   domain_randomization:
-    pointcloud:                     # cameras calibrated: no extrinsic errors
-      cam_pos_noise: [0.0, 0.0, 0.0]
-      calib_xyz: [0.0, 0.0, 0.0]
-      calib_rot_deg: 0.0
+    pointcloud: {delay_max: 6}      # the block's 0-8 came on 12-19
     proprio: {delay_max: 3}
     action: {delay_max: 2}
     cloth:

@@ -29,6 +29,9 @@ NOISE = {
     "drop": ("random drop 0-30%", ("drop_prob_range",)),
 }
 
+#: the extrinsic errors the "cams" and "calib" switches turn on (in no DR block: the cameras are calibrated)
+EXTRINSIC_ERRORS = {"cam_pos_noise": [0.05, 0.05, 0.05], "calib_xyz": [0.015, 0.015, 0.01], "calib_rot_deg": 2.0}
+
 
 def _t(v):
     return tuple(float(x) for x in v) if isinstance(v, (tuple, list)) else float(v)
@@ -42,9 +45,9 @@ class PointCloud(Feature):
         self.obs = viewer.inner.observations.pointcloud
         self.cloud = self.obs.cloud
         fields = [f for _label, fs in NOISE.values() for f in fs]
-        #: per field: off (the DR group's default), on (the pointcloud DR block's value)
+        #: per field: off (the DR group's default), on (the pointcloud DR block's value; version C's extrinsic errors)
         self.off = {f: getattr(type(viewer.inner.cfg.domain_randomization.pointcloud)(), f) for f in fields}
-        self.on = dr_block("pointcloud")["domain_randomization"]["pointcloud"]
+        self.on = {**EXTRINSIC_ERRORS, **dr_block("pointcloud")["domain_randomization"]["pointcloud"]}
         self._cam_key = None
         self._syncing = False  # the boxes are being set by the viewer, not by the user
 
