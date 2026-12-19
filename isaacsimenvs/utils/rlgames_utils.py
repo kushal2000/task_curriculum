@@ -292,9 +292,25 @@ def register_rlgames_env(
         wrapper_cls = _DAggerRlGamesVecEnvWrapper
 
     wrapped = wrapper_cls(env, rl_device, clip_obs, clip_actions)
+
+    # rl_games saves vec_env.get_env_state() in every checkpoint and passes it back to
+    # set_env_state on resume; RlGamesGpuEnv inherits IVecEnv's no-ops. Forward both to the task
+    # env when it keeps training state of its own (PlayEnv: the success-tolerance curriculum).
+    task_env = env.unwrapped
+
+    class _StatefulRlGamesGpuEnv(RlGamesGpuEnv):
+        def get_env_state(self):
+            getter = getattr(task_env, "get_env_state", None)
+            return getter() if getter is not None else None
+
+        def set_env_state(self, env_state):
+            setter = getattr(task_env, "set_env_state", None)
+            if setter is not None:
+                setter(env_state)
+
     vecenv.register(
         "IsaacRlgWrapper",
-        lambda config_name, num_actors, **kw: RlGamesGpuEnv(config_name, num_actors, **kw),
+        lambda config_name, num_actors, **kw: _StatefulRlGamesGpuEnv(config_name, num_actors, **kw),
     )
     env_configurations.register(
         name,

@@ -757,6 +757,17 @@ class A2CBase(BaseAlgorithm):
         if SKIP:
             print("Skipping loading of many things in a2c_common.set_full_state_weights because the shapes don't match")
             print(f"self.num_actors = {self.num_actors}, weights['current_rewards'].shape = {weights['current_rewards'].shape if 'current_rewards' in weights else 'not in weights'}")
+        # ...or unless the env restored its episodes too (env_state["restores_episodes"]). The
+        # simulator restarts every episode from a fresh reset on resume, so the saved obs, done
+        # flags, LSTM hidden states and running episode rewards / lengths belong to episodes that
+        # no longer exist; an LSTM fed a stale hidden state can stall until its episode times out
+        # (Yibo's f613fd1b on the newer branches, which keys on env_state being None; Play now
+        # saves its tolerance curriculum as env_state, so that test would no longer fire).
+        saved_env_state = weights.get('env_state', None)
+        if not SKIP and not (isinstance(saved_env_state, dict) and saved_env_state.get('restores_episodes', False)):
+            SKIP = True
+            print("Not restoring the checkpoint's rollout state (obs, dones, rnn states, running episode "
+                  "rewards/lengths): the env restarts its episodes from scratch on resume")
 
         for key in ['rnn_states', 'dones', 'obs', 'current_rewards', 'current_shaped_rewards', 'current_lengths']:
             if key in weights:

@@ -23,6 +23,7 @@ from .utils.obs_utils import (
 from .utils.reset_utils import allocate_state_buffers, reset_env_state
 from .utils.reward_utils import compute_rewards
 from .utils.scene_utils import apply_physx_material_properties, setup_scene
+from .utils.curriculum_state import get_tolerance_curriculum_state, set_tolerance_curriculum_state
 from .utils.termination_utils import compute_terminations, update_tolerance_curriculum
 
 
@@ -66,6 +67,13 @@ class PlayEnv(DirectRLEnv):
     def _apply_action(self) -> None:
         # Called decimation times per policy step; idempotent.
         self.robot.set_joint_position_target(self._cur_targets)
+
+    # rl_games checkpoints these (rlgames_utils.register_rlgames_env) so a resume keeps the curriculum.
+    def get_env_state(self) -> dict:
+        return get_tolerance_curriculum_state(self)
+
+    def set_env_state(self, env_state: dict | None) -> None:
+        set_tolerance_curriculum_state(self, env_state)
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         update_tolerance_curriculum(self)
