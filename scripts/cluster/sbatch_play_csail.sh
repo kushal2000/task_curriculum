@@ -47,9 +47,12 @@ case "$WRENCH_DR" in
 esac
 
 RUN_DIR="runs/${RUN_BASE}/${SLURM_JOB_ID:-local}"
-# Newest checkpoint from any earlier chunk of this run (last_* every save_frequency epochs, plus best).
+# Newest checkpoint from any earlier chunk of this run. SAPG writes the numbered nn/last_*_ep_*
+# snapshots only at epochs save_frequency * k^2 (1k, 4k, 9k, ... 64k, 81k), and overwrites
+# last/model.pth every 200 epochs, so last/model.pth is usually the newest. If a job died while
+# writing it, rl_games' load_checkpoint falls back to last/model.pth.old (200 epochs older).
 RESUME=()
-LAST_CKPT="$(ls -t runs/"${RUN_BASE}"/*/*/nn/*.pth 2>/dev/null | head -1 || true)"
+LAST_CKPT="$(ls -t runs/"${RUN_BASE}"/*/*/nn/*.pth runs/"${RUN_BASE}"/*/*/last/model.pth 2>/dev/null | head -1 || true)"
 if [ -n "$LAST_CKPT" ]; then
     RESUME=(--checkpoint "$LAST_CKPT" --checkpoint_load_mode resume)
 fi
