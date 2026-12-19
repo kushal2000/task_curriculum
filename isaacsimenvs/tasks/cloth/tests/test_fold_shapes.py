@@ -19,11 +19,11 @@ L = 0.05
 #: Loaded at import time too, because the fold list parametrises a test.
 _POOL = load_module("isaacsimenvs/tasks/cloth/mdp/geometry/fold_shapes.py", "fold_shapes").POOL
 
-#: The 2vert+hinge group (designs/2vert+hinge/): box4-mid's strips with the outer creases on a 5 x 5
+#: The 2vert+hinge group (designs/legacy/2vert+hinge/): box4-mid's strips with the outer creases on a 5 x 5
 #: grid, half fold only, one diagram for the whole folder.
 VERT = {f"2vert_hinge-L{a}-R{b}" for a in (20, 35, 50, 65, 80) for b in (20, 35, 50, 65, 80)}
 
-#: The 2flaps+hinge group (designs/2flaps+hinge/, make_2flaps_hinge.py): the half fold + one random
+#: The 2flaps+hinge group (designs/legacy/2flaps+hinge/, make_2flaps_hinge.py): the half fold + one random
 #: crease in each half, 32 seeded variants, one diagram for the whole folder.
 FLAPS = {f"2flaps_hinge_{i:02d}" for i in range(32)}
 
@@ -253,7 +253,7 @@ def test_designs_are_the_pool(fold_shapes):
         "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2", "plate2_rect",
     } | VERT | FLAPS | FAMILY_SHAPES
     for p in paths:
-        if p.parent != fold_shapes.DESIGN_DIR:  # a group folder: one diagram named after the folder
+        if p.parent != fold_shapes.DESIGN_DIR / "legacy":  # a group folder: one diagram named after the folder
             p = p.parent / f"{p.parent.name}.yaml"
         assert p.with_suffix(".png").exists(), f"{p.name}: render its diagram (render_fold_designs.py)"
 

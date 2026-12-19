@@ -79,8 +79,9 @@ For evaluation and viewers the env answers `fold_error()`, `fold_targets_w()`,
 
 The robot (`RobotSpec` and the URDF -> USD pipeline) is `isaacsimenvs/robots/`, shared with the Play
 task; the training-time wandb viewer is `isaacsimenvs/scripts/visualization/wandb_viewer/`.
-The fold shapes are YAML designs with a PNG each in `isaacsimenvs/tasks/cloth/config/designs/`
-(regenerate the PNGs with `isaacsimenvs/scripts/visualization/rigid_cloth/render_designs.py`).
+The fold shapes are YAML designs in `isaacsimenvs/tasks/cloth/config/designs/`: the six fold-shape
+families in `<family>/` (`scripts/visualization/rigid_cloth/make_fold_families.py`), the earlier pools
+in `legacy/` (see `designs/README.md`).
 
 The observation is the encoding the Play prior was trained on: the sheet's moving half as a rigid
 object (`FoldView.object_*`), the fold goal as a pose (`ClothTask.goal_*`), so every cloth

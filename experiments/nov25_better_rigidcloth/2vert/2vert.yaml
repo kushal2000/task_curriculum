@@ -1,4 +1,4 @@
-# 2vert: plate2's recipe on the 25 2vert+hinge shapes (config/designs/2vert+hinge/: four vertical
+# 2vert: plate2's recipe on the 25 2vert+hinge shapes (config/designs/legacy/2vert+hinge/: four vertical
 # strips, centre crease + one outer crease on each side on a 5 x 5 grid, half fold only, 1 mm plates).
 #
 #   experiments/submit.sh experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \

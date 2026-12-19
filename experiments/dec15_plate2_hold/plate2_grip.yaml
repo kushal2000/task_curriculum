@@ -1,13 +1,13 @@
-# plate2_grip (2026-12-16): the goal-angle hold on the STIFF ELASTIC plate (plate2_stiff.yaml). On its own
-# it is the flat start with no finger condition; plate2_grip_F1.yaml adds the finger conditions.
+# plate2_grip (2026-12-16): the goal-angle hold on plate2_stiff's stiff elastic plate, flat start, no finger
+# condition (plate2_grip_F1.yaml adds them). One file on rigid_cloth_right_wuji (was plate2_grip -> plate2_stiff ->
+# nov25 plate2 -> the run; composes to the same recipe).
 #
-#   sheet       plate2_stiff: no plasticity, hinge 5e-3 .. 5e-2 N m/rad, damping 2e-4 .. 2e-3
+#   sheet       plate2_stiff.yaml's: no plasticity, hinge 5e-3 .. 5e-2 N m/rad, damping 2e-4 .. 2e-3
 #   goal        an angle per episode, uniform in 30-180 deg up to the angle the contact shells let the sheet close to
 #   success     keypoints within the chord of 5 deg at the far corners (floor 4 mm) for 120 steps (2 s) in a row,
-#               the stationary half within the in-place gate (12 -> 2 cm by stages, with the slide penalty:
-#               the earlier in-place curriculum's values)
+#               the stationary half within the in-place gate (12 -> 2 cm by stages, with the slide penalty)
 #   reward      plate2's, plus 5 per step that lengthens the hold, the 1000 bonus when the hold is complete
-base: experiments/dec15_plate2_hold/plate2_stiff.yaml
+base: rigid_cloth_right_wuji
 
 env:
   cloth:
@@ -16,10 +16,32 @@ env:
     keypoint_tolerance_deg: 5.0
   reward:
     hold_rew: 5.0
+  rigid_cloth:
+    density: 1.0
+    joint_damping: 2.0e-4
+    contact_margin: 0.005
+  physx_chain:
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+  fold_pool:
+    shapes: [plate2]
+    size_range: [0.10, 0.30]
+    park_spacing: 0.5                  # > sqrt(2) x 0.30 (fold_pool.check)
+    thickness_range: [0.001, 0.001]
   termination:
+    max_finger_penetration: 0.005
+    finger_penetration_steps: 10
     success_steps: 120
     gate_curriculum:
       max_in_place_dist:   [0.12, 0.09, 0.06, 0.04, 0.03, 0.02]
       slide_penalty_scale: [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0]
       advance_rate: 0.5
       window_episodes: 50000
+  domain_randomization:
+    cloth:
+      mass_scale: [1.0, 10.0]
+      hinge_stiffness: [5.0e-3, 5.0e-2]
+      hinge_stiffness_log: true
+      hinge_damping_scale: [1.0, 10.0]
+      hinge_yield_deg: [0.0, 0.0]
+      contact_margin_offset: [-0.005, 0.005]

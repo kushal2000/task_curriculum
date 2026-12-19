@@ -1,4 +1,4 @@
-"""Render the fold-pool YAML designs (``isaacsimenvs/tasks/cloth/config/designs/``) as PNG schematics.
+"""Render the single legacy fold-pool designs (``isaacsimenvs/tasks/cloth/config/designs/legacy/*.yaml``) as PNG schematics.
 
     .venv_isaaclab3/bin/python isaacsimenvs/scripts/visualization/rigid_cloth/render_designs.py [--only box2-mid ...]
 
@@ -114,7 +114,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--only", nargs="*", default=None, help="design names (default: all)")
     args = p.parse_args()
-    for path in sorted(fs.DESIGN_DIR.glob("*.yaml")):
+    for path in sorted((fs.DESIGN_DIR / "legacy").glob("*.yaml")):
         if args.only and path.stem not in args.only:
             continue
         print("wrote", render(fs, path))

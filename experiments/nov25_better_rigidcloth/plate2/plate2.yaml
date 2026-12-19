@@ -1,4 +1,4 @@
-# plate2: the half fold (config/designs/plate2.yaml, box2-mid's geometry) on 1 mm plates, with the
+# plate2: the half fold (config/designs/legacy/plate2.yaml, box2-mid's geometry) on 1 mm plates, with the
 # sheet's physics drawn per env over the ranges below. Everything else is the base recipe's
 # (Flexiv + right Wuji, HAND2_DRIVE hand, no obs / action / robot DR, 3052 epochs).
 #

@@ -1,4 +1,4 @@
-# 2flaps_hinge: plate2's recipe on the 32 2flaps+hinge shapes (config/designs/2flaps+hinge/: the half
+# 2flaps_hinge: plate2's recipe on the 32 2flaps+hinge shapes (config/designs/legacy/2flaps+hinge/: the half
 # fold + one random crease in each half, drawn independently, seeded; 1 mm plates; written by
 # isaacsimenvs/scripts/visualization/rigid_cloth/make_2flaps_hinge.py).
 #

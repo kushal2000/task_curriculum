@@ -32,8 +32,9 @@ Without it the sheet has a slit along that line and its halves fold independentl
 four-crease vertex has the rigid-origami behaviour of a real map fold: it folds along ONE line at a
 time (horizontal OR vertical), and a fully folded sheet can then fold along the other.
 
-The shapes are YAML designs in ``tasks/cloth/config/designs/`` (schema: ``load_design``), each with a
-PNG diagram beside it (``isaacsimenvs/scripts/visualization/rigid_cloth/render_designs.py``).
+The shapes are YAML designs under ``tasks/cloth/config/designs/`` (schema: ``load_design``): the fold-shape
+families in ``<family>/`` (``make_fold_families.py``), the earlier pools in ``legacy/``. Each single design has
+a PNG diagram beside it (``render_designs.py``), each group folder one diagram for the folder.
 
 **Every shape can do the stage-1 half fold** (``+x`` half over onto ``-x``, root on the ``-x``
 side); that is the membership rule for the pool. Shapes that only fold some other way (a diagonal,
@@ -588,7 +589,7 @@ def load_design(path: str | Path, size: float | None = None, thickness: float | 
 
 def design_paths(design_dir: str | Path = DESIGN_DIR) -> dict[str, Path]:
     """Every design YAML under ``design_dir``, keyed by shape name. A family of variants (e.g. the
-    ``2vert+hinge/`` group) lives in a subfolder of its own, with one diagram for the folder. A family's
+    ``legacy/2vert+hinge/`` group) lives in a subfolder of its own, with one diagram for the folder. A family's
     ``family.yaml`` (its geometries and shape table, ``fold_families.py``) is not a design."""
     out: dict[str, Path] = {}
     for path in sorted(Path(design_dir).rglob("*.yaml")):

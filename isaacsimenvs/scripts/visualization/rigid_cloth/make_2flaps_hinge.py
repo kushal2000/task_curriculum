@@ -2,7 +2,7 @@
 
     .venv_isaaclab3/bin/python isaacsimenvs/scripts/visualization/rigid_cloth/make_2flaps_hinge.py
 
-Writes ``tasks/cloth/config/designs/2flaps+hinge/2flaps_hinge_NN.yaml`` (``N`` designs, seeded) and the
+Writes ``tasks/cloth/config/designs/legacy/2flaps+hinge/2flaps_hinge_NN.yaml`` (``N`` designs, seeded) and the
 group diagram ``2flaps+hinge.png`` beside them, drawn from the written YAMLs through
 ``fold_shapes.load_design``.
 
@@ -36,7 +36,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Polygon  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[4]
-OUT_DIR = REPO / "isaacsimenvs/tasks/cloth/config/designs/2flaps+hinge"
+OUT_DIR = REPO / "isaacsimenvs/tasks/cloth/config/designs/legacy/2flaps+hinge"
 N, SEED = 32, 0
 KINDS, KIND_P = ("diag", "fan", "cut", "strip"), (0.25, 0.30, 0.30, 0.15)
 FLAP_FRAC, MIN_LEN = (0.15, 0.60), 0.8

@@ -3,7 +3,7 @@ crease on each side on a 5 x 5 grid.
 
     .venv_isaacsim/bin/python isaacsimenvs/scripts/visualization/rigid_cloth/make_2vert_hinge.py [--out DIR]
 
-Writes ``tasks/cloth/config/designs/2vert+hinge/2vert_hinge-L{a}-R{b}.yaml`` (25 designs) and the group
+Writes ``tasks/cloth/config/designs/legacy/2vert+hinge/2vert_hinge-L{a}-R{b}.yaml`` (25 designs) and the group
 diagram ``2vert+hinge.png`` beside them. ``a`` / ``b``: the left / right outer crease at x = -a / +b
 hundredths of L, each from 20, 35, 50, 65, 80. box4-mid's layout with the outer creases moved: rooted
 next to the centre crease, so the half fold is one hinge and the outer strips ride along flat. Only
@@ -23,7 +23,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Rectangle  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[4]
-OUT_DIR = REPO / "isaacsimenvs/tasks/cloth/config/designs/2vert+hinge"
+OUT_DIR = REPO / "isaacsimenvs/tasks/cloth/config/designs/legacy/2vert+hinge"
 POS = (20, 35, 50, 65, 80)  # |outer crease x| in hundredths of L
 
 
