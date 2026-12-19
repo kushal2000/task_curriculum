@@ -28,9 +28,10 @@ TC_ROOT="${TC_ROOT:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 cd "$TC_ROOT"
 mkdir -p slurm_logs runs
 
-ROBOT="${1:?usage: sbatch_play_csail.sh flexiv_wuji_human_like|flexiv_wuji_right_human_like RUN_BASE [overrides...]}"
+ROBOT="${1:?usage: sbatch_play_csail.sh flexiv_wuji_human_like|flexiv_wuji_human_like_realtable|flexiv_wuji_right_human_like RUN_BASE [overrides...]}"
 case "$ROBOT" in
     flexiv_wuji_human_like) TASK=Isaacsimenvs-PlayFlexivWujiHumanLike-Direct-v0 ;;
+    flexiv_wuji_human_like_realtable) TASK=Isaacsimenvs-PlayFlexivWujiHumanLikeRealTable-Direct-v0 ;;
     flexiv_wuji_right_human_like) TASK=Isaacsimenvs-PlayFlexivWujiRightHumanLike-Direct-v0 ;;
     *) echo "unknown robot $ROBOT" >&2; exit 2 ;;
 esac

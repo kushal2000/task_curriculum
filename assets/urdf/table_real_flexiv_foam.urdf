@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<!-- The real Flexiv lab table with its black foam pad, as measured on 2026-12-11 with both D415 cameras
+     (khai/dev deploy/simtoolreal/config.yaml, robot.sim.table and robot.sim.foam). Numbers below are in
+     the robot base frame. Training puts the base at env (0, 0.8, 0) with no rotation, so env = base + (0, 0.8, 0).
+
+       table: 1.5 m (x) by 1.0 m (y), x from -0.75 to 0.75, y from -1.31 to -0.31, bare top at z 0.291.
+              Modelled as a 4 cm slab (the thickness is not measured and does not matter).
+       pad:   0.57 m (x) by 0.39 m (y) by 0.036 m, centred at (0.018, -0.512), lying on the table, top at z 0.327.
+
+     The link frame is the centre of the pad's top surface, minus the pad centre's 1.8 cm x and 0.2 cm y
+     offsets. It is placed at env (0, 0.29, table_reset_z = 0.327), the old narrow table's centre, so
+     objects still start around (0, 0.29) and the goal clearance reads the pad top at link z 0.
+     Both boxes are collision shapes of one rigid link, so the table stays a single RigidObject. -->
+<robot name="table_real_flexiv_foam">
+  <link name="table">
+    <visual>
+      <material name="wood">
+        <color rgba="0.82 0.56 0.35 1.0"/>
+      </material>
+      <origin xyz="0 -0.30 -0.056"/>
+      <geometry>
+        <box size="1.5 1.0 0.04"/>
+      </geometry>
+    </visual>
+    <visual>
+      <material name="foam">
+        <color rgba="0.08 0.08 0.08 1.0"/>
+      </material>
+      <origin xyz="0.018 -0.002 -0.018"/>
+      <geometry>
+        <box size="0.57 0.39 0.036"/>
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 -0.30 -0.056"/>
+      <geometry>
+        <box size="1.5 1.0 0.04"/>
+      </geometry>
+    </collision>
+    <collision>
+      <origin xyz="0.018 -0.002 -0.018"/>
+      <geometry>
+        <box size="0.57 0.39 0.036"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="500"/>
+      <friction value="1.0"/>
+      <inertia ixx="1000.0" ixy="0.0" ixz="0.0" iyy="1000.0" iyz="0.0" izz="1000.0"/>
+    </inertial>
+  </link>
+</robot>

@@ -375,7 +375,7 @@ def _reset_goal_pose(env, env_ids: torch.Tensor, mode: str) -> None:
         floor_z = min_goal_z(
             new_quat,
             env._object_collision_corners[env_ids],
-            env._table_z_per_env[env_ids] + env._table_half_height,
+            env._table_z_per_env[env_ids] + env._table_top_offset,
             cfg.goal_table_clearance_m,
         )
         new_pos_local = new_pos_local.clone()

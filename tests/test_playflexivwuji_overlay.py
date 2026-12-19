@@ -52,6 +52,19 @@ VARIANTS = {
         "assets.robot_urdf": "assets/flexiv_wuji/rizon4s_left_wuji_human_like_joint_limits.urdf",
         **REAL_TABLE,
     }),
+    # The measured lab table with its foam pad (tests/test_real_table_geometry.py checks the numbers),
+    # and the env spacing it needs.
+    "PlayFlexivWujiHumanLikeRealTable.yaml": ("flexiv_wuji_human_like", {
+        "action_space": 27,
+        "assets.robot_urdf": "assets/flexiv_wuji/rizon4s_left_wuji_human_like_joint_limits.urdf",
+        **REAL_TABLE,
+        "assets.table_urdf": "assets/urdf/table_real_flexiv_foam.urdf",
+        "reset.table_reset_z": 0.327,
+        "reset.table_object_z_offset": 0.10,
+        "reset.target_volume_mins": [-0.35, 0.0, 0.397],
+        "reset.target_volume_maxs": [0.35, 0.49, 0.747],
+        "scene.env_spacing": 2.0,
+    }),
 }
 
 

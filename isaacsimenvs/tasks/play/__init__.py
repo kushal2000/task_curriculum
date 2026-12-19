@@ -105,6 +105,20 @@ gym.register(
     },
 )
 
+# The same left robot on the real lab table and its foam pad (measured 2026-12-11), env spacing 2.0.
+gym.register(
+    id="Isaacsimenvs-PlayFlexivWujiHumanLikeRealTable-Direct-v0",
+    entry_point="isaacsimenvs.tasks.play.play_env:PlayEnv",
+    order_enforce=False,
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": "isaacsimenvs.tasks.play.play_env_cfg:PlayFlexivWujiHumanLikeEnvCfg",
+        "env_cfg_yaml_entry_point": str(_CFG_DIR / "task" / "PlayFlexivWujiHumanLikeRealTable.yaml"),
+        "rl_games_cfg_entry_point": str(_CFG_DIR / "train" / "PlayPPO.yaml"),
+        "rl_games_sapg_cfg_entry_point": str(_CFG_DIR / "train" / "PlaySAPG.yaml"),
+    },
+)
+
 # Flexiv + right Wuji with human-like joint limits (flexiv_wuji.py RIGHT_HUMAN_LIKE_URDF).
 gym.register(
     id="Isaacsimenvs-PlayFlexivWujiRightHumanLike-Direct-v0",
