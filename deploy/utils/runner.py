@@ -31,6 +31,8 @@ import signal
 import time
 from pathlib import Path
 
+import numpy as np
+
 from deploy.nodes.robot import MODES
 
 from .config import REPO, load_config, repo_path
@@ -90,16 +92,35 @@ def run(config_path: Path, policy_script: Path, check=None) -> None:
         print("[run] done", flush=True)
 
 
+def start_home_preview(cfg, state: dict, viewer: bool):
+    """If 'go' starts a home move (robot.mode=home, or policy / openloop with run.home_at_start and the arm
+    away from home): print its plan and, with the viewer, play it on the green target robot until 'go'."""
+    from deploy.nodes.robot import home_errors
+    from .home_preview import HomePlan, HomePreview
+    from .spec import load_spec
+    spec = load_spec(repo_path(cfg.spec_path))
+    mode, q = cfg.robot.mode, np.asarray(state["q"], float)
+    at_start = (mode in ("policy", "openloop") and bool(cfg.get("run", {}).get("home_at_start", False))
+                and home_errors(cfg.robot, spec, q, check_hand=False))
+    if mode != "home" and not at_start:
+        return None
+    what = "robot.mode=home" if mode == "home" else "run.home_at_start (the arm is away from home)"
+    print(f"[run] {what}: 'go' moves {HomePlan(cfg.robot, spec, q).summary(spec)}"
+          + ("; the green robot in the viewer plays it on a loop" if viewer else ""), flush=True)
+    return HomePreview(cfg, spec).start() if viewer else None
+
+
 def confirm(cfg, nodes: dict, config_arg: str) -> None:
     """Before anything is enabled: robot.py robot.mode=watch (read only) so the viewer shows the robot
     and perception's object; wait for its joint_state, then ask for 'go'; then end the watch."""
     mode = cfg.robot.mode
     nodes["watch"] = start_node("robot.py", config_arg, "robot.mode=watch")
+    preview = None
     state_sub = open_subscriber(cfg.bus.host, cfg.bus.joint_state_port, "joint_state")
     object_subs = [open_subscriber(cfg.bus.host, cfg.bus.object_pose_port, t) for t in ("object_pose", "object_points")]
     try:
         deadline = time.time() + WATCH_TIMEOUT_S
-        while recv_latest(state_sub) is None:
+        while (state := recv_latest(state_sub)) is None:
             if nodes["watch"].poll() is not None:
                 raise SystemExit(f"[run] robot.py (watch) exited (code {nodes['watch'].returncode}): "
                                  "cannot read the robot")
@@ -112,10 +133,13 @@ def confirm(cfg, nodes: dict, config_arg: str) -> None:
         perception = (f"{got[0][0]} OK" if got
                       else "NO object_pose / object_points (perception not running, or object not seen)")
         viewer = f"viewer http://localhost:{cfg.viewer.port}; " if "viewer" in nodes else ""
+        preview = start_home_preview(cfg, state, "viewer" in nodes)
         print(f"[run] reading robot (nothing enabled); {perception}. {viewer}check, then:", flush=True)
         answer = input(f"[run] {mode}, arm {cfg.robot.arm}, hand {cfg.robot.hand}: {CONFIRM_WARNINGS[mode]}. "
                        "Type 'go': ")
     finally:
+        if preview is not None:
+            preview.stop()
         state_sub.close(linger=0)
         for s in object_subs:
             s.close(linger=0)
