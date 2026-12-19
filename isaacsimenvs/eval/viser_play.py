@@ -174,6 +174,8 @@ def main() -> None:
     run, checkpoint = resolve_run(args.run, runs)
     if run.task is None:
         raise SystemExit(f"{run.name}: no task for robot {run.robot!r}, self-collision {run.self_collision}")
+    if all(r.dir != run.dir for r in runs):  # --run outside outputs/ (e.g. runs/<base>/<job>/0_<name>)
+        runs.insert(0, run)
     siblings = [r for r in runs if r.task == run.task]
     playable = [r for r in runs if r.task is not None]
     run_label = {r.name: f"{r.robot}: {r.name}" for r in playable}
