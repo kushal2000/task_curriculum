@@ -1,12 +1,12 @@
 """Fold-shape families: an env gets a (design, geometry) pair instead of a pool shape and a drawn size.
 
 A family is a folder under ``fold_shapes.DESIGN_DIR`` with its design YAMLs and a ``family.yaml``
-(``fold_shapes.FAMILY_FILE``; written by ``scripts/visualization/rigid_cloth/make_six_families.py``):
+(``fold_shapes.FAMILY_FILE``; written by ``scripts/visualization/rigid_cloth/make_fold_families.py``):
 
     family: center_precise_vert
     size_bins: [[0.1, 0.11875], ...]   # [lo, hi) m, or null: one shape serves every sheet size
     designs: {d0: "label", ...}
-    geometries: [[side m, aspect], ...]  # the family's geometries (100 for the six families)
+    geometries: [[side m, aspect], ...]  # the family's geometries (100 in every family make_fold_families.py writes)
     shapes: {name: [design, aspect, size bin or null]}
 
 An env's sheet side and aspect come from its geometry row; its pool shape is the one written for (design, the
@@ -60,7 +60,7 @@ class Family:
 
 @functools.lru_cache(maxsize=None)
 def load_family(folder: str) -> Family:
-    """The family in ``DESIGN_DIR / folder`` (e.g. ``six_families/strips``)."""
+    """The family in ``DESIGN_DIR / folder`` (e.g. ``strips``)."""
     path = fs.DESIGN_DIR / folder / fs.FAMILY_FILE
     if not path.is_file():
         raise ValueError(f"fold family {folder!r}: no {path}")

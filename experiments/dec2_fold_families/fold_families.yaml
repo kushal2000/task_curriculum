@@ -1,0 +1,108 @@
+# fold_families (2026-12-02, flattened 2026-12-19): SAPG from a point-cloud student on the six fold-shape families.
+#
+# One file on top of the run recipe: every value the old 11-file chain (nov17 rigidcloth_pc_rl -> ... -> nov25 mix
+# -> dec1 intersect_base -> dec2 six_families_base) changed from rigid_cloth_right_wuji + the pointcloud DR block,
+# and nothing else (checked: the composed recipe is the same).
+#
+#   pool          designs/<family>/ (make_fold_families.py; fold_pool.families): box2 / split / corner_flaps / strips /
+#                 center_precise_vert / center_precise_diag, equal env shares; each env one (design, geometry) pair:
+#                 sheet side 10-25 cm, aspect 0.5 / 0.75 / 1, 1 mm plates. 288 pool shapes.
+#   observation   the Play student's: 64 live cloth points (768 candidates, Warp visibility), 64 goal points
+#                 (goal_fixed, frozen at step 12), one PointNet per cloud; critic: 7 x 7 sheet grids, no keypoints.
+#   camera DR     pointcloud block without the extrinsics (cameras calibrated): depth noise, drops, cloud 0-6 steps late.
+#   material      plate2's: 1-10 kg/m^2, bending rigidity 1e-6 .. 1e-3 N m (log), rest offset 0-10 mm; plasticity OFF.
+#   hinges        material x geometric factor, then per episode, log-uniform: centre damping x[1, 10],
+#                 non-centre stiffness x[1, 10], damping x[0.05, 1]; armature 1e-4.
+#   success       surface (layered), held 10 steps. Finger-penetration reset off (1 m: logged, never reached).
+#   curricula     in-place gate 12 -> 2 cm (slide penalty 0 -> 1000 / m) and off-table overhang inf -> 0 cm.
+#   learner       lr 8.8e-6 (a finetune from a converged policy; 1e-4 wipes it in one update), no epoch cap.
+#
+#   cluster/submit.sh experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+#       --experiment experiments/dec2_fold_families/fold_families.yaml \
+#       --pc_init_student <student .pth> --pc_actor_freeze_epochs 50
+base: rigid_cloth_right_wuji
+dr: [pointcloud]
+
+env:
+  fold_pool:
+    families: [box2, split, corner_flaps, strips, center_precise_vert, center_precise_diag]
+    family_weights: null            # equal shares
+    shapes: []                      # filled by the families
+    weights: null
+    one_shape_per_env: true
+    size_range: [0.10, 0.25]
+    thickness_range: [0.001, 0.001]
+    park_spacing: 0.5
+    merged_view: true               # the pool as one PhysX view (hundreds of shapes)
+    per_shape_reasons: false        # per-shape counts go to <run>/shape_stats.jsonl (train.py --shape_stats_every)
+    goal_task: {mode: half_fold}
+
+  obs:
+    object: pointcloud
+    state_list: [joint_pos, joint_vel, prev_action_targets, palm_pos, palm_rot, palm_vel,
+                 fingertip_pos_rel_palm, lifted_object, progress, successes, reward]
+    pointcloud:
+      n_points: 64
+      n_cloth_cand: 768
+      manipuland_only: true
+      use_warp: true
+      goal: goal_fixed
+      ref_step: 12
+      n_ref: 64
+      labels: false
+      split_goal: true
+      pointnet_widths: [32, 64, 128]
+      compile_pointnet: true
+      critic_grid_side: 7
+
+  rigid_cloth:
+    density: 1.0                    # x mass_scale -> 1-10 kg/m^2
+    joint_damping: 1.0e-3           # bending viscosity; x the hinge damping scales
+    contact_margin: 0.005           # +- contact_margin_offset -> rest offset 0-10 mm
+    joint_yield_deg: 0.0            # no plasticity
+  physx_chain:
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+    hinge_armature: 1.0e-4
+
+  domain_randomization:
+    pointcloud:                     # cameras calibrated: no extrinsic errors
+      cam_pos_noise: [0.0, 0.0, 0.0]
+      calib_xyz: [0.0, 0.0, 0.0]
+      calib_rot_deg: 0.0
+    proprio: {delay_max: 3}
+    action: {delay_max: 2}
+    cloth:
+      mass_scale: [1.0, 10.0]
+      hinge_from_material: true
+      hinge_stiffness: [1.0e-6, 1.0e-3]  # bending rigidity [N m]
+      hinge_stiffness_log: true
+      hinge_damping_scale: [1.0, 1.0]    # off: the centre / other scales below are the real ranges
+      centre_hinge_stiffness_scale: [1.0, 1.0]
+      centre_hinge_damping_scale: [1.0, 10.0]
+      other_hinge_stiffness_scale: [1.0, 10.0]
+      other_hinge_damping_scale: [0.05, 1.0]
+      hinge_yield_deg: [0.0, 0.0]
+      contact_margin_offset: [-0.005, 0.005]
+
+  termination:
+    success: surface
+    success_steps: 10
+    max_finger_penetration: 1.0
+    finger_penetration_steps: 10
+    gate_curriculum:
+      max_in_place_dist: [0.12, 0.09, 0.06, 0.04, 0.03, 0.02]
+      slide_penalty_scale: [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0]
+      advance_rate: 0.5
+      window_episodes: 50000
+    off_table_curriculum:
+      overhang: [.inf, 0.10, 0.05, 0.03, 0.01, 0.0]
+      advance_rate: 0.3
+      window_episodes: 50000
+
+agent:
+  params:
+    config:
+      learning_rate: 8.8e-6
+      max_epochs: 100000
+      best_save_min_interval_s: 1800  # a "best" checkpoint is ~0.5 GB; the evaluations use snap_* / last_*

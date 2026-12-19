@@ -27,12 +27,12 @@ VERT = {f"2vert_hinge-L{a}-R{b}" for a in (20, 35, 50, 65, 80) for b in (20, 35,
 #: crease in each half, 32 seeded variants, one diagram for the whole folder.
 FLAPS = {f"2flaps_hinge_{i:02d}" for i in range(32)}
 
-#: The six families (designs/six_families/<family>/, make_six_families.py): 5 designs (box2: 1) x aspect 0.5 / 0.75 / 1;
+#: The fold families (designs/<family>/, make_fold_families.py): 5 designs (box2: 1) x aspect 0.5 / 0.75 / 1;
 #: the center precise ones also x 8 size bins (decoys 5-15 mm at every side). Each folder has a family.yaml (not a design).
-SIXFAM = (
-    {f"sixfam_box2_d0_a{a:03d}" for a in (50, 75, 100)}
-    | {f"sixfam_{f}_d{d}_a{a:03d}" for f in ("split", "corner_flaps", "strips") for d in range(5) for a in (50, 75, 100)}
-    | {f"sixfam_center_precise_{k}_d{d}_b{b}_a{a:03d}" for k in ("vert", "diag") for d in range(5) for b in range(8)
+FAMILY_SHAPES = (
+    {f"box2_d0_a{a:03d}" for a in (50, 75, 100)}
+    | {f"{f}_d{d}_a{a:03d}" for f in ("split", "corner_flaps", "strips") for d in range(5) for a in (50, 75, 100)}
+    | {f"center_precise_{k}_d{d}_b{b}_a{a:03d}" for k in ("vert", "diag") for d in range(5) for b in range(8)
        for a in (50, 75, 100)}
 )
 
@@ -57,7 +57,7 @@ def _path(shape, stages, n=41):
 def test_pool_names(pool):
     assert set(pool) == {
         "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2", "plate2_rect"
-    } | VERT | FLAPS | SIXFAM
+    } | VERT | FLAPS | FAMILY_SHAPES
 
 
 def _footprint(sh, ang):
@@ -241,7 +241,7 @@ def test_start_pose_counts(pool):
     assert counts == {
         "box2-mid": 0, "box2diag4-mid": 3, "box2x8-mid": 8, "cross4-mid": 1,
         "corners8-mid": 19, "box4-mid": 3, "star8-mid": 3, "plate2": 0, "plate2_rect": 0,
-    } | {n: 0 for n in VERT} | {n: 3 for n in FLAPS} | {n: 0 for n in SIXFAM}  # FLAPS: left, right, both
+    } | {n: 0 for n in VERT} | {n: 3 for n in FLAPS} | {n: 0 for n in FAMILY_SHAPES}  # FLAPS: left, right, both
     assert "half: bottom up + corner sw" not in pool["corners8-mid"].start_poses()
 
 
@@ -251,7 +251,7 @@ def test_designs_are_the_pool(fold_shapes):
     assert {p.stem for p in paths} == set(fold_shapes.POOL)
     assert set(fold_shapes.POOL) == {
         "box2-mid", "box2diag4-mid", "box2x8-mid", "cross4-mid", "corners8-mid", "box4-mid", "star8-mid", "plate2", "plate2_rect",
-    } | VERT | FLAPS | SIXFAM
+    } | VERT | FLAPS | FAMILY_SHAPES
     for p in paths:
         if p.parent != fold_shapes.DESIGN_DIR:  # a group folder: one diagram named after the folder
             p = p.parent / f"{p.parent.name}.yaml"

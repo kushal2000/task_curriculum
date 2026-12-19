@@ -267,7 +267,7 @@ class FoldPoolCfg:
 
     families: list[str] | None = None
     """Fold-shape families instead of ``shapes`` + ``size_range`` draws: family folders under ``designs/`` (e.g.
-    ``six_families/strips``). Each env gets one (design, geometry) pair of its family: the geometry row sets its
+    ``strips``). Each env gets one (design, geometry) pair of its family: the geometry row sets its
     sheet side and aspect, the pool shape follows (``mdp/geometry/fold_families.py``). Needs ``one_shape_per_env``,
     ``shapes: []`` and ``weights: null``; the backend fills ``shapes`` with the shapes in use. Every family
     geometry must lie in ``size_range``."""

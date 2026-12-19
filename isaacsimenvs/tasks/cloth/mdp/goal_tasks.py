@@ -76,7 +76,8 @@ class GoalTasks:
         max_j = max(len(j) for j in joint_names)
         report = []
         for s, shape in enumerate(shapes):
-            st = ft.enumerate_tasks(shape)
+            # The half fold alone needs no other state unless look-alike goals count.
+            st = ft.enumerate_tasks(shape, half_only=(mode == "half_fold" and not self.accept_lookalike))
             rows = ft.task_arrays(st, resolution, only_half=(mode == "half_fold"))
             if not rows:
                 raise ValueError(f"[goal_task] {shape.name}: no one-fold task on a {resolution}x{resolution} grid")

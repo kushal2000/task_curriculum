@@ -206,13 +206,18 @@ def state_grid(shape: fs.FoldShape, state_angles, resolution: int) -> np.ndarray
     return out
 
 
-def enumerate_tasks(shape: fs.FoldShape) -> ShapeTasks:
+def enumerate_tasks(shape: fs.FoldShape, half_only: bool = False) -> ShapeTasks:
+    """Every folded state reachable from flat by single folds (breadth first), the folds between them and
+    which states look alike from above. ``half_only``: flat and the half fold alone, no search (strips16's
+    accordions have far too many states to enumerate); its look-alike classes are then only those two."""
     if shape.hinge != "mid":
         raise ValueError(f"{shape.name}: one-fold tasks need mid-plane hinges")
     names = [h.child for h in shape.hinges]
     cand = {tuple(sorted(names.index(c) for c in st)) for stages in shape.folds.values() for st in stages}
     cand |= {(i,) for i in range(len(names))}
     cand = sorted(cand, key=lambda h: (len(h), h))
+    if half_only:
+        cand = [tuple(sorted(names.index(c) for c in shape.folds[fs.HALF_FOLD][0]))]
     states = [FoldState((0.0,) * len(names), (0,) * len(shape.plates))]
     index = {states[0].folded: 0}
     moves: list[FoldMove] = []
@@ -231,6 +236,8 @@ def enumerate_tasks(shape: fs.FoldShape) -> ShapeTasks:
                 index[new.folded] = j
                 queue.append(j)
             moves.append(FoldMove(i, j, tuple((names[h], got[0][h]) for h in hinges)))
+        if half_only:
+            break
     tol = 1e-6 * shape.size
     fine = [_fine_xy(shape, s.angles) for s in states]
     classes = []

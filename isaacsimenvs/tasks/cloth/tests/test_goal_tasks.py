@@ -54,7 +54,8 @@ def test_goal_error(mode):
         n_j = len(shapes[int(gt.task_shape[i])].hinges)
         if n_j < gt.q_start.shape[1]:
             assert float(gt.q_start[i, n_j:].abs().max()) == 0.0
-    has = gt.m_ok[:, 1]
+    # look-alike goals (half_fold builds them only with accept_lookalike: test_half_fold_lookalike)
+    has = gt.m_ok[:, 1] if gt.m_ok.shape[1] > 1 else torch.zeros(t, dtype=torch.bool)
     if bool(has.any()):
         t2 = task[has]
         parts = torch.einsum("nij,npj->npi", rot[has], gt.m_goal[t2, 1] * s3[has]) + 1.0
