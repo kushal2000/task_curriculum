@@ -36,6 +36,14 @@ run:
   duration_s: 300.0         # policy time to run
   max_goals: 0              # stop after this many goals reached (0 = no limit)
   on_episode_end: stop      # when a goal times out or the object falls off the table: stop | next_goal
+  on_done: home             # when the policy ends normally (goals done, goal timeout, object off the table, duration):
+                            #   home (the hand lets go where it is, then the arm goes home in a straight joint-space
+                            #   line, no table avoidance; then holds home until Ctrl-C) | hold (stay where it is).
+                            #   Not after a safety trip or stale inputs: those hold.
+  home_at_start: true       # policy / openloop: away from home after 'go' -> go home first (arm, then hand; no
+                            #   table avoidance) | false: refuse to start
+  on_interrupt: home        # Ctrl-C in policy / openloop: home (the hand lets go where it is, the arm goes home,
+                            #   then stop; run.py waits up to 30 s) | hold (stop where it is)
   seed: 0                   # goal sampling
 
 # --------------------------------------------------------------------------------------- policy

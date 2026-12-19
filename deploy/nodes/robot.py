@@ -244,14 +244,23 @@ def check_target_step(cfg, spec, commanded: np.ndarray, new: np.ndarray) -> str 
 
 # ----------------------------------------------------------------------------------------- modes
 
-async def go_home(cfg, spec, arm, hand) -> str:
-    """Arm first, then the hand (opens, lets go), jerk-limited; the arm in a straight joint-space line."""
+async def go_home(cfg, spec, arm, hand, hand_first: bool = False) -> str:
+    """Arm first, then the hand (opens, lets go), jerk-limited; the arm in a straight joint-space line.
+    hand_first (run.on_done=home after a policy run, run.on_interrupt=home on Ctrl-C): the hand opens where
+    it is first, letting go of the object there, then the arm goes home empty."""
     rc, home = cfg.robot, spec["default_q"]
-    print("[robot] home: arm ...", flush=True)
     v = rc.move_speed
-    await arm.move(home[ARM], max_velocity=v, max_acceleration=2.0 * v, max_jerk=10.0 * v)
+    if hand_first and not hand.dry_run:
+        print("[robot] home: hand (lets go here) ...", flush=True)
+        await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
+    q_now = read_q(arm, hand)
+    if q_now is not None and np.degrees(np.abs(q_now[ARM] - home[ARM])).max() < 0.2:
+        print("[robot] home: arm already there", flush=True)
+    else:
+        print("[robot] home: arm ...", flush=True)
+        await arm.move(home[ARM], max_velocity=v, max_acceleration=2.0 * v, max_jerk=10.0 * v)
     set_arm_gains(arm, rc, spec)          # move() keeps the gains, but make sure
-    if not hand.dry_run:
+    if not hand_first and not hand.dry_run:
         print("[robot] home: hand ...", flush=True)
         await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
     q = read_q(arm, hand)
@@ -329,12 +338,28 @@ async def follow_policy(cfg, spec, arm, hand, status: dict) -> str:
         return why
 
     sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "joint_target")
+    # run.on_done=home: policy.py's policy_done (a normal end) -> the hand lets go, the arm goes home, then hold
+    done_sub = (open_subscriber(cfg.bus.host, cfg.bus.policy_port, "policy_done")
+                if str(cfg.get("run", {}).get("on_done", "hold")) == "home" else None)
     commanded = read_q(arm, hand)         # what the robot is being sent (at start: where it is)
     status["ready"] = True                # policy.py starts only now, from this pose (not mid hand-move)
     target, last_seq, following = None, None, False
     ticker = Ticker(rc.rate_hz)
     try:
         while (q := read_q(arm, hand)) is not None:
+            if done_sub is not None and (done := recv_latest(done_sub)) is not None:
+                if status.get("tripped"):
+                    print(f"[robot] policy done ({done.get('reason')}), but tripped: holding, no home", flush=True)
+                else:
+                    print(f"[robot] policy done ({done.get('reason')}): run.on_done=home", flush=True)
+                    print(f"[robot] {await go_home(cfg, spec, arm, hand, hand_first=True)}; holding home. "
+                          "Ctrl-C to end.", flush=True)
+                    commanded = hold(arm, hand)
+                done_sub.close(linger=0)
+                done_sub, following = None, False
+                sub.close(linger=0)
+                sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "_none")   # follow nothing more
+                target = None
             target = recv_latest(sub) or target
             fresh = target is not None and age(target) < rc.target_timeout_s
             if not status.get("tripped"):
@@ -360,6 +385,8 @@ async def follow_policy(cfg, spec, arm, hand, status: dict) -> str:
         return ARM_STOPPED
     finally:
         sub.close(linger=0)
+        if done_sub is not None:
+            done_sub.close(linger=0)
 
 
 def send_openloop(pub, roll: dict, k: int, seq: int, targets: bool = True) -> None:
@@ -470,6 +497,16 @@ async def watch(cfg, spec) -> None:
 
 # ------------------------------------------------------------------------------------------ main
 
+def home_at_start(cfg) -> bool:
+    """run.home_at_start: policy / openloop go home first instead of refusing to start away from it."""
+    return bool(cfg.get("run", {}).get("home_at_start", False))
+
+
+def on_interrupt(cfg) -> str:
+    """run.on_interrupt: hold (Ctrl-C stops where it is) | home (lets go, the arm home, then stops)."""
+    return str(cfg.get("run", {}).get("on_interrupt", "hold"))
+
+
 async def main() -> None:
     cfg = load_config()
     rc = cfg.robot
@@ -499,7 +536,12 @@ async def main() -> None:
         print(f"[robot] mode {rc.mode}; arm {rc.arm}, hand {rc.hand}; "
               f"{'at home' if not far else 'away from home: ' + ', '.join(far)}. Ctrl-C stops.", flush=True)
         if rc.mode in AT_HOME_MODES and far:
-            raise SystemExit("[robot] not at home: run robot.mode=home (or free_drive) first")
+            if not home_at_start(cfg):
+                raise SystemExit("[robot] not at home: run robot.mode=home (or free_drive) first")
+            print("[robot] run.home_at_start: going home first", flush=True)
+            why = await go_home(cfg, spec, arm, hand)
+            if why != "home reached":
+                raise SystemExit(f"[robot] {why}")
         if rc.mode == "home":
             reason = await go_home(cfg, spec, arm, hand)
         elif rc.mode == "free_drive":
@@ -510,6 +552,16 @@ async def main() -> None:
             reason = await follow_policy(cfg, spec, arm, hand, status)
     except (KeyboardInterrupt, asyncio.CancelledError):
         reason = "Ctrl-C"
+        if rc.mode in AT_HOME_MODES and on_interrupt(cfg) == "home" and arm.running:
+            # run.on_interrupt=home: let go where it is, then the arm home, before stopping (run.py waits for it)
+            task = asyncio.current_task()
+            while task is not None and task.uncancel() > 0:   # the Ctrl-C was taken: let the home move's awaits run
+                pass
+            try:
+                print("[robot] Ctrl-C: run.on_interrupt=home", flush=True)
+                reason = f"Ctrl-C; {await go_home(cfg, spec, arm, hand, hand_first=True)}"
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                reason = "Ctrl-C; home interrupted"
     finally:
         publisher.cancel()
         try:
