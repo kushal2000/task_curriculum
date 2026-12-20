@@ -70,6 +70,12 @@ class AssetsCfg:
     table_scale_num_variants: int = 1
 
     object_name: str = "handle_head_primitives"
+    # DexToolBench eval (isaacsimenvs/eval/dextoolbench.py), ported from upstream SimToolReal's
+    # SimToolRealEnvCfg: when object_urdf is set, every env loads that one URDF instead of the
+    # procedural pool. object_scale is the policy-normalized grasp-bbox scale (upstream
+    # dextoolbench/objects.py NAME_TO_OBJECT convention: metric bbox x 25) and is required with it.
+    object_urdf: str = ""
+    object_scale: tuple[float, float, float] | None = None
     handle_head_types: tuple[str, ...] = (
         "hammer",
         "screwdriver",

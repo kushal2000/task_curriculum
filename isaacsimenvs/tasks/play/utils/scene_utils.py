@@ -1562,12 +1562,24 @@ def setup_scene(env) -> None:
 
     # 1. Generate procedural URDFs in a per-launch temp dir.
     env._tmp_asset_dir = tempfile.mkdtemp(prefix="play_assets_")
-    urdf_paths, object_scales_normalized = generate_handle_head_urdfs(
-        handle_head_types=tuple(assets_cfg.handle_head_types),
-        num_per_type=assets_cfg.num_assets_per_type,
-        out_dir=env._tmp_asset_dir,
-        shuffle=assets_cfg.shuffle_assets,
-    )
+    if assets_cfg.object_urdf:
+        # One named URDF for every env (DexToolBench eval), as upstream SimToolReal does.
+        if assets_cfg.object_scale is None:
+            raise ValueError(
+                "cfg.assets.object_scale must be set when object_urdf is given "
+                "(policy-normalized grasp-bbox scale, NAME_TO_OBJECT convention)."
+            )
+        urdf_paths = [Path(assets_cfg.object_urdf)]
+        if not urdf_paths[0].exists():
+            raise FileNotFoundError(f"object_urdf not found: {urdf_paths[0]}")
+        object_scales_normalized = [tuple(assets_cfg.object_scale)]
+    else:
+        urdf_paths, object_scales_normalized = generate_handle_head_urdfs(
+            handle_head_types=tuple(assets_cfg.handle_head_types),
+            num_per_type=assets_cfg.num_assets_per_type,
+            out_dir=env._tmp_asset_dir,
+            shuffle=assets_cfg.shuffle_assets,
+        )
     if not urdf_paths:
         raise ValueError(
             "No procedural object URDFs were generated. "

@@ -43,8 +43,11 @@ def collision_corners(urdf_path: str | Path) -> np.ndarray:
     links = root.findall("link")
     if len(links) != 1:
         raise ValueError(f"{urdf_path}: expected a single-link object, got {len(links)} links")
+    collisions = links[0].findall("collision")
+    if any(col.find("geometry/mesh") is not None for col in collisions):
+        return _mesh_collision_corners(Path(urdf_path), collisions)
     corners = []
-    for col in links[0].findall("collision"):
+    for col in collisions:
         origin = col.find("origin")
         xyz = np.array([float(v) for v in origin.get("xyz", "0 0 0").split()]) if origin is not None else np.zeros(3)
         rpy = tuple(float(v) for v in origin.get("rpy", "0 0 0").split()) if origin is not None else (0.0, 0.0, 0.0)
@@ -64,6 +67,32 @@ def collision_corners(urdf_path: str | Path) -> np.ndarray:
     while len(corners) < NUM_CORNERS // 8:
         corners.append(corners[0])
     return np.concatenate(corners).astype(np.float32)
+
+
+def _mesh_collision_corners(urdf_path: Path, collisions: list) -> np.ndarray:
+    """Corners for a mesh-collision object (the DexToolBench scans, convex-decomposed into many
+    OBJ pieces): one axis-aligned box around every piece's vertices, repeated to NUM_CORNERS.
+    Conservative, and only used to lift *sampled* goals; fixed-trajectory goals are not lifted."""
+    points = []
+    for col in collisions:
+        mesh = col.find("geometry/mesh")
+        if mesh is None:
+            raise ValueError(f"{urdf_path}: mixes mesh and primitive collision shapes")
+        origin = col.find("origin")
+        xyz = np.array([float(v) for v in origin.get("xyz", "0 0 0").split()]) if origin is not None else np.zeros(3)
+        rpy = tuple(float(v) for v in origin.get("rpy", "0 0 0").split()) if origin is not None else (0.0, 0.0, 0.0)
+        scale = np.array([float(v) for v in mesh.get("scale", "1 1 1").split()])
+        mesh_path = urdf_path.parent / mesh.get("filename")
+        if mesh_path.suffix.lower() != ".obj":
+            raise ValueError(f"{urdf_path}: only OBJ collision meshes are supported, got {mesh_path.name}")
+        with mesh_path.open() as f:
+            verts = np.array([[float(v) for v in line.split()[1:4]] for line in f if line.startswith("v ")])
+        points.append(xyz + (verts * scale) @ _rpy_matrix(rpy).T)
+    pts = np.concatenate(points)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    signs = np.array(list(itertools.product((0.0, 1.0), repeat=3)))
+    box = lo + signs * (hi - lo)
+    return np.concatenate([box] * (NUM_CORNERS // 8)).astype(np.float32)
 
 
 def _rotate(quat_wxyz: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
