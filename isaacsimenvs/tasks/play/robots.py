@@ -3,7 +3,8 @@
 Each robot is two files, and nothing about it is written down anywhere else:
 
     flexiv_<side>_wuji.urdf   links, joint limits, collision geometry
-    flexiv_<side>_wuji.yaml   gains, identified hand dynamics, home pose, palm and fingertip points
+    flexiv_<side>_wuji.yaml   gains, identified hand dynamics, home pose, palm and fingertip points,
+                              depth-camera extrinsics
 
 ``PlayEnvCfg.robot`` names one of :data:`ROBOTS`. Kit-free, so tests and scripts can read a spec
 without booting Isaac.
@@ -23,6 +24,9 @@ ASSET_DIR = REPO_ROOT / "assets" / "flexiv_wuji"
 ROBOTS = ("flexiv_left_wuji", "flexiv_right_wuji")
 
 Vec3 = tuple[float, float, float]
+
+ROBOT_ROOT_POS: Vec3 = (0.0, 0.8, 0.0)
+"""Where every robot's base sits in the env frame (no rotation): env = base + this."""
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,7 @@ class RobotSpec:
     hand_spring_stiffness: dict[str, float]  # passive torque k * (ref - q), outside the PD
     hand_spring_ref: dict[str, float]
     self_collision_filter: dict[str, tuple[str, ...]]  # body -> bodies it never collides with
+    cameras: dict[str, tuple[Vec3, tuple[float, ...]]]  # name -> (optical centre, 3x3 rotation row-major), base frame
 
     @property
     def arm_joint_names(self) -> tuple[str, ...]:
@@ -121,4 +126,5 @@ def get_robot_spec(name: str) -> RobotSpec:
         hand_spring_stiffness=column(hand, "spring_k"),
         hand_spring_ref=column(hand, "spring_ref"),
         self_collision_filter=_self_collision_filter(REPO_ROOT / cfg["urdf"], palm["body"]),
+        cameras={name: (tuple(c["pos"]), tuple(c["rot"])) for name, c in cfg.get("cameras", {}).items()},
     )

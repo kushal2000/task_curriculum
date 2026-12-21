@@ -149,6 +149,9 @@ def main() -> None:
             print(f"[dextoolbench] saved config keys this checkout does not have (dropped): {dropped}",
                   flush=True)
 
+        if env_cfg.obs.mode == "pointcloud":
+            raise SystemExit("[dextoolbench] obs.mode=pointcloud scores and observes procedural box/cylinder "
+                             "tools only (tasks/play/perception/object_surface.py); DexToolBench objects are meshes")
         env_cfg.scene.num_envs = 1
         env_cfg.seed = 0
         disable_randomization(env_cfg)

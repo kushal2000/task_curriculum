@@ -10,13 +10,13 @@ import torch
 
 from isaaclab.envs import DirectRLEnv
 
+from .perception.pointcloud_obs import PointCloudObs, pc_layout
 from .play_env_cfg import PlayEnvCfg
 from .robots import get_robot_spec
 from .utils.action_utils import apply_action_pipeline, apply_wrench_dr
 from .utils.logging_utils import log_step_metrics
 from .utils.obs_utils import (
     build_observations,
-    build_student_observations,
     compute_intermediate_values,
     compute_obs_dim,
 )
@@ -39,12 +39,24 @@ class PlayEnv(DirectRLEnv):
         self.robot_spec = get_robot_spec(cfg.robot)
         # Size the spaces before DirectRLEnv / rl_games observes the configclass.
         cfg.action_space = self.robot_spec.num_joints
-        cfg.observation_space = compute_obs_dim(cfg.obs.obs_list)
-        cfg.state_space = compute_obs_dim(cfg.obs.state_list)
+        self.pc = None  # obs.mode=pointcloud: perception/pointcloud_obs.PointCloudObs, built after the scene
+        if cfg.obs.mode == "keypoints":
+            cfg.observation_space = compute_obs_dim(cfg.obs.obs_list)
+            cfg.state_space = compute_obs_dim(cfg.obs.state_list)
+        elif cfg.obs.mode == "pointcloud":
+            layout = pc_layout(cfg)
+            cfg.observation_space, cfg.state_space = layout["policy_dim"], layout["critic_dim"]
+            # Goals the two cameras can see (PointCloudCfg.target_volume_*).
+            cfg.reset.target_volume_mins = tuple(cfg.obs.pointcloud.target_volume_mins)
+            cfg.reset.target_volume_maxs = tuple(cfg.obs.pointcloud.target_volume_maxs)
+        else:
+            raise ValueError(f"obs.mode must be keypoints or pointcloud, got {cfg.obs.mode!r}")
 
         super().__init__(cfg, render_mode, **kwargs)  # runs _setup_scene
         apply_physx_material_properties(self)
         allocate_state_buffers(self)
+        if cfg.obs.mode == "pointcloud":
+            self.pc = PointCloudObs(self)
 
     def _setup_scene(self) -> None:
         setup_scene(self)
@@ -91,7 +103,3 @@ class PlayEnv(DirectRLEnv):
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
         return build_observations(self)
-
-    def get_student_obs(self) -> dict[str, torch.Tensor]:
-        """Return opt-in student observations for distillation code."""
-        return build_student_observations(self)

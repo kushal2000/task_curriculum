@@ -240,6 +240,14 @@ def main() -> None:
             render_mode="rgb_array" if args_cli.capture_video else None,
         )
 
+        # obs.mode=pointcloud: the actor is PointNets in front of the LSTM (utils/pc_network.py).
+        from isaacsimenvs.utils import pc_network
+
+        pc_layout = pc_network.configure_agent(agent_cfg, env.unwrapped.cfg)
+        if pc_layout is not None:
+            pc_network.patch_gradient_step()
+            print(f"[train] point-cloud actor: {pc_layout}", flush=True)
+
         if args_cli.capture_video:
             from pathlib import Path
 

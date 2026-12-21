@@ -157,6 +157,7 @@ def main() -> None:
             num_observations=int(inner.cfg.observation_space),
             num_actions=int(inner.cfg.action_space),
             expl_coef=args_cli.sapg_expl_coef,
+            env_cfg=inner.cfg,
         )
 
         # Reset, then one zero-action tick, matching the reference runner's timing. Getting this

@@ -112,6 +112,7 @@ class PretrainedPlayer:
         num_actions: int,
         device: str = "cuda:0",
         expl_coef: float = SAPG_EXPL_COEF,
+        env_cfg=None,
     ) -> None:
         from rl_games.common import env_configurations
         from rl_games.torch_runner import Runner
@@ -142,6 +143,12 @@ class PretrainedPlayer:
 
         train_cfg = dict(self.cfg["train"])
         train_cfg["load_path"] = str(checkpoint_path)
+        if env_cfg is not None:
+            # A point-cloud run's actor (env_cfg.obs.mode=pointcloud): the saved agent config is the
+            # YAML as written; train.py switched its network at startup, and so does this.
+            from isaacsimenvs.utils.pc_network import configure_agent
+
+            configure_agent(train_cfg, env_cfg)
 
         runner = Runner()
         runner.load(train_cfg)

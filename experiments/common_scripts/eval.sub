@@ -1,0 +1,58 @@
+#!/bin/bash
+#SBATCH --job-name=play_eval
+#SBATCH --partition=portal
+#SBATCH --exclude=portal-compute-01
+#SBATCH --gres=gpu:1
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=06:00:00
+#SBATCH --chdir=/share/portal/kk837/realworld_rl
+#SBATCH --output=/share/portal/kk837/realworld_rl/slurm_logs/%x_%j.out
+#
+# Evaluate a checkpoint: mean goals reached per episode (isaacsimenvs/eval/episodes.py), one episode
+# per env, DR off unless RANDOMIZE=1. The robot and the observation mode are read from the run's own
+# config, so only the checkpoint is needed:
+#
+#   CKPT=train_dir/rl_training/<date>_<name>/<time>/0_play_sapg/nn/last.pth sbatch experiments/common_scripts/eval.sub
+#   CKPT=... BLOCK=0 sbatch ...                 # an SAPG block other than the last (5 = reward only)
+#   CKPT=... sbatch --array=0-5 experiments/common_scripts/eval.sub   # every block: BLOCK = array index
+#
+#   CKPT        the .pth (required), inside a training run directory
+#   BLOCK       SAPG block 0..5 (default 5, or the array index); its coefficient is 50 x (1 - BLOCK/5)
+#   NUM_ENVS    episodes (default 256)
+#   RANDOMIZE   0 (default) | 1: keep domain randomisation on
+# Results: train_dir/eval/episodes/<date>/<time>/episodes.json. Extra arguments go to episodes.py.
+source experiments/common_scripts/_common.sh
+
+[ -n "${CKPT:-}" ] && [ -f "$CKPT" ] || { echo "[eval] CKPT=<checkpoint.pth> is required (got '${CKPT:-}')" >&2; exit 2; }
+RUN="$(cd "$(dirname "$CKPT")/../.." && pwd)"
+[ -f "$RUN/.hydra/config.yaml" ] || { echo "[eval] no $RUN/.hydra/config.yaml: CKPT must be inside a run directory" >&2; exit 2; }
+BLOCK="${BLOCK:-${SLURM_ARRAY_TASK_ID:-5}}"
+COEF=$(awk -v b="$BLOCK" 'BEGIN{printf "%g", 50 * (1 - b / 5)}')
+# The run's agent config as the player reads it ({"train": agent}), and its robot and observation mode.
+POLICY_CFG="$TMPDIR/policy.yaml"
+read -r TASK OBS < <("$PY" - "$RUN/.hydra/config.yaml" "$POLICY_CFG" <<'PY'
+import sys, yaml
+from omegaconf import OmegaConf
+cfg = OmegaConf.to_container(OmegaConf.load(sys.argv[1]), resolve=True)   # the agent config interpolates env.*
+agent = cfg["agent"]
+agent["params"]["config"]["multi_gpu"] = False
+yaml.safe_dump({"train": agent}, open(sys.argv[2], "w"))
+robot = cfg["env"]["robot"]
+task = {"flexiv_right_wuji": "Isaacsimenvs-PlayFlexivRightWuji-Direct-v0",
+        "flexiv_left_wuji": "Isaacsimenvs-PlayFlexivLeftWuji-Direct-v0"}[robot]
+print(task, cfg["env"]["obs"].get("mode", "keypoints"))
+PY
+)
+ARGS=(--task "$TASK" --headless --checkpoint "$CKPT" --policy_config "$POLICY_CFG" --num_envs "${NUM_ENVS:-256}"
+      --sapg_expl_coef "$COEF" env.obs.mode="$OBS")
+[ "${RANDOMIZE:-0}" = 1 ] && ARGS+=(--randomize)
+
+echo "[eval] ckpt=$CKPT task=$TASK obs=$OBS block=$BLOCK coef=$COEF envs=${NUM_ENVS:-256} randomize=${RANDOMIZE:-0} extra=$*"
+provenance eval
+run_watched "eval_${JOB}_${INDEX}" "$PY" isaacsimenvs/eval/episodes.py "${ARGS[@]}" "$@"
+RC=$?
+echo "[eval] exit=$RC"
+exit $RC

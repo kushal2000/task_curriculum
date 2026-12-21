@@ -14,43 +14,14 @@ from isaaclab.utils.math import convert_quat, quat_apply, quat_from_angle_axis, 
 # ----------------------------------------------------------------------------
 
 
-NUM_JOINTS: int = 27  # 7 arm + 20 hand, on both robots
-NUM_FINGERTIPS: int = 5
-NUM_KEYPOINTS: int = 4
-
-# Object-frame keypoint corners before scaling.
-KEYPOINT_CORNERS: tuple[tuple[int, int, int], ...] = (
-    (1, 1, 1),
-    (1, 1, -1),
-    (-1, -1, 1),
-    (-1, -1, -1),
+from .obs_fields import (  # noqa: F401  (re-exported)
+    KEYPOINT_CORNERS,
+    NUM_FINGERTIPS,
+    NUM_JOINTS,
+    NUM_KEYPOINTS,
+    OBS_FIELD_SIZES,
+    compute_obs_dim,
 )
-
-OBS_FIELD_SIZES: dict[str, int] = {
-    "joint_pos": NUM_JOINTS,
-    "joint_vel": NUM_JOINTS,
-    "prev_action_targets": NUM_JOINTS,
-    "palm_pos": 3,
-    "palm_rot": 4,
-    "palm_vel": 6,
-    "object_rot": 4,
-    "object_vel": 6,
-    "fingertip_pos_rel_palm": 3 * NUM_FINGERTIPS,  # 15
-    "keypoints_rel_palm": 3 * NUM_KEYPOINTS,  # 12
-    "keypoints_rel_goal": 3 * NUM_KEYPOINTS,  # 12
-    "object_scales": 3,
-    "closest_keypoint_max_dist": 1,
-    "closest_fingertip_dist": NUM_FINGERTIPS,  # 5
-    "lifted_object": 1,
-    "progress": 1,
-    "successes": 1,
-    "reward": 1,
-}
-
-
-def compute_obs_dim(field_list) -> int:
-    """Return total tensor dim for an ordered list of obs field names."""
-    return sum(OBS_FIELD_SIZES[f] for f in field_list)
 
 
 def _stack_obs_dict(obs_dict: dict[str, torch.Tensor], field_list) -> torch.Tensor:
@@ -179,6 +150,11 @@ def compute_intermediate_values(env) -> None:
     goal_kp = _keypoints_world(goal_pos, goal_rot, kp_offsets)
 
     env._keypoints_max_dist = torch.norm(obj_kp - goal_kp, dim=-1).max(dim=-1).values
+    # obs.mode=pointcloud scores the goal on the tool's surfaces (two-sided, symmetry-invariant;
+    # perception/object_surface.py); the reward and the success test below read it unchanged.
+    pc = getattr(env, "pc", None)
+    if pc is not None:
+        env._keypoints_max_dist = pc.goal_distance()
 
     # Legacy -1 sentinel: first observed value becomes closest-so-far.
     sentinel = env._closest_keypoint_max_dist < 0.0
@@ -230,7 +206,8 @@ def _apply_obs_delay(env, policy_tensor: torch.Tensor) -> torch.Tensor:
 
 
 def build_observations(env) -> dict[str, torch.Tensor]:
-    """Assemble actor-critic observations with obs-side DR."""
+    """Assemble actor-critic observations with obs-side DR (obs.mode=pointcloud: the fields below,
+    then perception/pointcloud_obs.py)."""
     dr = env.cfg.domain_randomization
     env_origins = env.scene.env_origins
 
@@ -266,7 +243,8 @@ def build_observations(env) -> dict[str, torch.Tensor]:
     goal_pos = env.goal_viz.data.root_pos_w - env_origins
     goal_rot = env.goal_viz.data.root_quat_w  # wxyz
 
-    if dr.use_object_state_delay_noise:
+    pc = getattr(env, "pc", None)
+    if dr.use_object_state_delay_noise and pc is None:   # the point-cloud actor reads no tool pose
         noisy_obj_pos, noisy_obj_rot, noisy_obj_vel = _apply_object_state_dr(
             env, obj_pos, obj_rot, obj_linvel, obj_angvel
         )
@@ -337,6 +315,9 @@ def build_observations(env) -> dict[str, torch.Tensor]:
             joint_vel + torch.randn_like(joint_vel) * dr.joint_velocity_obs_noise_std
         )
 
+    if pc is not None:
+        return pc.observations(obs_clean, obs_noisy, _episode_start(env))
+
     state_tensor = _stack_obs_dict(obs_clean, env.cfg.obs.state_list)
     policy_tensor = _stack_obs_dict(obs_noisy, env.cfg.obs.obs_list)
 
@@ -350,116 +331,6 @@ def build_observations(env) -> dict[str, torch.Tensor]:
     return {"policy": policy_tensor, "critic": state_tensor}
 
 
-def _student_proprio_dict(env) -> dict[str, torch.Tensor]:
-    joint_pos, joint_vel, prev_targets_canon = _canonical_joint_obs(env)
-    return {
-        "joint_pos": joint_pos,
-        "joint_vel": joint_vel,
-        "prev_action_targets": prev_targets_canon,
-    }
-
-
-def _apply_student_tensor_delay(
-    env,
-    values: torch.Tensor,
-    *,
-    queue_attr: str,
-    delay_max: int,
-    enabled: bool,
-) -> torch.Tensor:
-    if not enabled or delay_max <= 0:
-        return values
-
-    flat_values = values.reshape(env.num_envs, -1)
-    queue_len = max(1, int(delay_max))
-    queue = getattr(env, queue_attr, None)
-    expected_shape = (env.num_envs, queue_len, flat_values.shape[-1])
-    if (
-        queue is None
-        or tuple(queue.shape) != expected_shape
-        or queue.device != flat_values.device
-        or queue.dtype != flat_values.dtype
-    ):
-        queue = flat_values.unsqueeze(1).expand(-1, queue_len, -1).clone()
-
-    queue, delayed = _sample_delay(
-        queue,
-        flat_values,
-        env,
-        flush=_episode_start(env),
-    )
-    setattr(env, queue_attr, queue)
-    return delayed.reshape_as(values)
-
-
-def _apply_student_bundle_delay(
-    env,
-    student_obs: dict[str, torch.Tensor],
-) -> dict[str, torch.Tensor]:
-    cfg = env.cfg.student_obs
-    if not cfg.use_student_obs_delay or cfg.student_obs_delay_max <= 0:
-        return student_obs
-
-    keys = [key for key in ("image", "proprio") if key in student_obs]
-    flat_parts = [student_obs[key].reshape(env.num_envs, -1) for key in keys]
-    sizes = [part.shape[-1] for part in flat_parts]
-    packed = torch.cat(flat_parts, dim=-1)
-    delayed = _apply_student_tensor_delay(
-        env,
-        packed,
-        queue_attr="_student_obs_queue",
-        delay_max=int(cfg.student_obs_delay_max),
-        enabled=True,
-    )
-
-    out = dict(student_obs)
-    offset = 0
-    for key, size in zip(keys, sizes):
-        tensor = student_obs[key]
-        out[key] = delayed[:, offset : offset + size].reshape_as(tensor)
-        offset += size
-    return out
-
-
-def build_student_observations(env) -> dict[str, torch.Tensor]:
-    """Assemble optional image/proprio observations for distillation students."""
-    cfg = env.cfg.student_obs
-    if not cfg.enabled:
-        raise RuntimeError(
-            "cfg.student_obs.enabled is false; student observations are disabled."
-        )
-
-    proprio_fields = tuple(cfg.proprio_list)
-    proprio_dict = _student_proprio_dict(env)
-    unsupported = [field for field in proprio_fields if field not in proprio_dict]
-    if unsupported:
-        raise ValueError(
-            f"Unsupported cfg.student_obs.proprio_list fields: {unsupported}. "
-            f"Supported fields: {sorted(proprio_dict)}."
-        )
-
-    if proprio_fields:
-        proprio = torch.cat(
-            [proprio_dict[field].reshape(env.num_envs, -1) for field in proprio_fields],
-            dim=-1,
-        )
-    else:
-        proprio = torch.empty(env.num_envs, 0, device=env.device)
-
-    student_obs = {"proprio": proprio}
-    if cfg.image_enabled:
-        from .scene_utils import read_student_camera_image
-
-        image = read_student_camera_image(env)
-        student_obs["image"] = _apply_student_tensor_delay(
-            env,
-            image,
-            queue_attr="_student_camera_queue",
-            delay_max=int(cfg.camera_delay_max),
-            enabled=bool(cfg.use_camera_delay),
-        )
-    return _apply_student_bundle_delay(env, student_obs)
-
 
 __all__ = [
     "NUM_JOINTS",
@@ -470,5 +341,4 @@ __all__ = [
     "compute_obs_dim",
     "compute_intermediate_values",
     "build_observations",
-    "build_student_observations",
 ]

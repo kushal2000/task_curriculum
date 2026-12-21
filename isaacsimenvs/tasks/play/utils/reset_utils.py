@@ -154,7 +154,7 @@ def allocate_state_buffers(env) -> None:
     env._obs_queue = torch.zeros(
         env.num_envs,
         max(1, dr.obs_delay_max),
-        env.cfg.observation_space,
+        env.cfg.observation_space if env.cfg.obs.mode == "keypoints" else 1,  # pointcloud: delays of its own
         device=env.device,
     )
     env._action_queue = torch.zeros(
@@ -307,6 +307,12 @@ def _reset_object_pose(env, env_ids: torch.Tensor) -> None:
             dim=-1,
         )
         quat = random_orientation(n, device=env.device)
+        # obs.mode=pointcloud knows the tools' shapes: a spawn whose lowest point would be inside the
+        # table (a long tool turned near vertical; the origin is only table_object_z_offset up) is lifted.
+        pc = getattr(env, "pc", None)
+        if pc is not None:
+            z = torch.maximum(pos_local[:, 2], pc.spawn_lift(env_ids, quat))
+            pos_local = torch.cat((pos_local[:, :2], z.unsqueeze(-1)), dim=-1)
 
     pose = torch.cat([pos_local + env_origins, quat], dim=-1)
     env.object.write_root_pose_to_sim(pose, env_ids=env_ids)
@@ -427,9 +433,6 @@ def reset_env_state(env, env_ids: torch.Tensor) -> None:
     env._action_queue[env_ids] = 0.0
     env._obs_queue[env_ids] = 0.0
     env._object_state_queue[env_ids] = 0.0
-    for queue_name in ("_student_camera_queue", "_student_obs_queue"):
-        if hasattr(env, queue_name):
-            getattr(env, queue_name)[env_ids] = 0.0
     env._object_forces[env_ids] = 0.0
     env._object_torques[env_ids] = 0.0
 
@@ -445,9 +448,6 @@ def reset_env_state(env, env_ids: torch.Tensor) -> None:
         n, 3, device=env.device
     ).uniform_(lo, hi)
 
-    # Camera pose randomization (no-op when cfg.student_obs.use_camera_pose_rand is False).
-    from .scene_utils import _apply_camera_pose_rand_at_reset
-    _apply_camera_pose_rand_at_reset(env, env_ids)
 
 
 __all__ = [

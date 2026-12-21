@@ -40,3 +40,6 @@ third_party/
 
 # SLURM job logs: large, regenerable, and one per run
 slurm_logs/
+
+# Robot surface samples for the point-cloud camera model, baked on first use
+assets/flexiv_wuji/*.surface.npz

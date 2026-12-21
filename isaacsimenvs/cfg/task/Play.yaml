@@ -76,6 +76,10 @@ obs:
              object_rot, fingertip_pos_rel_palm, keypoints_rel_palm,
              keypoints_rel_goal, object_scales]
   clamp_abs_observations: 10.0
+  # keypoints | pointcloud. pointcloud: the tool seen by the two depth cameras (obs.pointcloud,
+  # PointCloudCfg in play_env_cfg.py: cloud sizes, camera errors, crop box, its own goal volume), and
+  # success / the keypoint reward on the tool's symmetry-invariant surface distance instead.
+  mode: keypoints
 
 # -----------------------------------------------------------------------------
 # 4) action — moving-average smoothing + speed/force scales

@@ -6,7 +6,6 @@ in cfg/task/Play.yaml 1:1:
     sim                     → isaaclab.sim.SimulationCfg (+ PhysxCfg)
     scene                   → PlaySceneCfg(InteractiveSceneCfg)
     obs                     → ObsCfg
-    student_obs             → StudentObsCfg (disabled by default)
     action                  → ActionCfg
     reward                  → RewardCfg
     reset                   → ResetCfg   (includes goal sampling)
@@ -36,6 +35,8 @@ from isaaclab.envs import DirectRLEnvCfg, ViewerCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import PhysxCfg, SimulationCfg
 from isaaclab.utils import configclass
+
+from .perception.config import PointCloudCfg
 
 
 # ----------------------------------------------------------------------------
@@ -103,7 +104,14 @@ class AssetsCfg:
 
 @configclass
 class ObsCfg:
-    """Asymmetric actor-critic obs layout + clamping."""
+    """Asymmetric actor-critic obs layout + clamping.
+
+    ``mode``: ``keypoints`` -- the actor reads ``obs_list`` (the tool as 4 keypoints, its rotation and
+    scale); ``pointcloud`` -- the tool as point clouds instead (``PointCloudCfg``).
+    """
+
+    mode: str = "keypoints"
+    pointcloud: PointCloudCfg = PointCloudCfg()
 
     # Critic sees the full state list; actor sees the obs list subset.
     state_list: tuple[str, ...] = (
@@ -140,169 +148,6 @@ class ObsCfg:
     )
 
     clamp_abs_observations: float = 10.0
-
-
-# ----------------------------------------------------------------------------
-# student_obs
-# ----------------------------------------------------------------------------
-
-
-@configclass
-class StudentObsCfg:
-    """Optional camera + proprio observation path for distillation students.
-
-    This is disabled by default and is not part of DirectRLEnv's normal
-    ``_get_observations`` path. Distillation code explicitly calls
-    ``env.unwrapped.get_student_obs()`` when this section is enabled.
-    """
-
-    enabled: bool = False
-
-    # Proprio fields are assembled in this order from the same canonical joint
-    # helper used by the teacher observation path.
-    proprio_list: tuple[str, ...] = (
-        "joint_pos",
-        "joint_vel",
-        "prev_action_targets",
-    )
-
-    image_enabled: bool = True
-    image_modality: str = "depth"  # "depth" | "rgb" | "rgbd"
-    image_width: int = 160
-    image_height: int = 90
-    image_input_width: int = 160
-    image_input_height: int = 90
-    crop_enabled: bool = False
-    crop_top_left: tuple[int, int] = (0, 0)  # (x0, y0), inclusive
-    crop_bottom_right: tuple[int, int] = (0, 0)  # (x1, y1), exclusive
-
-    use_camera_delay: bool = False
-    camera_delay_max: int = 0
-    use_student_obs_delay: bool = False
-    student_obs_delay_max: int = 0
-
-    # "clip_divide" | "window_normalize" | "metric"
-    depth_preprocess_mode: str = "window_normalize"
-    depth_min_m: float = 0.45
-    depth_max_m: float = 1.25
-    hide_goal_viz: bool = True
-
-    camera_backend: str = "tiled"  # "tiled" | "standard" | "raycaster"
-    camera_mount: str = "world"
-    camera_convention: str = "ros"
-    camera_pos: tuple[float, float, float] = (0.0, -1.0, 1.0)
-    camera_quat_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
-
-    focal_length: float = 24.0
-    horizontal_aperture: float = 33.19737869997174
-    # USD PinholeCamera aperture offsets shift the principal point without
-    # changing FOV or image dimensions.  Defaults are set so the implied
-    # intrinsics match the ZED HD1080 calibration on lab serial 15107
-    # (fx=fy=115.67, cx=80.02, cy=47.13 at the 160x90 retrieve resolution).
-    # If you ever switch cameras or move to a centered-aperture sensor, set
-    # both offsets to 0.0 to recover the geometric-center default.
-    #   horizontal_offset_cm = (cx - W/2) * focal_length / fx
-    #     = (80.02 - 80) * 24 / 115.67   ~= 0.0035 cm  (sub-pixel)
-    #   vertical_offset_cm   = (cy - H/2) * focal_length / fy
-    #     = (47.13 - 45) * 24 / 115.67   ~= 0.4418 cm
-    horizontal_aperture_offset: float = 0.0035
-    vertical_aperture_offset: float = 0.4418
-    focus_distance: float = 400.0
-    clipping_range: tuple[float, float] = (0.1, 5.0)
-    # Sensor update period in seconds. 0.0 = render every policy step (60 Hz
-    # at our 60-Hz policy cadence). Set to 1/30 = 0.03333 to render at 30 Hz
-    # (matches real ZED), in which case the sensor returns its cached output
-    # on alternate policy steps. Cuts depth-render cost ~in half and closes
-    # a sim2real fidelity gap (real ZED is 30 Hz, we control at 60 Hz).
-    camera_update_period_s: float = 0.0
-
-    # ---- RayCaster-only knobs (consumed when camera_backend == "raycaster") ----
-    # USD prim-path globs the raycaster casts against. Entries in
-    # `raycast_static_prim_exprs` have their pose cached at sensor init (no
-    # per-step view query, cheaper). Entries in `raycast_dynamic_prim_exprs`
-    # have their mesh transforms refreshed every step — list every prim
-    # whose pose changes (robot links, the peg, the receptive, the table if
-    # table-DR is enabled).
-    raycast_static_prim_exprs: tuple[str, ...] = ("/World/ground",)
-    # Point at each rigid body's `/visuals` subgroup, NOT the rigid body root.
-    # The URDF importer attaches the visual-origin xform (e.g.
-    # `<origin xyz="0 0 0.38"/>` on a table) at the `/box/visuals` level;
-    # targeting the rigid body root collapses across that xform and the
-    # raycaster places the geometry at z=0 instead. For the robot
-    # articulation we use `.*` to pick up every link's `/visuals` child —
-    # the MultiMeshRayCaster creates a view that tracks each matched prim's
-    # world pose independently, so articulation joints update per step.
-    raycast_dynamic_prim_exprs: tuple[str, ...] = (
-        "/World/envs/env_.*/Table/box/visuals",
-        "/World/envs/env_.*/Hole/hole/visuals",
-        # Wildcard the Object's link-name subpath so this works for any
-        # task / problem URDF (peg, lpeg, fmb_peg_board_*, fabrica beam
-        # parts, furniture parts, ...). The single-link case matches one
-        # `/visuals` group; multi-link URDFs (fabrica) match each link's
-        # `/visuals` group independently, which is what we want.
-        "/World/envs/env_.*/Object/.*/visuals",
-        # Arm (link0-7) + left or right hand (l_*, r_*) link visuals. Explicit prefixes (not a
-        # broad `/Robot/.*/visuals`) so the parser doesn't try to make
-        # rigid-body views for non-link prims like `/Robot/Looks` /
-        # `/Robot/joints` (those stall sensor init for several minutes
-        # with PhysX retries before timing out).
-        "/World/envs/env_.*/Robot/link.*/visuals",
-        "/World/envs/env_.*/Robot/(l|r)_.*/visuals",
-    )
-    # Rays that don't intersect any mesh return max_distance (instead of NaN)
-    # when `depth_clipping_behavior == "max"`. Keep at the rasterizer's default
-    # ("none" → NaN at infinity) so downstream depth-window normalization
-    # treats far rays the same as the TiledCamera path.
-    raycast_max_distance_m: float = 10.0
-    raycast_depth_clipping_behavior: str = "none"  # "max" | "zero" | "none"
-
-    # ---- Fast-FoundationStereo settings (used when camera_backend == "foundation_stereo") ----
-    # Spawns a stereo TiledCamera pair (left at `camera_pos`/`camera_quat_wxyz`,
-    # right at left + R_left @ [baseline, 0, 0]), renders RGB at
-    # `fs_stereo_width × fs_stereo_height`, runs Fast-FS inference to recover
-    # disparity, converts to metric depth, and downsamples to `image_width ×
-    # image_height` before the existing depth-noise / crop / normalize chain.
-    #
-    # See deployment/FAST_FS_SETUP.md for weight download + ONNX/engine build.
-    fs_model_dir: str = "third_party/Fast-FoundationStereo/weights/23-36-37"
-    # When set, prefer the TRT engine pair at this directory
-    # (feature_runner.engine + post_runner.engine + onnx.yaml). Otherwise the
-    # wrapper falls back to PyTorch inference on `{fs_model_dir}/model_best_bp2_serialize.pth`.
-    fs_engine_dir: str = ""
-    fs_valid_iters: int = 4
-    fs_max_disp: int = 192
-    # ZED 1 stereo baseline. Override per camera serial via SDK calibration.
-    fs_stereo_baseline_m: float = 0.120
-    # Stereo render size. Multiples of 32. 384x224 matches the team's deployment
-    # ONNX export (~3.9 ms TRT / 26 ms PyTorch on RTX 6000 Ada).
-    fs_stereo_width: int = 384
-    fs_stereo_height: int = 224
-    # If true (the default), the FS depth is downsampled to `image_width ×
-    # image_height` before _apply_depth_noise / _crop_student_image. If false,
-    # the policy-input resolution is set to the stereo resolution (only useful
-    # for sanity-check debugging).
-    fs_downsample_to_policy_res: bool = True
-
-    # Camera pose randomization (sampled per env at reset, fixed during episode).
-    # Master switch + numerical defaults are the team's "medium" preset.
-    use_camera_pose_rand: bool = False
-    camera_pos_noise_m: tuple[float, float, float] = (0.01, 0.01, 0.01)
-    camera_rot_noise_deg: tuple[float, float, float] = (1.0, 1.0, 1.0)
-
-    # Depth-image noise pipeline (5 stages, applied in raw meters BEFORE preprocess).
-    # Master switch + numerical defaults are the team's "medium" preset.
-    use_depth_aug: bool = False
-    depth_aug_gaussian_std_m: float = 0.002
-    depth_aug_correlated_std_m: float = 0.003
-    depth_aug_correlated_kernel_size: int = 5
-    depth_aug_dropout_prob: float = 0.003
-    depth_aug_randu_prob: float = 0.003
-    depth_aug_randu_min_m: float = 0.50
-    depth_aug_randu_max_m: float = 1.30
-    depth_aug_stick_prob: float = 0.00025
-    depth_aug_max_sticks_per_image: int = 8
-    depth_aug_stick_max_len_px: int = 18
-    depth_aug_stick_max_width_px: int = 3
 
 
 # ----------------------------------------------------------------------------
@@ -599,7 +444,6 @@ class PlayEnvCfg(DirectRLEnvCfg):
     # --- Sectioned sub-configs (mirror YAML sections 1:1) ---
     assets: AssetsCfg = AssetsCfg()
     obs: ObsCfg = ObsCfg()
-    student_obs: StudentObsCfg = StudentObsCfg()
     action: ActionCfg = ActionCfg()
     reward: RewardCfg = RewardCfg()
     reset: ResetCfg = ResetCfg()
@@ -623,7 +467,7 @@ __all__ = [
     "PlayFlexivRightWujiEnvCfg",
     "AssetsCfg",
     "ObsCfg",
-    "StudentObsCfg",
+    "PointCloudCfg",
     "ActionCfg",
     "RewardCfg",
     "ResetCfg",

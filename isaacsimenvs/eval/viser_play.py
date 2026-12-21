@@ -258,7 +258,8 @@ def main() -> None:
             coef = float(np.linspace(SAPG_MAX_COEF, 0.0, blocks)[block]) if blocks > 1 else 0.0
             policy.update(
                 player=PretrainedPlayer(f.name, ckpt, num_envs=num_envs, device=args.device,
-                                        num_observations=n_obs, num_actions=n_act, expl_coef=coef),
+                                        num_observations=n_obs, num_actions=n_act, expl_coef=coef,
+                                        env_cfg=inner.cfg),
                 run=r, ckpt=ckpt, blocks=blocks, block=block, coef=coef,
             )
             print(f"[viser_play] loaded {r.name}/{ckpt.name}, SAPG block {block} (coef {coef:g})",

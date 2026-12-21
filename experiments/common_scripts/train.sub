@@ -1,0 +1,57 @@
+#!/bin/bash
+#SBATCH --job-name=play_train
+#SBATCH --partition=portal
+#SBATCH --exclude=portal-compute-01
+#SBATCH --gres=gpu:1
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=160G
+#SBATCH --time=7-00:00:00
+#SBATCH --requeue
+#SBATCH --chdir=/share/portal/kk837/realworld_rl
+#SBATCH --output=/share/portal/kk837/realworld_rl/slurm_logs/%x_%j.out
+#
+# Train Play on one GPU (SAPG). Settings come from the environment; any arguments go to train.py
+# (flags or Hydra overrides):
+#
+#   sbatch experiments/common_scripts/train.sub
+#   ROBOT=left OBS=pointcloud NAME=left_pc sbatch -J left_pc experiments/common_scripts/train.sub
+#   NAME=right_kp_seeds sbatch --array=0-2 experiments/common_scripts/train.sub     # seeds 1, 2, 3
+#   SMOKE=1 sbatch experiments/common_scripts/train.sub                             # 2 epochs, 384 envs
+#   NAME=right_more CKPT=<run>/0_play_sapg/nn/last.pth LOAD_MODE=resume sbatch ...  # continue a run
+#
+#   ROBOT      right | left                       (default right)
+#   OBS        keypoints | pointcloud              (default keypoints; env.obs.mode)
+#   NAME       the run's exp name: train_dir/rl_training/<date>_<NAME>_s<seed>/<time>/ (default play_<robot>_<obs>)
+#   ENVS       envs (default 24576); SAPG's 6 blocks of ENVS/6, 4 minibatches of ENVS x 4
+#   SEED       default array index + 1
+#   CKPT       start from this checkpoint; LOAD_MODE weights (default) | resume
+#   WANDB      1 (default) | 0; project $WANDB_PROJECT (default realworld_rl)
+#   VIEWER     1 (default) | 0: interactive HTML rollouts (push the branch first: they fetch meshes from GitHub)
+source experiments/common_scripts/_common.sh
+
+OBS="${OBS:-keypoints}"
+SEED="${SEED:-$(( INDEX + 1 ))}"
+NAME="${NAME:-play_${ROBOT:-right}_${OBS}}_s${SEED}"
+ENVS="${ENVS:-24576}"
+ARGS=(--task "$TASK" --agent rl_games_sapg_cfg_entry_point --headless --exp_name "$NAME"
+      env.obs.mode="$OBS" agent.params.seed="$SEED")
+if [ "${SMOKE:-0}" = 1 ]; then
+    ENVS=384; WANDB="${WANDB:-0}"
+    ARGS+=(--log_group tests env.assets.num_assets_per_type=1 agent.params.config.max_epochs=2)
+fi
+ARGS+=(env.scene.num_envs="$ENVS" agent.params.config.expl_coef_block_size=$(( ENVS / 6 ))
+       agent.params.config.minibatch_size=$(( ENVS * 4 )) agent.params.config.central_value_config.minibatch_size=$(( ENVS * 4 )))
+[ -n "${CKPT:-}" ] && ARGS+=(--checkpoint "$CKPT" --checkpoint_load_mode "${LOAD_MODE:-weights}")
+[ "${WANDB:-1}" = 1 ] && ARGS+=(--wandb_activate --wandb_project "${WANDB_PROJECT:-realworld_rl}" --wandb_name "$NAME"
+                                --wandb_tags "$OBS" "${ROBOT:-right}" "s$SEED" "job:$JOB")
+[ "${VIEWER:-1}" = 1 ] && ARGS+=(--capture_viewer)
+
+echo "[train] name=$NAME task=$TASK obs=$OBS seed=$SEED envs=$ENVS ckpt=${CKPT:-none} extra=$*"
+provenance train
+START=$(date +%s)
+run_watched "${NAME}_${JOB}" "$PY" isaacsimenvs/train.py "${ARGS[@]}" "$@"
+RC=$?
+echo "[train] name=$NAME exit=$RC wall_s=$(( $(date +%s) - START ))"
+exit $RC

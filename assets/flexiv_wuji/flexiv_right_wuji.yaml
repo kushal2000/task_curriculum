@@ -53,3 +53,14 @@ hand:
   r_pinky_mcp_abd:           {kp: 0.910201, kd: 0.026593, kt: 0.109, armature: 7.36e-05, friction: 0.01075, viscous: 0.004938, spring_k: 0.04985, spring_ref: -0.01235}
   r_pinky_pip:               {kp: 0.861968, kd: 0.027476, kt: 0.1002, armature: 2.487e-05, friction: 0.01168, viscous: 0.000616, spring_k: 0.01597, spring_ref: -0.0003289}
   r_pinky_dip:               {kp: 0.656704, kd: 0.020611, kt: 0.157, armature: 5.652e-05, friction: 0.01103, viscous: 0.004776, spring_k: 0.0224, spring_ref: 0.062}
+
+# Depth cameras (RealSense D415), for obs.mode=pointcloud: T_base_cam in the robot base frame, the
+# optical centre [m] and the rotation row-major (its columns are the camera's x right, y down,
+# z forward axes). Calibrations: deploy/calibration/extrinsics/{left_camera_nov7,right_camera_nov30_4pm}.json.
+cameras:
+  left_camera_nov7:
+    pos: [0.6446, -0.9631, 0.8564]
+    rot: [0.45143, 0.56156, -0.69344, 0.89216, -0.26982, 0.36229, 0.01635, -0.78221, -0.62280]
+  right_camera_nov30:
+    pos: [-0.5348, -0.9155, 0.8813]
+    rot: [0.3881, -0.6097, 0.69112, -0.91895, -0.19902, 0.34047, -0.07003, -0.76724, -0.63752]

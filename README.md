@@ -54,6 +54,16 @@ export OMNI_KIT_ACCEPT_EULA=YES
 
 `--exp_name` defaults to the task (`PlayFlexivRightWuji`).
 
+The policy sees the tool one of two ways, `env.obs.mode`:
+
+- `keypoints` (default): the tool's 4 keypoints, rotation and scale, relative to the palm and the goal.
+- `pointcloud`: what the two real D415 depth cameras see of the tool (`isaacsimenvs/tasks/play/perception/`:
+  occlusion by the robot and the tool itself, depth noise, drops, delay, a crop box over the table),
+  plus clean points on the tool at the goal pose, each encoded by a PointNet in front of the LSTM.
+  Success is then the two-sided (Hausdorff) distance between the tool's surface and its goal surface,
+  so a goal reached through a symmetry of the tool counts. The camera extrinsics are in each robot's
+  YAML (`cameras:`); the options are `env.obs.pointcloud.*` (`perception/config.py`).
+
 ## Logs
 
 Everything a run writes goes under `train_dir/` (not in git):
@@ -69,6 +79,13 @@ training with `--capture_viewer`.
 
 ## Checks
 
+Unit tests of the Play task's Kit-free parts (the point-cloud camera model, tool and robot surfaces,
+the point-cloud network), a few seconds:
+
+```bash
+OMNI_KIT_ACCEPT_EULA=YES .venv_isaacsim/bin/python -m pytest isaacsimenvs/tasks/play/tests
+```
+
 After changing a robot file or the task, check that both tasks still build:
 
 ```bash
@@ -78,6 +95,11 @@ export OMNI_KIT_ACCEPT_EULA=YES
 ```
 
 `./format.sh` runs ruff, and xmllint over the URDFs.
+
+## Cluster
+
+`experiments/common_scripts/` has Slurm submit files for training and evaluation on the portal
+cluster (its README has examples).
 
 ## Acknowledgements
 

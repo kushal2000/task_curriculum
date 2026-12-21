@@ -24,6 +24,14 @@ def disable_randomization(cfg) -> None:
     dr.torque_scale = 0.0
     dr.force_prob_range = (0.0001, 0.0001)
     dr.torque_prob_range = (0.0001, 0.0001)
+    # obs.mode=pointcloud: the camera errors and delays (occlusion and the crop stay: they are the cameras).
+    pc = cfg.obs.pointcloud
+    pc.depth_noise_std_range = (0.0, 0.0)
+    pc.drop_prob_range = (0.0, 0.0)
+    pc.calib_xyz = (0.0, 0.0, 0.0)
+    pc.calib_rot_deg = 0.0
+    pc.delay_max = 0
+    pc.proprio_delay_max = 0
 
     rs = cfg.reset
     rs.reset_position_noise_x = 0.0
