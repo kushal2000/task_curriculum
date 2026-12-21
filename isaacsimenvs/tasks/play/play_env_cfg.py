@@ -48,16 +48,13 @@ from isaaclab.utils import configclass
 
 
 # ----------------------------------------------------------------------------
-# assets — URDFs, procedural-generation knobs, static per-material frictions
+# assets — table, objects, procedural-generation knobs, static per-material frictions
 # ----------------------------------------------------------------------------
 
 
 @configclass
 class AssetsCfg:
-    robot_urdf: str = (
-        "assets/urdf/kuka_sharpa_description/iiwa14_left_sharpa_adjusted_restricted.urdf"
-    )
-    table_urdf: str = "assets/urdf/table_narrow.urdf"
+    table_urdf: str = "assets/urdf/table_real_flexiv_foam.urdf"
     # Per-env scale ranges applied to the table mesh at scene-build time.
     # Sampled independently per env: sx ~ U(table_scale_range_x), sy ~ U(table_scale_range_y).
     # Z is held at 1.0 so the table surface height stays at table_reset_z (which the
@@ -231,7 +228,7 @@ class StudentObsCfg:
     # The URDF importer attaches the visual-origin xform (e.g.
     # `<origin xyz="0 0 0.38"/>` on a table) at the `/box/visuals` level;
     # targeting the rigid body root collapses across that xform and the
-    # raycaster places the geometry at z=0 instead. For the iiwa+sharpa
+    # raycaster places the geometry at z=0 instead. For the robot
     # articulation we use `.*` to pick up every link's `/visuals` child —
     # the MultiMeshRayCaster creates a view that tracks each matched prim's
     # world pose independently, so articulation joints update per step.
@@ -244,13 +241,13 @@ class StudentObsCfg:
         # `/visuals` group; multi-link URDFs (fabrica) match each link's
         # `/visuals` group independently, which is what we want.
         "/World/envs/env_.*/Object/.*/visuals",
-        # iiwa arm + sharpa hand link visuals. Explicit prefixes (not a
+        # Arm (link0-7) + left or right hand (l_*, r_*) link visuals. Explicit prefixes (not a
         # broad `/Robot/.*/visuals`) so the parser doesn't try to make
         # rigid-body views for non-link prims like `/Robot/Looks` /
         # `/Robot/joints` (those stall sensor init for several minutes
         # with PhysX retries before timing out).
-        "/World/envs/env_.*/Robot/iiwa14_link_.*/visuals",
-        "/World/envs/env_.*/Robot/left_.*/visuals",
+        "/World/envs/env_.*/Robot/link.*/visuals",
+        "/World/envs/env_.*/Robot/(l|r)_.*/visuals",
     )
     # Rays that don't intersect any mesh return max_distance (instead of NaN)
     # when `depth_clipping_behavior == "max"`. Keep at the rasterizer's default
@@ -555,18 +552,15 @@ class PlayEnvCfg(DirectRLEnvCfg):
     key paths resolve to these fields via ``configclass.from_dict``.
     """
 
-    # Robot embodiment, a key of robots.ROBOT_SPECS. Fixed per registered task; assets.robot_urdf
-    # must be its URDF. PlayEnv sets action_space (and the obs sizes) from it.
-    robot: str = "kuka_sharpa"
-    # Robot self-collision, minus robots.RobotSpec.self_collision_filter: SimToolReal's Isaac Gym
-    # setup. Off here, where this port has always run (docs/phase1_baseline.md), so the Kuka eval
-    # and the tasks built on Play are unchanged; the tasks that train from scratch turn it on.
-    robot_self_collision: bool = False
+    # One of robots.ROBOTS, fixed by the task id: its assets/flexiv_wuji/<robot>.{urdf,yaml}.
+    robot: str = "flexiv_left_wuji"
+    # Robot self-collision, minus RobotSpec.self_collision_filter.
+    robot_self_collision: bool = True
 
     # --- DirectRLEnvCfg required fields ---
     decimation: int = 2  # 2 physics substeps per policy step
     episode_length_s: float = 10.0  # 600 policy steps * 2 * (1/120) = 10s
-    action_space: int = 29  # 7-DOF IIWA + 22-DOF SHARPA hand
+    action_space: int = 27  # 7-DOF Rizon 4s + 20-DOF Wuji Hand 2
     # Obs/state sizes are derived from obs.obs_list / obs.state_list at env init.
     # Placeholder keeps the configclass instantiable before the env computes the
     # final spaces.
@@ -614,80 +608,19 @@ class PlayEnvCfg(DirectRLEnvCfg):
 
 
 @configclass
-class PlayFlexivWujiEnvCfg(PlayEnvCfg):
-    """Play on a Flexiv Rizon 4s + left Wuji Hand 2 (``Isaacsimenvs-PlayFlexivWuji-Direct-v0``).
-
-    The same task as ``PlayEnvCfg`` except the robot, and robot self-collision, which is on (as for
-    its Kuka control, ``PlaySelfCollisionEnvCfg``). The URDF is composed by
-    ``scripts/flexiv_wuji/fetch_assets.sh``. Note ``student_obs.raycast_dynamic_prim_exprs``
-    still names the Kuka's links, so the raycaster student camera does not see this robot yet.
-    """
-
-    robot: str = "flexiv_wuji"
-    robot_self_collision: bool = True
-    action_space: int = 27  # 7-DOF Rizon 4s + 20-DOF Wuji hand
-    assets: AssetsCfg = AssetsCfg(robot_urdf="assets/flexiv_wuji/rizon4s_left_wuji.urdf")
-
+class PlayFlexivLeftWujiEnvCfg(PlayEnvCfg):
+    robot: str = "flexiv_left_wuji"
 
 
 @configclass
-class PlayFlexivWujiHumanLikeEnvCfg(PlayFlexivWujiEnvCfg):
-    """``PlayFlexivWujiEnvCfg`` on the Wuji with human-like joint limits
-    (``Isaacsimenvs-PlayFlexivWujiHumanLike-Direct-v0``): backward finger bend cut and finger
-    abduction held to +-2 deg (``scripts/flexiv_wuji/flexiv_wuji.py`` HUMAN_LIKE_LIMITS_DEG).
-    Everything else, self-collision included, is the Flexiv task's.
-    """
-
-    robot: str = "flexiv_wuji_human_like"
-    assets: AssetsCfg = AssetsCfg(
-        robot_urdf="assets/flexiv_wuji/rizon4s_left_wuji_human_like_joint_limits.urdf"
-    )
-
-
-@configclass
-class PlayFlexivWujiRightHumanLikeEnvCfg(PlayFlexivWujiEnvCfg):
-    """``PlayFlexivWujiHumanLikeEnvCfg`` with the right Wuji
-    (``Isaacsimenvs-PlayFlexivWujiRightHumanLike-Direct-v0``): human-like limits on the r_ joints,
-    the hand turned 180 deg on the flange so its palm faces the table at the same arm pose.
-    """
-
-    robot: str = "flexiv_wuji_right_human_like"
-    assets: AssetsCfg = AssetsCfg(
-        robot_urdf="assets/flexiv_wuji/rizon4s_right_wuji_human_like_joint_limits.urdf"
-    )
-
-
-@configclass
-class PlayFlexivSharpaEnvCfg(PlayEnvCfg):
-    """Play on a Flexiv Rizon 4s carrying the Kuka's left Sharpa (``Isaacsimenvs-PlayFlexivSharpa-Direct-v0``).
-
-    The Flexiv tasks' arm and the Kuka's hand; robot self-collision on, as for both. The URDF is
-    written by ``scripts/flexiv_wuji/flexiv_wuji.py``.
-    """
-
-    robot: str = "flexiv_sharpa"
-    robot_self_collision: bool = True
-    assets: AssetsCfg = AssetsCfg(robot_urdf="assets/flexiv_wuji/rizon4s_left_sharpa.urdf")
-
-
-@configclass
-class PlaySelfCollisionEnvCfg(PlayEnvCfg):
-    """Play on the Kuka + Sharpa with robot self-collision on (``Isaacsimenvs-PlaySelfCollision-Direct-v0``).
-
-    SimToolReal's recipe as Isaac Gym ran it: the control for the Flexiv + Wuji, which has
-    self-collision on too. Reads ``Play.yaml``, which does not set the field.
-    """
-
-    robot_self_collision: bool = True
+class PlayFlexivRightWujiEnvCfg(PlayEnvCfg):
+    robot: str = "flexiv_right_wuji"
 
 
 __all__ = [
     "PlayEnvCfg",
-    "PlayFlexivWujiEnvCfg",
-    "PlayFlexivWujiHumanLikeEnvCfg",
-    "PlayFlexivWujiRightHumanLikeEnvCfg",
-    "PlayFlexivSharpaEnvCfg",
-    "PlaySelfCollisionEnvCfg",
+    "PlayFlexivLeftWujiEnvCfg",
+    "PlayFlexivRightWujiEnvCfg",
     "AssetsCfg",
     "ObsCfg",
     "StudentObsCfg",

@@ -37,12 +37,10 @@ class PlayEnv(DirectRLEnv):
         self, cfg: PlayEnvCfg, render_mode: str | None = None, **kwargs
     ) -> None:
         self.robot_spec = get_robot_spec(cfg.robot)
-        # Override action/obs/state space from the robot and the configured field lists before
-        # DirectRLEnv / rl_games observes the configclass.
-        n = self.robot_spec.num_joints
-        cfg.action_space = n
-        cfg.observation_space = compute_obs_dim(cfg.obs.obs_list, n)
-        cfg.state_space = compute_obs_dim(cfg.obs.state_list, n)
+        # Size the spaces before DirectRLEnv / rl_games observes the configclass.
+        cfg.action_space = self.robot_spec.num_joints
+        cfg.observation_space = compute_obs_dim(cfg.obs.obs_list)
+        cfg.state_space = compute_obs_dim(cfg.obs.state_list)
 
         super().__init__(cfg, render_mode, **kwargs)  # runs _setup_scene
         apply_physx_material_properties(self)
@@ -67,6 +65,12 @@ class PlayEnv(DirectRLEnv):
     def _apply_action(self) -> None:
         # Called decimation times per policy step; idempotent.
         self.robot.set_joint_position_target(self._cur_targets)
+        # The hand's passive spring, from this physics step's joint positions. An implicit actuator
+        # does not clip an effort target, so the torque limit applies to the PD alone, as the
+        # firmware's current limit does on the real hand.
+        self.robot.set_joint_effort_target(
+            self._spring_k * (self._spring_ref - self.robot.data.joint_pos)
+        )
 
     # rl_games checkpoints these (rlgames_utils.register_rlgames_env) so a resume keeps the curriculum.
     def get_env_state(self) -> dict:

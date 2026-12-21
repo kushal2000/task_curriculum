@@ -20,7 +20,6 @@
 # Usage:
 #   export OMNI_KIT_ACCEPT_EULA=YES
 #   experiments/run_curriculum.sh MultiLinkCartpole 42
-#   experiments/run_curriculum.sh BottleFlip 42
 #
 # Runs sequentially on purpose: one Isaac Sim process per GPU (see docs/ Gotchas).
 

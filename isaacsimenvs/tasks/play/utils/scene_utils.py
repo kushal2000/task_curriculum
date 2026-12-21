@@ -21,48 +21,11 @@ from isaaclab.sim.spawners.from_files import GroundPlaneCfg, UsdFileCfg, spawn_g
 from isaaclab.sim.spawners.wrappers import MultiUsdFileCfg
 from isaaclab.sim.utils import find_matching_prim_paths, get_current_stage
 
-from ..robots import KUKA_SHARPA, RobotSpec
+from ..robots import RobotSpec
 from .generate_objects import generate_handle_head_urdfs
 from .goal_table_clearance import collision_corners
 from .table_geometry import urdf_table_top_offset
 
-
-# ----------------------------------------------------------------------------
-# Joint names / regexes / body names / gains
-# ----------------------------------------------------------------------------
-# The robot lives in ``robots.py`` (one RobotSpec per embodiment, picked by ``cfg.robot``). These
-# module names are the Kuka + Sharpa's, kept because other tasks and the Newton patches read them.
-
-ARM_JOINT_REGEX = KUKA_SHARPA.arm_joint_regex
-HAND_JOINT_REGEX = KUKA_SHARPA.hand_joint_regex
-# Legacy policy order; Isaac Lab tensors are permuted at action/obs boundaries.
-JOINT_NAMES_CANONICAL: tuple[str, ...] = KUKA_SHARPA.joint_names_canonical
-PALM_BODY_NAME = KUKA_SHARPA.palm_body_name
-FINGERTIP_BODY_REGEX = KUKA_SHARPA.fingertip_body_regex
-FINGERTIP_LINK_NAMES: tuple[str, ...] = KUKA_SHARPA.fingertip_link_names
-# Per-joint PD gains and dynamics (verified with pretrained checkpoint).
-ARM_JOINT_STIFFNESS: dict[str, float] = KUKA_SHARPA.arm_stiffness
-ARM_JOINT_DAMPING: dict[str, float] = KUKA_SHARPA.arm_damping
-HAND_JOINT_STIFFNESS: dict[str, float] = KUKA_SHARPA.hand_stiffness
-HAND_JOINT_DAMPING: dict[str, float] = KUKA_SHARPA.hand_damping
-HAND_JOINT_ARMATURE: dict[str, float] = KUKA_SHARPA.hand_armature
-HAND_JOINT_FRICTION: dict[str, float] = {
-    "left_1_thumb_CMC_FE": 0.132, "left_thumb_CMC_AA": 0.132,
-    "left_thumb_MCP_FE": 0.07456, "left_thumb_MCP_AA": 0.07456, "left_thumb_IP": 0.01276,
-    "left_2_index_MCP_FE": 0.07456, "left_index_MCP_AA": 0.07456,
-    "left_index_PIP": 0.01276, "left_index_DIP": 0.00378738,
-    "left_3_middle_MCP_FE": 0.07456, "left_middle_MCP_AA": 0.07456,
-    "left_middle_PIP": 0.01276, "left_middle_DIP": 0.00378738,
-    "left_4_ring_MCP_FE": 0.07456, "left_ring_MCP_AA": 0.07456,
-    "left_ring_PIP": 0.01276, "left_ring_DIP": 0.00378738,
-    "left_5_pinky_CMC": 0.012, "left_pinky_MCP_FE": 0.07456,
-    "left_pinky_MCP_AA": 0.07456, "left_pinky_PIP": 0.01276, "left_pinky_DIP": 0.00378738,
-}
-
-assert len(HAND_JOINT_FRICTION) == 22
-
-# Proven-working default arm pose.
-ARM_DEFAULT_JOINT_POS: dict[str, float] = KUKA_SHARPA.arm_default_joint_pos
 
 _CONTACT_OFFSET = 0.002
 _REST_OFFSET = 0.0
@@ -83,7 +46,7 @@ _PHYSICS_SPECS: dict[str, tuple[str, str, str]] = {
 
 
 def build_robot_articulation_usd_cfg(
-    usd_path: str, spec: RobotSpec = KUKA_SHARPA
+    usd_path: str, spec: RobotSpec
 ) -> ArticulationCfg:
     return ArticulationCfg(
         prim_path="/World/envs/env_.*/Robot",
@@ -99,18 +62,20 @@ def build_robot_articulation_usd_cfg(
         ),
         actuators={
             "arm": ImplicitActuatorCfg(
-                joint_names_expr=[spec.arm_joint_regex],
+                joint_names_expr=list(spec.arm_joint_names),
                 stiffness=spec.arm_stiffness,
                 damping=spec.arm_damping,
             ),
             "hand": ImplicitActuatorCfg(
-                joint_names_expr=[spec.hand_joint_regex],
-                stiffness=spec.hand_stiffness,
+                joint_names_expr=list(spec.hand_joint_names),
+                stiffness=spec.hand_stiffness,  # PD only: the passive spring is PlayEnv._apply_action's
                 damping=spec.hand_damping,
                 armature=spec.hand_armature,
                 effort_limit_sim=spec.hand_effort_limit,
                 velocity_limit_sim=spec.hand_velocity_limit,
                 friction=spec.hand_friction,
+                dynamic_friction=spec.hand_friction,
+                viscous_friction=spec.hand_viscous_friction,
             ),
         },
     )
@@ -1219,7 +1184,7 @@ def _generate_scaled_table_urdfs(
     (Z scale held at 1.0 so the table surface height matches what the policy
     was trained on). The base URDF must have a single `<box size="X Y Z"/>`
     in both the `<visual>` and `<collision>` blocks (matches the bundled
-    `assets/urdf/table_narrow.urdf`).
+    `assets/urdf/table_real_flexiv_foam.urdf`).
 
     Returns the list of written URDF paths, in deterministic order.
     """
@@ -1472,7 +1437,7 @@ def apply_physx_material_properties(env) -> None:
     for link_name, link_path in zip(robot_view.shared_metatype.link_names, robot_view.link_paths[0]):
         link_view = env.robot._physics_sim_view.create_rigid_body_view(link_path)
         shape_end = shape_start + link_view.max_shapes
-        if link_name in env.robot_spec.fingertip_link_names:
+        if link_name in env.robot_spec.fingertip_offsets:
             robot_materials[:, shape_start:shape_end] = fingertip
             fingertip_mask[shape_start:shape_end] = True
         shape_start = shape_end
@@ -1617,7 +1582,7 @@ def setup_scene(env) -> None:
     # Isaac Gym setup -- everything collides except the spec's filtered pairs.
     self_collision = bool(getattr(env.cfg, "robot_self_collision", False))
     robot_converted_usd = _convert_urdf_to_usd(
-        assets_cfg.robot_urdf, usd_work_dir,
+        env.robot_spec.urdf, usd_work_dir,
         fix_base=True, self_collision=self_collision,
         joint_drive=_robot_joint_drive_cfg(),
     )

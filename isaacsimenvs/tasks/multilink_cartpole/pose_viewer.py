@@ -6,7 +6,7 @@ window of poses, render them into the three.js page in
 `wandb.Html` — but much simpler, because this articulation is boxes and cylinders.
 
 Play's viewer has to point `URDFLoader` at GitHub raw URLs so the browser can fetch the
-Kuka and SHARPA STL meshes, which is why it needs `--capture_viewer_github_raw_base` and
+Flexiv and Wuji STL meshes, which is why it needs `--capture_viewer_github_raw_base` and
 a URL reachability check. The cartpole URDF references no mesh files at all, so it is
 embedded verbatim and the page is genuinely self-contained: no network, no repo, no
 branch to keep alive.

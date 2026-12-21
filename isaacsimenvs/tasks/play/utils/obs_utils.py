@@ -8,24 +8,15 @@ import torch
 
 from isaaclab.utils.math import convert_quat, quat_apply, quat_from_angle_axis, quat_mul
 
-from ..robots import KUKA_SHARPA
-
 
 # ----------------------------------------------------------------------------
 # Constants
 # ----------------------------------------------------------------------------
 
 
-# The Kuka + Sharpa's values (robots.py); the env reads its own robot's from env.robot_spec.
-NUM_JOINTS: int = KUKA_SHARPA.num_joints
+NUM_JOINTS: int = 27  # 7 arm + 20 hand, on both robots
 NUM_FINGERTIPS: int = 5
 NUM_KEYPOINTS: int = 4
-
-# Policy was trained against the palm center, not the raw wrist body.
-PALM_CENTER_OFFSET: tuple[float, float, float] = KUKA_SHARPA.palm_center_offset
-
-# Shift fingertip body origins to the approximate pad centers.
-FINGERTIP_OFFSET: tuple[float, float, float] = KUKA_SHARPA.fingertip_offset
 
 # Object-frame keypoint corners before scaling.
 KEYPOINT_CORNERS: tuple[tuple[int, int, int], ...] = (
@@ -34,9 +25,6 @@ KEYPOINT_CORNERS: tuple[tuple[int, int, int], ...] = (
     (-1, -1, 1),
     (-1, -1, -1),
 )
-
-#: Fields with one entry per robot joint; their size follows the robot.
-_PER_JOINT_FIELDS = ("joint_pos", "joint_vel", "prev_action_targets")
 
 OBS_FIELD_SIZES: dict[str, int] = {
     "joint_pos": NUM_JOINTS,
@@ -60,10 +48,9 @@ OBS_FIELD_SIZES: dict[str, int] = {
 }
 
 
-def compute_obs_dim(field_list, num_joints: int = NUM_JOINTS) -> int:
+def compute_obs_dim(field_list) -> int:
     """Return total tensor dim for an ordered list of obs field names."""
-    sizes = {**OBS_FIELD_SIZES, **{f: num_joints for f in _PER_JOINT_FIELDS}}
-    return sum(sizes[f] for f in field_list)
+    return sum(OBS_FIELD_SIZES[f] for f in field_list)
 
 
 def _stack_obs_dict(obs_dict: dict[str, torch.Tensor], field_list) -> torch.Tensor:
@@ -175,7 +162,7 @@ def compute_intermediate_values(env) -> None:
     ft_pos_w = ft_state[:, :, 0:3]
     if rew_cfg.fingertip_distance_from_pad:
         ft_pos_w = _apply_local_offset(
-            ft_pos_w, ft_state[:, :, 3:7], env.robot_spec.fingertip_offsets,
+            ft_pos_w, ft_state[:, :, 3:7], env._fingertip_offsets,
             (env.num_envs, NUM_FINGERTIPS),
         )
     ft_pos = ft_pos_w - env_origins.unsqueeze(1)
@@ -266,7 +253,7 @@ def build_observations(env) -> dict[str, torch.Tensor]:
     ft_pos_w = _apply_local_offset(
         ft_body_pos_w,
         ft_body_rot_w,
-        env.robot_spec.fingertip_offsets,
+        env._fingertip_offsets,
         (env.num_envs, NUM_FINGERTIPS),
     )
 

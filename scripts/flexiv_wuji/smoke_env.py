@@ -1,10 +1,9 @@
 """Smoke-test a Play-family task's robot in Isaac Sim: sizes, geometry, PD hold, stability.
 
-Run it on both robots and compare; with randomization off, both start in their default pose, which
-viser_compare.py matched hand-to-hand, so their palm centres should coincide.
+Run it on both robots after changing anything in assets/flexiv_wuji/.
 
     OMNI_KIT_ACCEPT_EULA=YES .venv_isaacsim/bin/python scripts/flexiv_wuji/smoke_env.py \
-        --task Isaacsimenvs-PlayFlexivWuji-Direct-v0 --headless [--out report.json]
+        --task Isaacsimenvs-PlayFlexivRightWuji-Direct-v0 --headless [--out report.json]
 
 Reports, for env 0 unless noted:
   * observation / action sizes, and whether robot self-collision is on
@@ -28,7 +27,7 @@ import sys
 from isaaclab.app import AppLauncher
 
 parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-parser.add_argument("--task", default="Isaacsimenvs-PlayFlexivWuji-Direct-v0")
+parser.add_argument("--task", default="Isaacsimenvs-PlayFlexivRightWuji-Direct-v0")
 parser.add_argument("--num_envs", type=int, default=16)
 parser.add_argument("--hold_steps", type=int, default=60, help="steps per step-response phase")
 parser.add_argument("--random_steps", type=int, default=600)
@@ -124,7 +123,7 @@ def run(env_cfg, agent_cfg) -> None:
 
     def fingertips():
         s = robot.data.body_state_w[0, inner._fingertip_body_ids]
-        off = torch.tensor(spec.fingertip_offsets, device=device)
+        off = inner._fingertip_offsets
         return s[:, :3] + quat_apply(s[:, 3:7], off) - origin
 
     # The distance-delta reward's fingertip distances, against the observed pad points: equal when

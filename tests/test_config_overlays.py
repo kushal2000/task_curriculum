@@ -54,12 +54,6 @@ CASES = [
         id="MultiLinkCartpole",
     ),
     pytest.param(
-        "isaacsimenvs/cfg/task/BottleFlip.yaml",
-        "BottleFlipEnvCfg",
-        ["isaacsimenvs/tasks/bottle_flip/bottle_flip_env_cfg.py", PLAY_CFG, CURRICULUM_CFG],
-        id="BottleFlip",
-    ),
-    pytest.param(
         "isaacsimenvs/cfg/task/Play.yaml", "PlayEnvCfg", [PLAY_CFG], id="Play",
     ),
 ]
@@ -150,8 +144,7 @@ def test_cartpole_link_lengths_match_n_max():
 
 
 def test_curriculum_ranges_are_ordered_and_bounded():
-    for rel in ("isaacsimenvs/cfg/task/MultiLinkCartpole.yaml",
-                "isaacsimenvs/cfg/task/BottleFlip.yaml"):
+    for rel in ("isaacsimenvs/cfg/task/MultiLinkCartpole.yaml",):
         curriculum = yaml.safe_load((REPO_ROOT / rel).read_text())["curriculum"]
         for key in ("init_range", "final_range"):
             lo, hi = curriculum[key]

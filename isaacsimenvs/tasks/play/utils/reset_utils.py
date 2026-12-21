@@ -26,18 +26,22 @@ def allocate_state_buffers(env) -> None:
 
     # --- Joint/body id caches ---
     spec = env.robot_spec
-    env._arm_joint_ids = env.robot.find_joints(spec.arm_joint_regex)[0]      # 7
-    env._hand_joint_ids = env.robot.find_joints(spec.hand_joint_regex)[0]
+    env._arm_joint_ids = env.robot.find_joints(list(spec.arm_joint_names))[0]
+    env._hand_joint_ids = env.robot.find_joints(list(spec.hand_joint_names))[0]
     env._palm_body_id = env.robot.find_bodies(spec.palm_body_name)[0][0]
-    env._fingertip_body_ids = env.robot.find_bodies(spec.fingertip_body_regex)[0]  # 5
+    # Simulation body order, with each body's own pad offset looked up by name.
+    env._fingertip_body_ids, fingertip_names = env.robot.find_bodies(list(spec.fingertip_offsets))
     assert len(env._fingertip_body_ids) == NUM_FINGERTIPS
+    env._fingertip_offsets = torch.tensor(
+        [spec.fingertip_offsets[n] for n in fingertip_names], device=env.device
+    )  # (5, 3)
 
     # Convert between Lab parser order and canonical policy order.
     lab_names = list(env.robot.data.joint_names)
     canonical = spec.joint_names_canonical
     assert set(lab_names) == set(canonical), (
         f"robot {spec.name!r} expects joints {sorted(canonical)}, but "
-        f"{env.cfg.assets.robot_urdf} has {sorted(lab_names)}"
+        f"{spec.urdf} has {sorted(lab_names)}"
     )
     # action_utils slices the arm as Lab columns [:7] and the hand as [7:].
     n_arm = len(spec.arm_joint_names)
@@ -50,6 +54,14 @@ def allocate_state_buffers(env) -> None:
     env._perm_lab_to_canon = torch.tensor(
         [lab_names.index(n) for n in canonical],
         device=env.device, dtype=torch.long,
+    )
+
+    # The hand's passive spring, per Lab joint (zero on the arm).
+    env._spring_k = torch.tensor(
+        [spec.hand_spring_stiffness.get(n, 0.0) for n in lab_names], device=env.device
+    )
+    env._spring_ref = torch.tensor(
+        [spec.hand_spring_ref.get(n, 0.0) for n in lab_names], device=env.device
     )
 
     limits = env.robot.data.joint_pos_limits  # (N, num_joints, 2), Lab order

@@ -6,10 +6,9 @@ policy's own action pipeline, let it settle, and record the joint angles the sim
 (canonical order) and the palm and fingertip pad positions (env frame, plus the link7 frame).
 
     OMNI_KIT_ACCEPT_EULA=YES .venv_isaacsim/bin/python scripts/flexiv_wuji/check_joint_mapping.py \
-        --task Isaacsimenvs-PlayFlexivWujiHumanLike-Direct-v0 --headless --out left.json
+        --task Isaacsimenvs-PlayFlexivLeftWuji-Direct-v0 --headless --out left.json
 
-compare_joint_mapping.py then checks left against right (same canonical index = mirror-image
-motion of the same finger) and the sim against the deploy code's URDF forward kinematics.
+Compare a left and a right report: the same canonical index must move the same finger, mirrored.
 """
 
 from __future__ import annotations
@@ -77,7 +76,7 @@ def run(env_cfg, agent_cfg) -> None:
     def frames():
         b = robot.data.body_state_w[0, inner._palm_body_id]
         tips = robot.data.body_state_w[0, inner._fingertip_body_ids]
-        off = torch.tensor(spec.fingertip_offsets, device=device)
+        off = inner._fingertip_offsets
         tips_w = tips[:, :3] + quat_apply(tips[:, 3:7], off)
         palm = b[:3] + quat_apply(b[3:7], torch.tensor(spec.palm_center_offset, device=device))
         tips_l7 = quat_apply_inverse(b[3:7].expand(len(tips_w), 4), tips_w - b[:3])
@@ -110,12 +109,12 @@ def run(env_cfg, agent_cfg) -> None:
 
     report = {
         "task": args_cli.task, "robot": spec.name,
-        "urdf": str(inner.cfg.assets.robot_urdf),
+        "urdf": spec.urdf,
         "joint_names_lab": lab_names, "joint_names_canonical_sim": canon_names,
         "joint_names_canonical_spec": list(spec.joint_names_canonical),
         "hand_limits_lab": [[float(a), float(b)] for a, b in zip(lo, hi)],
         "fingertip_bodies": [robot.data.body_names[i] for i in inner._fingertip_body_ids],
-        "fingertip_offsets": [list(o) for o in spec.fingertip_offsets],
+        "fingertip_offsets": inner._fingertip_offsets.tolist(),
         "palm_center_offset": list(spec.palm_center_offset),
         "robot_root_pos_env": _l(robot.data.root_pos_w[0] - origin),
         "robot_root_quat_wxyz": _l(robot.data.root_quat_w[0]),

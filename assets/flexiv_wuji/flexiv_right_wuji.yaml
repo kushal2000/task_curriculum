@@ -1,0 +1,55 @@
+# Flexiv Rizon 4s + right Wuji Hand 2: everything about the robot that its URDF does not hold.
+# Units: N m, rad, kg m^2, A.
+
+# Hand dynamics: MuJoCo fit of hand WH2KA01260825022 (2026-09-30 fingers-up, 2026-10-09 palm-down).
+# r_thumb_cmc_abd's kt is not determined by those two runs (the left hand's is 0.46).
+
+urdf: assets/flexiv_wuji/flexiv_right_wuji.urdf
+
+palm:
+  body: link7
+  offset: [0.0018, -0.0149, 0.1948]
+
+# Pad centre in each distal link's frame. Keyed by body, so body order cannot misassign them.
+fingertip_offsets:
+  r_thumb_distal:          [0.0, 0.0, -0.0229]
+  r_index_finger_distal:   [0.0, 0.0, -0.019]
+  r_middle_finger_distal:  [0.0, 0.0, -0.019]
+  r_ring_finger_distal:    [0.0, 0.0, -0.019]
+  r_pinky_distal:          [0.0, 0.0, -0.019]
+
+arm:   # kp = 2 x torque limit (provisional); home = the real robot's home pose
+  joint1: {kp: 246.0, kd: 17.305740827829364, home: -2.0944}
+  joint2: {kp: 246.0, kd: 17.305740827829364, home: 0.0}
+  joint3: {kp: 128.0, kd: 12.483248807902532, home: 0.5236}
+  joint4: {kp: 128.0, kd: 12.483248807902532, home: 1.7453}
+  joint5: {kp: 78.0, kd: 6.090458110848477, home: 2.618}
+  joint6: {kp: 78.0, kd: 5.712766335147973, home: 1.3963}
+  joint7: {kp: 78.0, kd: 5.712766335147973, home: 2.0944}
+
+hand_current_limit: 1.0     # A; each joint's torque limit is this x kt
+hand_velocity_limit: 100.0  # rad/s; not a hardware limit
+
+# kp, kd: Wuji's HAND2_DRIVE. friction: Coulomb, static = dynamic, scaled for PhysX at dt 1/120.
+# spring: passive torque spring_k * (spring_ref - q), applied outside the PD and its torque limit.
+hand:
+  r_thumb_cmc_flex:          {kp: 1.354985, kd: 0.04769, kt: 0.439, armature: 0.0001347, friction: 0.04306, viscous: 4.39e-06, spring_k: 0.0843, spring_ref: 0.0619}
+  r_thumb_cmc_abd:           {kp: 2.198821, kd: 0.062838, kt: 0.2042, armature: 6.801e-05, friction: 0.03617, viscous: 8.075e-06, spring_k: 0.06436, spring_ref: 0.2691}
+  r_thumb_mcp:               {kp: 0.886467, kd: 0.027982, kt: 0.2546, armature: 7.132e-05, friction: 0.01802, viscous: 2.546e-06, spring_k: 0.02401, spring_ref: 0.2373}
+  r_thumb_ip:                {kp: 0.654026, kd: 0.020457, kt: 0.2219, armature: 0.0002385, friction: 0.05255, viscous: 2.359e-06, spring_k: 0.0197, spring_ref: 0.2892}
+  r_index_finger_mcp_flex:   {kp: 1.345207, kd: 0.047402, kt: 0.5986, armature: 0.0003551, friction: 0.0783, viscous: 1.064e-05, spring_k: 0.1053, spring_ref: 0.2061}
+  r_index_finger_mcp_abd:    {kp: 0.88946, kd: 0.027239, kt: 0.2324, armature: 0.0001063, friction: 0.02271, viscous: 0.003128, spring_k: 0.05887, spring_ref: 0.0683}
+  r_index_finger_pip:        {kp: 0.779361, kd: 0.024489, kt: 0.1795, armature: 2.622e-05, friction: 0.01583, viscous: 2.901e-06, spring_k: 0.01922, spring_ref: 0.002333}
+  r_index_finger_dip:        {kp: 0.656424, kd: 0.020508, kt: 0.135, armature: 4.875e-05, friction: 0.006066, viscous: 4.08e-06, spring_k: 0.0119, spring_ref: 0.1165}
+  r_middle_finger_mcp_flex:  {kp: 1.299313, kd: 0.045699, kt: 0.6611, armature: 0.0004131, friction: 0.07499, viscous: 6.611e-06, spring_k: 0.1447, spring_ref: 0.2237}
+  r_middle_finger_mcp_abd:   {kp: 0.942641, kd: 0.027846, kt: 0.2009, armature: 6.992e-05, friction: 0.01758, viscous: 0.002858, spring_k: 0.05022, spring_ref: -0.0176}
+  r_middle_finger_pip:       {kp: 0.73725, kd: 0.023408, kt: 0.1636, armature: 1.913e-05, friction: 0.01275, viscous: 2.555e-06, spring_k: 0.01633, spring_ref: 0.01584}
+  r_middle_finger_dip:       {kp: 0.710314, kd: 0.022366, kt: 0.1138, armature: 2.834e-05, friction: 0.004716, viscous: 0.001117, spring_k: 0.01095, spring_ref: 0.1609}
+  r_ring_finger_mcp_flex:    {kp: 1.276892, kd: 0.046209, kt: 0.5567, armature: 0.0002835, friction: 0.07003, viscous: 5.886e-06, spring_k: 0.1296, spring_ref: 0.05509}
+  r_ring_finger_mcp_abd:     {kp: 1.013334, kd: 0.028704, kt: 0.2053, armature: 4.993e-05, friction: 0.01587, viscous: 0.001846, spring_k: 0.03698, spring_ref: 0.06116}
+  r_ring_finger_pip:         {kp: 0.859159, kd: 0.027436, kt: 0.1686, armature: 3.891e-05, friction: 0.01221, viscous: 0.001516, spring_k: 0.01341, spring_ref: 0.07124}
+  r_ring_finger_dip:         {kp: 0.648064, kd: 0.020448, kt: 0.1635, armature: 4.443e-05, friction: 0.00828, viscous: 0.0004419, spring_k: 0.01487, spring_ref: 0.09207}
+  r_pinky_mcp_flex:          {kp: 1.102915, kd: 0.043816, kt: 0.4777, armature: 0.0001032, friction: 0.03306, viscous: 0.0008498, spring_k: 0.1199, spring_ref: 0.1068}
+  r_pinky_mcp_abd:           {kp: 0.910201, kd: 0.026593, kt: 0.109, armature: 7.36e-05, friction: 0.01075, viscous: 0.004938, spring_k: 0.04985, spring_ref: -0.01235}
+  r_pinky_pip:               {kp: 0.861968, kd: 0.027476, kt: 0.1002, armature: 2.487e-05, friction: 0.01168, viscous: 0.000616, spring_k: 0.01597, spring_ref: -0.0003289}
+  r_pinky_dip:               {kp: 0.656704, kd: 0.020611, kt: 0.157, armature: 5.652e-05, friction: 0.01103, viscous: 0.004776, spring_k: 0.0224, spring_ref: 0.062}

@@ -50,7 +50,7 @@ from isaaclab.app import AppLauncher
 
 REPO = Path(__file__).resolve().parents[2]
 CONTROL_HZ = 60.0
-#: Upstream's eval table (assets/urdf/table_narrow.urdf, 0.3 m tall, centred at z 0.38): the frame
+#: Upstream's eval table (0.3 m tall, centred at z 0.38): the frame
 #: the DexToolBench poses are recorded in.
 KUKA_TABLE_TOP = (0.0, 0.0, 0.38 + 0.15)
 #: Upstream eval_isaacsim.py's --z_offset default: the start pose is raised to clear the table.

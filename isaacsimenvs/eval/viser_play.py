@@ -14,7 +14,7 @@ layout) without touching the env; "load env" restarts this viewer in place -- sa
 port -- on the chosen run's robot, and the browser reconnects once it is built (about 30 s).
 
     OMNI_KIT_ACCEPT_EULA=YES .venv_isaacsim/bin/python -m isaacsimenvs.eval.viser_play \\
-        --run play_scratch_flexiv_sharpa_ft05_nodr_249241 --port 8081
+        --run play_flexiv_right_dr_249241 --port 8081
 
 ``--run`` takes a run name (or a unique part of one), a run directory, or a ``.pth``. The newest
 checkpoint is loaded unless a ``.pth`` is given. By default the eval protocol applies, as in
@@ -50,13 +50,10 @@ _WEBSOCKETS = REPO / "third_party" / "viser_websockets"
 if _WEBSOCKETS.is_dir():
     sys.path.insert(0, str(_WEBSOCKETS))
 
-#: (robot, robot_self_collision) in a run's config -> the task it trained on.
+#: ``robot`` in a run's config -> the task it trained on.
 TASK_FOR = {
-    ("kuka_sharpa", False): "Isaacsimenvs-Play-Direct-v0",
-    ("kuka_sharpa", True): "Isaacsimenvs-PlaySelfCollision-Direct-v0",
-    ("flexiv_wuji", True): "Isaacsimenvs-PlayFlexivWuji-Direct-v0",
-    ("flexiv_wuji_human_like", True): "Isaacsimenvs-PlayFlexivWujiHumanLike-Direct-v0",
-    ("flexiv_sharpa", True): "Isaacsimenvs-PlayFlexivSharpa-Direct-v0",
+    "flexiv_left_wuji": "Isaacsimenvs-PlayFlexivLeftWuji-Direct-v0",
+    "flexiv_right_wuji": "Isaacsimenvs-PlayFlexivRightWuji-Direct-v0",
 }
 #: SAPG's per-block coefficients: linspace(50, 0, num_actors // expl_coef_block_size)
 #: (rl_games a2c_common.py:342).
@@ -78,11 +75,10 @@ class Run:
         # Resolved: the agent config interpolates into the env's (num_actors: ${....env.scene.num_envs}).
         self.config = OmegaConf.to_container(OmegaConf.load(self.config_path), resolve=True)
         env = self.config["env"]
-        self.robot = env.get("robot") or "kuka_sharpa"  # configs from before the field: the Kuka
-        self.self_collision = bool(env.get("robot_self_collision", False))
-        self.task = TASK_FOR.get((self.robot, self.self_collision))
+        self.robot = env.get("robot")
+        self.task = TASK_FOR.get(self.robot)  # None: a robot this repo no longer has
         # Two jobs started in the same second share one outputs/<date>/<time>/ and so one
-        # .hydra/config.yaml (2026-10-09/18-04-56 holds a Flexiv and a Kuka run). The Slurm log's
+        # .hydra/config.yaml. The Slurm log's
         # "[train] robot=... task=..." line is per job, so it decides; on disagreement the saved
         # env config is another run's and is not used.
         self.config_is_own = True
@@ -90,7 +86,7 @@ class Run:
         if logged is not None:
             robot, task = logged
             self.config_is_own = robot == self.robot
-            self.robot, self.task = robot, task
+            self.robot, self.task = robot, TASK_FOR.get(robot)
 
     def _logged_robot_and_task(self) -> tuple[str, str] | None:
         m = re.search(r"_(\d+)$", self.name)
@@ -173,7 +169,7 @@ def main() -> None:
     runs = find_runs()
     run, checkpoint = resolve_run(args.run, runs)
     if run.task is None:
-        raise SystemExit(f"{run.name}: no task for robot {run.robot!r}, self-collision {run.self_collision}")
+        raise SystemExit(f"{run.name}: no task for robot {run.robot!r}; it has {sorted(TASK_FOR)}")
     if all(r.dir != run.dir for r in runs):  # --run outside outputs/ (e.g. runs/<base>/<job>/0_<name>)
         runs.insert(0, run)
     siblings = [r for r in runs if r.task == run.task]
@@ -274,7 +270,7 @@ def main() -> None:
         server = viser.ViserServer(port=args.port)
         server.scene.set_up_direction("+z")
         server.scene.add_grid("/ground", width=3.0, height=3.0, cell_size=0.1)
-        robot_urdf = yourdfpy.URDF.load(str(REPO / inner.cfg.assets.robot_urdf))
+        robot_urdf = yourdfpy.URDF.load(str(REPO / inner.robot_spec.urdf))
         viser_robot = ViserUrdf(server, robot_urdf, root_node_name="/robot")
         robot_root = server.scene.add_frame("/robot", show_axes=False)
         table_urdf = yourdfpy.URDF.load(str(REPO / inner.cfg.assets.table_urdf))

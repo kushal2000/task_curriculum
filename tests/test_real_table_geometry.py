@@ -1,4 +1,4 @@
-"""PlayFlexivWujiHumanLikeRealTable's table is where the real one was measured.
+"""Play's table is where the real one was measured.
 
 The reference is the 2026-12-11 measurement with both D415 cameras (khai/dev
 deploy/simtoolreal/config.yaml, robot.sim.table and robot.sim.foam), in the robot base frame.
@@ -17,7 +17,7 @@ yaml = pytest.importorskip("yaml")
 tg = load_module("isaacsimenvs/tasks/play/utils/table_geometry.py", "table_geometry")
 
 ROBOT_BASE_IN_ENV = (0.0, 0.8, 0.0)
-CFG = yaml.safe_load((REPO_ROOT / "isaacsimenvs/cfg/task/PlayFlexivWujiHumanLikeRealTable.yaml").read_text())
+CFG = yaml.safe_load((REPO_ROOT / "isaacsimenvs/cfg/task/Play.yaml").read_text())
 URDF = REPO_ROOT / CFG["assets"]["table_urdf"]
 
 
@@ -66,15 +66,11 @@ def test_objects_start_over_the_pad():
     assert r["table_reset_z"] + r["table_object_z_offset"] == pytest.approx(0.327 + 0.10)
 
 
-def test_lowest_goal_is_7cm_above_the_pad_as_on_the_old_table():
+def test_lowest_goal_is_7cm_above_the_pad():
     r = CFG["reset"]
     pad_top_env = r["table_reset_z"] + tg.urdf_table_top_offset(URDF)
     assert r["target_volume_mins"][2] - pad_top_env == pytest.approx(0.35 - 0.28)
     assert r["target_volume_maxs"][2] - r["target_volume_mins"][2] == pytest.approx(0.7 - 0.35)
-
-
-def test_single_box_tables_keep_half_height():
-    assert tg.urdf_table_top_offset(REPO_ROOT / "assets/urdf/table_narrow_flexiv.urdf") == pytest.approx(0.02)
 
 
 def test_neighbouring_envs_clear_the_table():

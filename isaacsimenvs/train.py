@@ -38,7 +38,7 @@ import sys
 # (utils/interactive_viewer/index.template.html) and log it with wandb.Html; they differ
 # only in what geometry they hand the browser.
 #
-#   Play / BottleFlip  the Kuka + SHARPA robot, whose STL meshes the browser must fetch
+#   Play               the Flexiv + Wuji robot, whose STL meshes the browser must fetch
 #                      from GitHub raw (hence --capture_viewer_github_raw_base)
 #   MultiLinkCartpole  primitives only, so the URDF is embedded and the page needs no
 #                      network at all
@@ -46,11 +46,6 @@ import sys
 # Matched by substring so the registered task ids stay the single source of truth.
 _POSE_VIEWERS = {
     "MultiLinkCartpole": "isaacsimenvs.tasks.multilink_cartpole.pose_viewer:CartpolePoseViewerWrapper",
-    "BottleFlip": "isaacsimenvs.tasks.play.pose_viewer:PlayPoseViewerWrapper",
-    # Cloth before Play: the cloth viewer adds the sheet and its fold target as deformable
-    # channels, which a rigid-pose viewer cannot represent. Substring matching is first-wins, and
-    # the cloth task id does not contain "Play", but keep it above for clarity.
-    "Cloth": "isaacsimenvs.tasks.cloth.pose_viewer:ClothPoseViewerWrapper",
     "Play": "isaacsimenvs.tasks.play.pose_viewer:PlayPoseViewerWrapper",
 }
 
@@ -68,19 +63,14 @@ def _arm_hang_watchdog() -> None:
     rl_games' distributed path builds its own gloo group with a TWO HOUR timeout
     (`a2c_common.py:110`), so any failure in that region presents as a silent freeze carrying no
     information about its cause -- which is why the 4-GPU hang resisted several rounds of inference
-    from the symptom alone. Set CLOTH_HANG_WATCHDOG=<seconds> to turn the freeze into a traceback.
+    from the symptom alone. Set TRAIN_HANG_WATCHDOG=<seconds> to turn the freeze into a traceback.
 
-    **DEBUGGING ONLY -- do not set it on a real run.** `dump_traceback_later(repeat=True)` walks
-    every thread's stack from a timer thread, and doing that while a thread is executing inside
-    Warp's C extension appears to be unsafe: the one run with it enabled died at
-    `exitcode: -11` (SIGSEGV) around epoch 43 of 60, with the crashing thread inside
-    `newton/_src/solvers/coupled/model_view.py`, while an otherwise identical 4-GPU run without it
-    ran clean for longer. One crash is not proof of causation, but the tool exists to diagnose a
-    hang and there is no reason to carry that risk through a 24-hour job.
+    **DEBUGGING ONLY -- do not set it on a real run.** It walks every thread's stack from a timer
+    thread, which can segfault while another thread is inside Warp's C extension.
     """
     import faulthandler
 
-    secs = os.getenv("CLOTH_HANG_WATCHDOG")
+    secs = os.getenv("TRAIN_HANG_WATCHDOG")
     if not secs:
         return
     faulthandler.enable()
@@ -114,12 +104,6 @@ def main() -> None:
         choices=("resume", "weights"),
         default="resume",
         help="resume restores optimizer/rollout/env state; weights starts fresh from model weights.",
-    )
-    parser.add_argument(
-        "--single_variant",
-        action="store_true",
-        help="Give every env the same object. REQUIRED on Newton: SolverMuJoCo rejects worlds whose "
-        "collision shapes differ in type, and the procedural tool pool mixes boxes and capsules.",
     )
     parser.add_argument(
         "--distributed",
@@ -175,17 +159,7 @@ def main() -> None:
     # Hand the leftover key=value tokens to Hydra via sys.argv.
     sys.argv = [sys.argv[0]] + hydra_args
 
-    # Kit is required by the PhysX backend and impossible for the Newton one, which runs kit-less
-    # in a venv with no Isaac Sim. Rather than a flag the caller must remember to match to the task,
-    # ask: AppLauncher raises ImportError precisely when the runtime is absent. Only that specific
-    # failure is tolerated -- if Isaac Sim IS installed, any launch error is real and propagates,
-    # because silently falling back would train against a different asset pipeline than intended.
-    # Mirrors `eval/episodes.py:149`.
-    try:
-        app = AppLauncher(args_cli).app
-    except ImportError as exc:
-        app = None
-        print(f"[train] running kit-less (no Isaac Sim runtime): {exc}", flush=True)
+    app = AppLauncher(args_cli).app
 
     # 2. Safe to import isaaclab-backed modules now.
     import gymnasium as gym
@@ -211,13 +185,8 @@ def main() -> None:
         # CUDA_VISIBLE_DEVICES, and both --rl_device and --sim_device default to cuda:0 -- so
         # without this every rank puts its whole scene on GPU 0 and dies in Warp's allocator,
         # which presents as an out-of-memory bug rather than a device-binding one. The same trap
-        # was hit once already in the throughput benchmark (docs/phase4_cable_env.md:664).
+        # was hit once already in a throughput benchmark.
         import torch
-
-        from isaacsimenvs.eval.protocol import use_single_object_variant
-
-        if args_cli.single_variant:
-            use_single_object_variant()
 
         # Only rank 0 may own side-effecting, singleton outputs: wandb runs and viewer HTML.
         # Without this all four ranks create the SAME wandb run id and the server rejects the
@@ -309,15 +278,7 @@ def main() -> None:
                 # Only viewers that fetch meshes over the network take these; the cartpole's
                 # URDF is primitives and gets embedded, so it accepts neither.
                 #
-                # Decided by INSPECTING THE SIGNATURE, not by matching the module name. The
-                # previous test was `"play.pose_viewer" in module_name`, which is false for
-                # `isaacsimenvs.tasks.cloth.pose_viewer` even though ClothPoseViewerWrapper
-                # subclasses PlayPoseViewerWrapper and needs both -- so cloth silently ran with
-                # `github_raw_base=None` and `url_check="skip"`. The first was masked, because
-                # `_derive_github_raw_base()` rebuilds the same URL from `git remote` + the
-                # current branch; the second was a live loss, since the URL check is exactly what
-                # would have reported the branch not being pushed instead of leaving every mesh
-                # to 404 silently in the browser.
+                # Decided by inspecting the signature, so a new viewer needs no entry here.
                 import inspect
 
                 accepted = inspect.signature(viewer_cls.__init__).parameters

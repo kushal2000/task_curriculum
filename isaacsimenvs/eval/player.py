@@ -21,12 +21,8 @@ import torch
 import yaml
 from omegaconf import DictConfig, OmegaConf
 
-# The observation the policy was trained on. `play`'s obs_list produces exactly this.
-POLICY_OBS_DIM = 140
-POLICY_ACTION_DIM = 29
-
 # SAPG conditions the policy on an exploration coefficient appended as a final observation
-# column, so the network takes 141 inputs for a 140-dim environment observation. Upstream's
+# column, so the network takes one more input than the environment observation has. Upstream's
 # player calls this the "SAPG HACK" (deployment/rl_player.py:97-102) and uses 50.0, the value
 # the released checkpoint was evaluated at.
 #
@@ -37,7 +33,7 @@ POLICY_ACTION_DIM = 29
 # 50.0 is SAPG block 0 -- the block with the LARGEST entropy bonus (`a2c_common.py:342,351`:
 # embedding linspace(50, 0, num_blocks), intrinsic coef linspace(0.5, 0)). Block num_blocks-1 is
 # coefficient 0.0, trained on task reward alone. A finetuned checkpoint need not share the released
-# one's best block: in the prior-vs-scratch cloth runs every fold came from block 5 (0.0) while
+# one's best block: in earlier cloth-folding runs every fold came from block 5 (0.0) while
 # blocks 0-4 folded ~0.1% of episodes, and evaluating at 50.0 measured the wrong policy. Pass
 # `expl_coef` explicitly for anything other than the released checkpoint.
 SAPG_EXPL_COEF = 50.0
@@ -102,16 +98,19 @@ class _SpacesOnlyEnv:
 
 
 class PretrainedPlayer:
-    """The released checkpoint, ready to map a 140-dim observation batch to 29-dim actions."""
+    """A trained checkpoint, ready to map observation batches to normalized actions.
+
+    rl_games builds the SAPG player with 6 exploration blocks, so the run must have used 6.
+    """
 
     def __init__(
         self,
         config_path: str | Path,
         checkpoint_path: str | Path,
         num_envs: int,
+        num_observations: int,
+        num_actions: int,
         device: str = "cuda:0",
-        num_observations: int = POLICY_OBS_DIM,
-        num_actions: int = POLICY_ACTION_DIM,
         expl_coef: float = SAPG_EXPL_COEF,
     ) -> None:
         from rl_games.common import env_configurations
@@ -124,16 +123,16 @@ class PretrainedPlayer:
 
         self.cfg = read_policy_cfg(config_path, device)
 
-        # The space is the *environment's* 140, not the 141 columns handed to `get_action`.
+        # The space is the *environment's* width N, not the N + 1 columns handed to `get_action`.
         # rl_games derives both the input normalizer and the network input width from it:
-        # `running_mean_std` is built over `obs_shape` (140, matching the checkpoint), while
+        # `running_mean_std` is built over `obs_shape` (N, matching the checkpoint), while
         # `PpoPlayerContinuous.__init__` sets the network input to
-        # `obs_shape + intr_reward_coef_embd.shape[1]` = 140 + 32 = 172, which is the LSTM's
+        # `obs_shape + intr_reward_coef_embd.shape[1]` = N + 32, which is the LSTM's
         # `weight_ih_l0` width in the checkpoint. The trailing coefficient column is located by
         # `coef_id_idx = obs_shape[0]` and expanded into that 32-dim embedding internally
         # (`expl_type: mixed_expl_learn_param` selects the 'extra_param' model).
         #
-        # Passing 141 here instead makes every one of those 140s a 141 and the restore fails on
+        # Passing N + 1 here instead makes the restore fail on
         # a shape mismatch -- which is the good outcome. It is recorded because the failure names
         # `running_mean_std`, not the coefficient, and reads like a corrupt checkpoint.
         placeholder = _SpacesOnlyEnv(num_observations, num_actions, num_envs)
@@ -152,7 +151,7 @@ class PretrainedPlayer:
         self.player.restore(str(checkpoint_path))
 
     def get_action(self, obs: torch.Tensor, deterministic: bool = True) -> torch.Tensor:
-        """Map a ``(num_envs, 140)`` observation batch to ``(num_envs, 29)`` normalized actions."""
+        """Map a ``(num_envs, num_observations)`` observation batch to ``(num_envs, num_actions)`` normalized actions."""
         if obs.shape[-1] != self.num_observations:
             raise ValueError(
                 f"expected a {self.num_observations}-dim observation, got {obs.shape[-1]}. "

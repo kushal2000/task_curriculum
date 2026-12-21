@@ -3,20 +3,36 @@
 **Does learning an RL task through a curriculum of progressively harder variants beat
 learning the hard variant directly?**
 
-Testing that needs environments whose difficulty is a *knob*, not a fixed property. This
-repo provides two of them in Isaac Sim (Isaac Lab), a shared curriculum controller, and a
-driver that runs the A/B.
+Testing that needs environments whose difficulty is a *knob*, not a fixed property. This repo has
+one in Isaac Sim (Isaac Lab), a curriculum controller, and a driver that runs the A/B. It also
+trains Play, goal-pose object manipulation, on a Flexiv Rizon 4s with a left or right Wuji Hand 2.
 
 The structure follows [play2perfect](https://github.com/kushal2000/play2perfect) — same
 `isaacsimenvs` package layout, same three-layer config, same single `train.py`, same
 vendored `rl_games` fork.
 
-## The two environments
+## The environments
 
-| Task | id | Difficulty knob |
-|------|----|-----------------|
-| Multi-link cartpole balance | `Isaacsimenvs-MultiLinkCartpole-Direct-v0` | number of free pole joints `n`, and the effective link lengths `L` |
-| Bottle flipping (Kuka + Sharpa hand) | `Isaacsimenvs-BottleFlip-Direct-v0` | fill level, required turns, landing tolerance |
+| Task | id |
+|------|----|
+| Play, left hand | `Isaacsimenvs-PlayFlexivLeftWuji-Direct-v0` |
+| Play, right hand | `Isaacsimenvs-PlayFlexivRightWuji-Direct-v0` |
+| Multi-link cartpole balance | `Isaacsimenvs-MultiLinkCartpole-Direct-v0` |
+
+### The robots
+
+Everything about a robot is in two files under `assets/flexiv_wuji/`:
+
+- `flexiv_{left,right}_wuji.urdf`: links, joint limits, collision geometry
+- `flexiv_{left,right}_wuji.yaml`: PD gains, identified hand dynamics (torque constants, armature,
+  friction, passive spring), home pose, palm and fingertip points
+
+`isaacsimenvs/tasks/play/robots.py` loads them. Both tasks share `cfg/task/Play.yaml`, which puts
+the robot at the real lab table and its foam pad. After changing a robot file, run
+`tests/test_robot_specs.py` and `scripts/flexiv_wuji/smoke_env.py`.
+
+The left hand's dynamics are provisional: its torque constants are its own, the rest is copied from
+the right hand.
 
 ### Multi-link cartpole
 
@@ -40,33 +56,6 @@ Two consequences worth knowing:
 Observations are padded to `n_max` and carry the segment lengths, so one network spans the
 whole curriculum and a stage-2 run can restore a stage-1 checkpoint unchanged.
 
-### Bottle flipping
-
-`BottleFlipEnv` subclasses play2perfect's `PlayEnv`, inheriting the Kuka + Sharpa robot,
-the 29-dim action pipeline, and the observation layout **byte-identical**. That is what
-lets a play2perfect checkpoint initialise a bottle-flip run:
-
-```bash
-isaacsimenvs/train.py --task Isaacsimenvs-BottleFlip-Direct-v0 \
-  --checkpoint <play2perfect.pth> --checkpoint_load_mode weights
-```
-
-The bottle is a single rigid link whose mass, centre of mass and inertia are assembled
-from a wall, a base disc, and a liquid column. Fill level is written into PhysX per-env at
-every reset, so it is a genuine per-episode curriculum knob rather than something frozen
-into the USD.
-
-One finding worth flagging: **CoM height is not monotonic in fill.** An empty bottle's CoM
-sits near its centre, a little liquid drags it down, and more liquid pushes it back up —
-the minimum is around 24% for the default bottle. That is the familiar "about a third full
-is easiest" result, recovered from the mass distribution alone with no sloshing model. So
-difficulty interpolates fill over `[fill_fraction_easy, fill_fraction_hard]` starting *at*
-the CoM minimum; setting `fill_fraction_easy` lower would make the "easy" end harder.
-
-Sloshing is not modelled — the liquid is rigid, so in-flight redistribution and the
-damping it gives on landing are both absent. Bottles here are uniformly harder to land
-than real ones.
-
 ## Project structure
 
 ```
@@ -77,10 +66,12 @@ task_curriculum/
 │   ├── cfg/{task,train}/     # Hydra task + rl_games configs
 │   └── tasks/
 │       ├── multilink_cartpole/
-│       ├── bottle_flip/      # subclasses play
-│       └── play/             # play2perfect base env, verbatim
+│       └── play/             # Play on the Flexiv + Wuji; robots.py loads the robot files
 ├── rl_games/                 # vendored fork (PPO + SAPG), verbatim
-├── assets/urdf/              # Kuka + Sharpa robot, table
+├── assets/flexiv_wuji/       # the two robots: a URDF and a YAML each, plus meshes
+├── assets/urdf/              # the real lab table
+├── scripts/flexiv_wuji/      # in-sim robot checks
+├── scripts/cluster/          # Slurm launchers
 ├── scripts/g1_wuji/          # G1 + Wuji Hand trajectory replay, MuJoCo and Isaac Sim
 ├── experiments/run_curriculum.sh
 ├── tests/                    # Kit-free unit tests
@@ -94,7 +85,7 @@ Every env carries `env._difficulty`, shape `(num_envs, difficulty_dim)`, in `[0,
 vector is sampled from and when the range moves*; each task owns *what the numbers mean*,
 in its `reset_utils.apply_difficulty`.
 
-Wiring, identical in both envs:
+Wiring in an env:
 
 ```python
 __init__      allocate_curriculum_buffers(self)
@@ -131,9 +122,9 @@ export OMNI_KIT_ACCEPT_EULA=YES
   --task Isaacsimenvs-MultiLinkCartpole-Direct-v0 --headless \
   env.scene.num_envs=4096 agent.params.config.max_epochs=1000
 
-# Bottle flip (SAPG)
+# Play (SAPG)
 .venv_isaacsim/bin/python isaacsimenvs/train.py \
-  --task Isaacsimenvs-BottleFlip-Direct-v0 \
+  --task Isaacsimenvs-PlayFlexivRightWuji-Direct-v0 \
   --agent rl_games_sapg_cfg_entry_point --headless \
   env.scene.num_envs=8192
 ```
@@ -175,7 +166,7 @@ curriculum, it is a fixed easy task, and the threshold needs lowering.
 ## Tests
 
 ```bash
-.venv_isaacsim/bin/python -m pytest tests/ -q     # 37 tests, no Kit, no GPU
+.venv_isaacsim/bin/python -m pytest tests/ -q     # no Kit, no GPU
 ```
 
 The modules under test — the asset generators, the cartpole difficulty maths, the
@@ -203,6 +194,6 @@ export OMNI_KIT_ACCEPT_EULA=YES
 
 ## Acknowledgements
 
-Environment scaffolding, the `rl_games` SAPG fork, and the Kuka + Sharpa assets come from
+Environment scaffolding, the `rl_games` SAPG fork, and Play come from
 [play2perfect](https://github.com/kushal2000/play2perfect). The cartpole dynamics and
 reward are generalised from Isaac Lab's `direct/cartpole`.

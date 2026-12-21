@@ -7,10 +7,10 @@ overlays from `cfg/task/<Task>.yaml` and from the Hydra CLI like every other sec
 The difficulty abstraction is deliberately thin: every task carries a per-env vector
 `env._difficulty` in `[0, 1]^difficulty_dim`, where **0 is the easiest task instance
 and 1 the hardest**. The curriculum only ever moves the *sampling range* that vector is
-drawn from; translating a difficulty value into concrete physics (link counts, bottle
-fill, tolerances) is each task's own job, in its `reset_utils.apply_difficulty`.
+drawn from; translating a difficulty value into concrete physics (link counts,
+tolerances) is each task's own job, in its `reset_utils.apply_difficulty`.
 
-That split is what lets one controller drive two unrelated environments.
+That split is what lets one controller drive unrelated environments.
 """
 
 from __future__ import annotations

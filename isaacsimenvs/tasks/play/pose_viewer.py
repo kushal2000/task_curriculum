@@ -20,13 +20,8 @@ import numpy as np
 
 from isaacsimenvs.utils.interactive_viewer import create_html, make_embedded_robot, make_url_robot
 
-from .utils.scene_utils import JOINT_NAMES_CANONICAL
-
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FALLBACK_GITHUB_RAW_BASE = "https://raw.githubusercontent.com/kushal2000/depthbasedRL/main/"
-ROBOT_URDF_RELATIVE_PATH = "assets/urdf/kuka_sharpa_description/iiwa14_left_sharpa_adjusted_restricted.urdf"
-TABLE_URDF_PATH = REPO_ROOT / "assets" / "urdf" / "table_narrow.urdf"
 
 
 def _to_numpy(value: Any) -> np.ndarray:
@@ -204,18 +199,13 @@ def object_urdf_text_for_env(env, env_id: int) -> str:
 
 def table_urdf_for_env(env, env_id: int) -> tuple[str, Path]:
     """Return the table URDF text assigned to one env: its scaled variant if the task made them,
-    else the task's own ``assets.table_urdf`` (the Flexiv tasks' is not Play's)."""
+    else the task's own ``assets.table_urdf``."""
 
     table_paths = getattr(env, "_table_urdf_paths", None)
     if table_paths:
         urdf_path = Path(table_paths[env_id % len(table_paths)])
         return urdf_path.read_text(encoding="utf-8"), urdf_path
-    cfg_path = getattr(getattr(getattr(env, "cfg", None), "assets", None), "table_urdf", None)
-    urdf_path = TABLE_URDF_PATH
-    if cfg_path:
-        urdf_path = Path(cfg_path)
-        if not urdf_path.is_absolute():
-            urdf_path = REPO_ROOT / urdf_path
+    urdf_path = REPO_ROOT / env.cfg.assets.table_urdf  # an absolute path stays itself
     return urdf_path.read_text(encoding="utf-8"), urdf_path
 
 
@@ -243,8 +233,7 @@ def capture_pose_viewer_frame(env, env_id: int) -> dict[str, Any]:
 
     if hasattr(env, "_perm_lab_to_canon"):
         joint_pos = env.robot.data.joint_pos[env_id, env._perm_lab_to_canon]
-        spec = getattr(env, "robot_spec", None)
-        joint_names = list(spec.joint_names_canonical if spec else JOINT_NAMES_CANONICAL)
+        joint_names = list(env.robot_spec.joint_names_canonical)
     else:
         joint_pos = env.robot.data.joint_pos[env_id]
         joint_names = list(env.robot.data.joint_names)
@@ -281,9 +270,7 @@ def build_pose_viewer_html(
     hole_urdf_path: Path | None = None,
     github_raw_base: str | None = None,
     url_check: str = "skip",
-    deformables: dict | None = None,
-    draw_rigid_object: bool = True,
-    robot_urdf_relative_path: str = ROBOT_URDF_RELATIVE_PATH,
+    robot_urdf_relative_path: str,
 ) -> str:
     """Build a self-contained-ish viewer HTML string from captured frames.
 
@@ -321,29 +308,15 @@ def build_pose_viewer_html(
     robots = [
         make_url_robot(name="robot", urdf_url=robot_urdf_url, animated=True),
         make_embedded_robot(name="table", urdf_text=table_urdf_text),
+        make_embedded_robot(name="object", urdf_text=object_urdf_text),
+        make_embedded_robot(
+            name="goal", urdf_text=object_urdf_text, color_override=(0.20, 0.72, 0.31)
+        ),
     ]
     object_poses = {
-        "table": np.stack([frame["table_pose"] for frame in frames]),
+        name: np.stack([frame[f"{name}_pose"] for frame in frames])
+        for name in ("table", "object", "goal")
     }
-    # `draw_rigid_object=False` is for tasks whose manipuland is NOT the spawned rigid tool.
-    # Cloth is one: the sheet replaces the spawned object after the scene is built, but the tool
-    # pool is still constructed, so `object_urdf_text` is a hammer. Drawn unconditionally, that
-    # puts a hammer at `object_pose` and a GREEN hammer at `goal_pose` -- and the green is close
-    # enough to the fold ghost's green to read as part of the goal. Both are meaningless for
-    # cloth: the tool is inert, and `goal_viz` is a pure rendering artefact that
-    # `ClothEnv._drive_goal_marker` overwrites every step. The sheet supplies its own object and
-    # goal as deformable channels.
-    if draw_rigid_object:
-        robots.append(make_embedded_robot(name="object", urdf_text=object_urdf_text))
-        robots.append(
-            make_embedded_robot(
-                name="goal",
-                urdf_text=object_urdf_text,
-                color_override=(0.20, 0.72, 0.31),
-            )
-        )
-        object_poses["object"] = np.stack([frame["object_pose"] for frame in frames])
-        object_poses["goal"] = np.stack([frame["goal_pose"] for frame in frames])
     if hole_urdf_text is not None and all("hole_pose" in frame for frame in frames):
         robots.insert(2, make_embedded_robot(name="hole", urdf_text=hole_urdf_text))
         object_poses["hole"] = np.stack([frame["hole_pose"] for frame in frames])
@@ -355,7 +328,6 @@ def build_pose_viewer_html(
         object_poses=object_poses,
         robot_base_poses=np.stack([frame["robot_base_pose"] for frame in frames]),
         timestamps=timestamps,
-        deformables=deformables,
     )
 
 
@@ -499,7 +471,7 @@ class PlayPoseViewerWrapper(gym.Wrapper):
             hole_urdf_path=self._hole_urdf_path,
             github_raw_base=self.github_raw_base,
             url_check=self.url_check,
-            robot_urdf_relative_path=self.env.unwrapped.cfg.assets.robot_urdf,
+            robot_urdf_relative_path=self.env.unwrapped.robot_spec.urdf,
         )
 
     def _finalize_capture(self, *, partial: bool = False) -> None:

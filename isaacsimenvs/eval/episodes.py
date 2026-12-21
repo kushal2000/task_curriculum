@@ -1,6 +1,7 @@
 """Mean goals per episode, sampled one episode per environment.
 
-    python isaacsimenvs/eval/episodes.py --task Isaacsimenvs-Play-Direct-v0 --num_envs 64
+    .venv_isaacsim/bin/python -m isaacsimenvs.eval.episodes --headless --num_envs 64 \\
+        --task Isaacsimenvs-PlayFlexivRightWuji-Direct-v0 --checkpoint <run>.pth --policy_config <agent>.yaml
 
 The metric is the number of sequential goals a policy reaches in one episode. The episode is the
 honest unit here because the deadline **resets on every goal hit**
@@ -27,43 +28,16 @@ import statistics
 import sys
 from pathlib import Path
 
-from isaacsimenvs.newton.contact_guard import (
-    assert_no_buffer_overflow,
-    capture_fd_output,
-    raise_if_overflowed,
-)
 from isaacsimenvs.eval.protocol import disable_randomization, use_single_object_variant
 
-#: RC_TRACE=<n> prints the first n rollout steps as (obs, action, fold error) checksums. Both this
-#: module and its sibling print the identical line, so a render that disagrees with an evaluation
-#: can be diffed step by step instead of reasoned about.
-_TRACE = int(os.environ.get("RC_TRACE", "0") or 0)
+# Termination causes published by `play/utils/logging_utils.py`, reported as a histogram: two runs
+# can agree on the mean while failing for entirely different reasons.
+REASONS = ("fall", "max_successes", "hand_far", "timeout")
 
-DEFAULT_CHECKPOINT = "/share/portal/kk837/simtoolreal/pretrained_policy/model.pth"
-DEFAULT_POLICY_CFG = "/share/portal/kk837/simtoolreal/pretrained_policy/config.yaml"
-
-# Termination causes published by `play/utils/logging_utils.py`. Reported as a histogram: two
-# backends can agree on the mean while failing for entirely different reasons, and that is not
-# parity.
-# "fold" / "fold_held" / "nonfinite" are cloth-only and simply stay all-False on other tasks --
-# `logging_utils` emits a `done_<name>` extra for whatever the env put in `_termination_reasons`.
-# Omitting "fold" was a real measurement hole: `ClothEnv` sets it, the harness never read it, and
-# `_successes` was ALSO being incremented by the inherited 11.25 cm tool-pose criterion, so every
-# "goals" number on the cloth task was ambiguous between a fold and a loose tool hit.
-REASONS = (
-    "fall",
-    "max_successes",
-    "hand_far",
-    "timeout",
-    "fold",
-    "fold_held",
-    "nonfinite",
-)
-
-# iiwa14 fully extended plus the hand. An object above this is not being held -- it has been
+# Above the arm's reach plus the hand. An object higher than this is not being held -- it has been
 # ejected by a solver blow-up. The distinction matters because `_lifted_object` latches on
 # `z > threshold` with no upper bound (reward_utils.lifting_reward), so an ejection sets it
-# permanently True and reads as the hoped-for result. Deformable objects are where this bites.
+# permanently True and reads as the hoped-for result.
 REACH_M = 1.40
 
 
@@ -88,7 +62,7 @@ def main() -> None:
     from isaaclab.app import AppLauncher
 
     parser = argparse.ArgumentParser(description="Mean goals per episode, one episode per env.")
-    parser.add_argument("--task", default="Isaacsimenvs-Play-Direct-v0")
+    parser.add_argument("--task", default="Isaacsimenvs-PlayFlexivRightWuji-Direct-v0")
     parser.add_argument("--num_envs", type=int, default=64)
     parser.add_argument(
         "--max_steps",
@@ -108,8 +82,8 @@ def main() -> None:
         "whole pool under a fixed seed, so changing the count changes *which* objects the envs "
         "get, not just how many exist. cfg/task/Play.yaml ships 100 for training.",
     )
-    parser.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
-    parser.add_argument("--policy_config", default=DEFAULT_POLICY_CFG)
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--policy_config", required=True)
     parser.add_argument(
         "--sapg_expl_coef",
         type=float,
@@ -135,35 +109,17 @@ def main() -> None:
     parser.add_argument(
         "--single_variant",
         action="store_true",
-        help="Give every env the same object. Required for Newton (SolverMuJoCo rejects "
-        "worlds whose collision shapes differ in type), and the matched setting to use on "
-        "PhysX so the two are comparable.",
+        help="Give every env the same object, so object diversity cannot explain a difference.",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--rl_device", default="cuda:0")
     parser.add_argument("--sim_device", default="cuda:0")
     parser.add_argument("--out", default=None, help="JSON output path.")
     AppLauncher.add_app_launcher_args(parser)
-    parser.add_argument(
-        "--allow_overflow",
-        action="store_true",
-        help="skip the contact-buffer overflow check (results will be measured on dropped contacts)",
-    )
     args_cli, hydra_args = parser.parse_known_args()
     sys.argv = [sys.argv[0]] + hydra_args
 
-    # Kit is required by the PhysX backend and impossible for the Newton one, which runs kit-less
-    # and has no Isaac Sim in its venv. Rather than a flag the caller has to remember to match to
-    # the task, ask: AppLauncher raises ImportError precisely when the runtime is absent.
-    #
-    # Only that specific failure is tolerated. If Isaac Sim *is* installed, any launch error is a
-    # real problem and propagates -- silently falling back to kit-less there would produce a run
-    # that looks fine and used a different asset pipeline.
-    try:
-        app = AppLauncher(args_cli).app
-    except ImportError as exc:
-        app = None
-        print(f"[episodes] running kit-less (no Isaac Sim runtime): {exc}", flush=True)
+    app = AppLauncher(args_cli).app
 
     import gymnasium as gym
     import torch
@@ -202,15 +158,6 @@ def main() -> None:
         # Reset, then one zero-action tick, matching the reference runner's timing. Getting this
         # wrong shifts the whole rollout by a step.
         obs, _ = env.reset()
-
-        # Fail before measuring, not after. A contact-buffer overflow drops contacts silently --
-        # the engine prints from a kernel straight to fd 1, which never reaches sys.stdout and
-        # was greppable away by every result-line filter used here.
-        if not args_cli.allow_overflow:
-            assert_no_buffer_overflow(env)
-            env.reset()
-
-        obs, _ = env.reset()
         obs, *_ = env.step(torch.zeros((num_envs, inner.cfg.action_space), device=device))
 
         goals = torch.full((num_envs,), -1, dtype=torch.long, device=device)
@@ -219,106 +166,47 @@ def main() -> None:
         lifted = torch.zeros(num_envs, dtype=torch.bool, device=device)
         max_obj_z = torch.full((num_envs,), -1e9, device=device)
         contributed = torch.zeros(num_envs, dtype=torch.bool, device=device)
-        # Fold diagnostics, only for an env that defines a fold (duck-typed, so the cable and play
-        # tasks are untouched).
-        _has_fold = hasattr(inner, "fold_error") and hasattr(inner, "footprint_ratio")
-        best_fold_err = torch.full((num_envs,), float("inf"), device=device) if _has_fold else None
-        best_footprint = torch.full((num_envs,), float("inf"), device=device) if _has_fold else None
         reason = {name: torch.zeros(num_envs, dtype=torch.bool, device=device) for name in REASONS}
 
-        # Capture fd 1/2 across the rollout so kernel-level overflow warnings are visible. The
-        # capture MUST be unwound on the exception path too: an earlier version only closed it on
-        # success, so any mid-rollout error wrote its traceback into a discarded temp file and the
-        # job died with no diagnostic at all.
-        capture = None
-        capture_cm = None
-        if not args_cli.allow_overflow:
-            capture_cm = capture_fd_output()
-            capture = capture_cm.__enter__()
-
         step = 0
-        try:
-          while step < args_cli.max_steps and not bool(contributed.all()):
-              action = player.get_action(obs["policy"], deterministic=True)
-              # The twin of the trace in `render_newton.py`; see `_TRACE`.
-              if _TRACE and step < _TRACE:
-                  print(
-                      f"[trace] step {step} obs {float(obs['policy'].double().sum()):+.6f} "
-                      f"act {float(action.double().sum()):+.6f} "
-                      f"err {float(inner.fold_error()[0]):.6f}",
-                      flush=True,
-                  )
-              obs, _rew, terminated, truncated, extras = env.step(action.to(device))
+        while step < args_cli.max_steps and not bool(contributed.all()):
+            action = player.get_action(obs["policy"], deterministic=True)
+            obs, _rew, terminated, truncated, extras = env.step(action.to(device))
 
-              # Only while the env is still on its first episode. An env that finished early keeps
-              # stepping until the others catch up, and counting those later lifts would report a
-              # statistic about a set of episodes that no other number here describes.
-              lifted |= inner._lifted_object.bool() & ~contributed
-              obj_z = (inner.object.data.root_pos_w - inner.scene.env_origins)[:, 2]
-              max_obj_z = torch.where(~contributed, torch.maximum(max_obj_z, obj_z), max_obj_z)
-              steps_alive += (~contributed).long()
+            # Only while the env is still on its first episode. An env that finished early keeps
+            # stepping until the others catch up, and counting those later lifts would report a
+            # statistic about a set of episodes that no other number here describes.
+            lifted |= inner._lifted_object.bool() & ~contributed
+            obj_z = (inner.object.data.root_pos_w - inner.scene.env_origins)[:, 2]
+            max_obj_z = torch.where(~contributed, torch.maximum(max_obj_z, obj_z), max_obj_z)
+            steps_alive += (~contributed).long()
 
-              # How CLOSE did it get? A pass/fail goal count cannot tell "nowhere near" from "just
-              # outside the tolerance", and those imply completely different next steps. Tracked
-              # only while the env is on its first episode, like every other statistic here.
-              if best_fold_err is not None:
-                  fe = inner.fold_error()
-                  best_fold_err = torch.where(
-                      ~contributed, torch.minimum(best_fold_err, fe), best_fold_err
-                  )
-                  fp = inner.footprint_ratio()
-                  best_footprint = torch.where(
-                      ~contributed, torch.minimum(best_footprint, fp), best_footprint
-                  )
+            done = (terminated.bool() | truncated.bool()) & ~contributed
+            if bool(done.any()):
+                idx = done.nonzero(as_tuple=True)[0]
+                final = extras["episode_final"]
+                # Pre-reset snapshot: log_step_metrics runs inside _get_rewards, which
+                # DirectRLEnv.step calls before _reset_idx zeroes _successes.
+                goals[idx] = final["successes"][idx].long()
+                length[idx] = steps_alive[idx]
+                for name in REASONS:
+                    reason[name][idx] = final[f"done_{name}"][idx].bool()
+                contributed |= done
 
-              done = (terminated.bool() | truncated.bool()) & ~contributed
-              if bool(done.any()):
-                  idx = done.nonzero(as_tuple=True)[0]
-                  final = extras["episode_final"]
-                  # Pre-reset snapshot: log_step_metrics runs inside _get_rewards, which
-                  # DirectRLEnv.step calls before _reset_idx zeroes _successes.
-                  goals[idx] = final["successes"][idx].long()
-                  length[idx] = steps_alive[idx]
-                  for name in REASONS:
-                      # A reason the env does not publish (the cloth-only ones, on Play) stays False.
-                      if f"done_{name}" in final:
-                          reason[name][idx] = final[f"done_{name}"][idx].bool()
-                  contributed |= done
+            # An episode that has ended carries no hidden state worth keeping; the policy never
+            # saw a rollout stitched across a reset.
+            ended = terminated.bool() | truncated.bool()
+            if bool(ended.any()):
+                player.reset_rnn(ended.nonzero(as_tuple=True)[0])
 
-              # An episode that has ended carries no hidden state worth keeping; the policy never
-              # saw a rollout stitched across a reset.
-              ended = terminated.bool() | truncated.bool()
-              if bool(ended.any()):
-                  player.reset_rnn(ended.nonzero(as_tuple=True)[0])
+            step += 1
+            if step % 500 == 0:
+                print(
+                    f"[episodes] step {step}: {int(contributed.sum())}/{num_envs} envs done",
+                    flush=True,
+                )
 
-              step += 1
-
-              # The warm-up check steps with zero actions and cannot see contacts that only appear
-              # once the hand closes on the object: a 24-segment cable passed it, then overflowed for
-              # hundreds of steps. So poll the captured fd during the rollout too.
-              if capture is not None and step % 25 == 0:
-                  raise_if_overflowed(capture(), num_envs, f"the rollout (step {step})")
-              if step % 500 == 0:
-                  print(
-                      f"[episodes] step {step}: {int(contributed.sum())}/{num_envs} envs done",
-                      flush=True,
-                  )
-
-          ejected = max_obj_z > REACH_M
-        finally:
-            if capture is not None:
-                pending = capture()
-                capture_cm.__exit__(None, None, None)
-                sys.stdout.write(pending)
-                sys.stdout.flush()
-                capture = None
-
-        if capture is not None:
-            captured = capture()
-            capture_cm.__exit__(None, None, None)
-            capture = None
-            raise_if_overflowed(captured, num_envs, "the rollout")
-            sys.stdout.write(captured)
+        ejected = max_obj_z > REACH_M
 
         done_mask = contributed.cpu()
         goals_l = goals.cpu()[done_mask].tolist()
@@ -363,27 +251,6 @@ def main() -> None:
             "per_env_length": length.cpu().tolist(),
         }
 
-        if best_fold_err is not None:
-            fe = best_fold_err.cpu()
-            fp = best_footprint.cpu()
-            tol = float(inner.cfg.cloth.keypoint_tolerance)
-            result["fold"] = {
-                "keypoint_tolerance": tol,
-                "max_folded_footprint": float(inner.cfg.cloth.max_folded_footprint),
-                # Best (minimum) over the episode, per env: the closest the policy ever came.
-                "best_fold_err": [round(float(v), 4) for v in fe],
-                "best_footprint": [round(float(v), 4) for v in fp],
-                "best_fold_err_mean": round(float(fe.mean()), 4),
-                "best_fold_err_min": round(float(fe.min()), 4),
-                "envs_within_tolerance": int((fe < tol).sum()),
-                # A fold has to satisfy BOTH conditions at once; these counts are per-condition and
-                # over the whole episode, so they are an upper bound on how close it came, not
-                # evidence that both held on the same step.
-                "envs_within_footprint": int(
-                    (fp < float(inner.cfg.cloth.max_folded_footprint)).sum()
-                ),
-            }
-
         summary = result["completed"]
         print("\n" + "=" * 72)
         print(f"{args_cli.task}  |  {num_envs} envs  |  first episode per env")
@@ -407,7 +274,7 @@ def main() -> None:
             print(
                 f"WARNING {cap_hits} episodes ended on max_consecutive_successes="
                 f"{result['max_consecutive_successes']}: the mean is right-censored and "
-                "cross-backend comparison understates any difference."
+                "a comparison between runs understates any difference."
             )
         print("=" * 72 + "\n")
 
@@ -422,8 +289,7 @@ def main() -> None:
     run()
 
     # Kit shutdown can hang; force-exit rather than wait for a clean teardown.
-    if app is not None:
-        del app
+    del app
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)

@@ -2,7 +2,7 @@
 
 `RecordVideo` writes .mp4 files into the run directory and stops there — nothing in
 play2perfect's stack picks them up, because its video story is the pose-based
-`PlayPoseViewerWrapper`, which renders the Kuka URDF in the browser and has no idea what
+`PlayPoseViewerWrapper`, which renders the robot URDF in the browser and has no idea what
 a cartpole is. So tasks with their own articulation get no visual output at all.
 
 This wrapper closes that gap the generic way: watch the video folder, and log each

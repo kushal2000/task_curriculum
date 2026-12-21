@@ -20,8 +20,8 @@ import sys
 
 EXPECTED_TASKS = (
     "Isaacsimenvs-MultiLinkCartpole-Direct-v0",
-    "Isaacsimenvs-BottleFlip-Direct-v0",
-    "Isaacsimenvs-Play-Direct-v0",
+    "Isaacsimenvs-PlayFlexivLeftWuji-Direct-v0",
+    "Isaacsimenvs-PlayFlexivRightWuji-Direct-v0",
 )
 
 
