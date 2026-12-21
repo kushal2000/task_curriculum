@@ -12,7 +12,9 @@
 #   python run.py run.duration_s=30 record.name=try1
 # A key that is not in this file is an error. deploy/utils/config.py prints the merged config.
 #
-# Frames: "env" = the training env's frame. Robot base at (0, 0.8, 0), table top at z = 0.28 m.
+# Frames: "env" = the training env's frame. Robot base at (0, 0.8, 0), no rotation. The table (left spec, from
+# origin/joy_left_train PlayFlexivWujiHumanLikeRealTable): the real lab table, 1.5 x 1.0 m, bare top z 0.291,
+# with the black foam pad on it (0.57 x 0.39 x 0.036 m, top z 0.327): objects rest on the pad, z 0.327.
 # Lengths in metres, angles in degrees unless the name says otherwise.
 
 # Follows robot.side (spec_flexiv_wuji_right_hl.json | spec_flexiv_wuji_left_hl.json); robot URDF next to it.
@@ -27,6 +29,7 @@ bus:
   joint_state_port: 5561    # robot.py -> joint_state
   policy_port: 5562         # policy.py -> joint_target, goal_pose
   camera_frame_port: 5563   # perception.py -> camera_frame (every camera frame, raw, for the recorder)
+  control_port: 5565        # run.py -> home_answer ('go' for a planned move home)
 
 # ----------------------------------------------------------------------------------------- run
 # run.py: robot.py in robot.mode, + viewer.py / recorder.py, + policy.py in policy mode
@@ -37,13 +40,12 @@ run:
   max_goals: 0              # stop after this many goals reached (0 = no limit)
   on_episode_end: stop      # when a goal times out or the object falls off the table: stop | next_goal
   on_done: home             # when the policy ends normally (goals done, goal timeout, object off the table, duration):
-                            #   home (the hand lets go where it is, then the arm goes home in a straight joint-space
-                            #   line, no table avoidance; then holds home until Ctrl-C) | hold (stay where it is).
-                            #   Not after a safety trip or stale inputs: those hold.
-  home_at_start: true       # policy / openloop: away from home after 'go' -> go home first (arm, then hand; no
-                            #   table avoidance) | false: refuse to start
-  on_interrupt: home        # Ctrl-C in policy / openloop: home (the hand lets go where it is, the arm goes home,
-                            #   then stop; run.py waits up to 30 s) | hold (stop where it is)
+                            #   home (planned around the table, shown in the viewer, moves after 'go': the hand
+                            #   lets go where it is, then the arm goes home; then holds home until Ctrl-C) |
+                            #   hold (stay where it is). Not after a safety trip, stale inputs or a crash: those hold.
+  home_at_start: true       # policy / openloop: away from home after 'go' -> go home first (planned, shown,
+                            #   a second 'go'; the arm, then the hand) | false: refuse to start
+                            # Ctrl-C always holds the robot where it is and stops: it never moves it.
   seed: 0                   # goal sampling
 
 # --------------------------------------------------------------------------------------- policy
@@ -52,6 +54,19 @@ policy:
   config: pretrained_policy/config.yaml
   expl_coef: 0.0            # SAPG block; 0 = the last block (task reward only)
   joint_state_max_age_s: 0.05   # stop when the newest joint_state is older (robot.py died / stalled)
+  preset: null              # TEMPORARY: a name in policy_presets sets policy.checkpoint and policy.config from
+                            #   it (null: as given above / on the command line)
+
+# TEMPORARY: checkpoints from outside joy_left_train's isaacsimenvs runs, to try on the real table. Their
+# config.yaml is a whole Hydra run config (env: + agent:); deploy/utils/policy_net.py reads its agent: as
+# train:, and policy.py samples goals only in the goal volume it saved (env.reset.target_volume_*), so no
+# goal is out of its training distribution. Runs trained from joy_left_train are unaffected.
+policy_presets:
+  # left hand, one 1.5 x 1.0 m slab with its top at 0.327 (no pad): the real pad's top. Keep the object on
+  # the pad: off it the real table is 3.6 cm lower. Goals z 0.406 - 0.700. README.txt in its folder.
+  left_realtable_ep89000:
+    checkpoint: pretrained_policy/flexiv_wuji_left_realtable_3596400_ep89000/model.pth
+    config: pretrained_policy/flexiv_wuji_left_realtable_3596400_ep89000/config.yaml
 
 # ---------------------------------------------------------------------------------------- robot
 robot:
@@ -128,8 +143,28 @@ robot:
   hand_effort_limit_joints: {}  # per-joint exceptions, aiowuji names (thumb_S1 ... pinky_S4), A
   hand_feed_forward: true   # firmware joint feed-forward, set before enabling: true | false | null (leave as is)
 
-  move_speed: 0.3           # home: arm joint speed limit, rad/s (joint-space move, no table avoidance)
+  move_speed: 0.3           # home: arm joint speed limit, rad/s
   hand_move_speed: 0.5      # home, and policy's start: hand joint speed limit, rad/s
+  # home moves (deploy/utils/home_plan.py): a path around the table, or no move at all. The scene: the spec's
+  # table boxes (the slab and the foam pad, each from its top down) + the floor.
+  home_margin_m: 0.03       # every robot point (link3 on) at least this far from the table / floor on the planned path
+                            #   (MuJoCo: the arm lags the path by up to 2.3 deg, which brought it 0.8 cm closer)
+                            #   (or, starting closer after a run, never closer than it starts)
+  home_lift_m: 0.03         # after a run: the hand first lifts this far straight up, still closed, then opens
+                            #   (fingers resting on the foam would open into it); 5, then 8 cm if the fingers
+                            #   would still open within home_hand_open_margin_m; then the arm goes home
+  home_hand_open_margin_m: 0.01  # opening the hand after the lift (the fingers straighten downward)
+  home_floor_z_env: 0.0     # the floor / mount the robot stands on, env z (the robot base's height)
+  home_plan_budget_s: 20.0  # give up (and hold) if no path is found in this long
+  home_plan_improve_s: 8.0  # the straight line blocked: after the first detour, keep searching this long for a
+                            #   shorter one (the shortest is kept)
+  home_confirm: true        # wait for run.py's 'go' on the shown plan before moving (false: robot.py alone)
+  watch_plan_home: null     # set by run.py for robot.mode=watch: plan the move home with nothing enabled and show
+                            #   it ("arm": the arm only, as policy / openloop check; "all": the hand too, as home)
+  home_plan_file: null      # set by run.py: robot.mode=home moves along this plan (planned in watch, confirmed
+                            #   with the HOME-stage 'go') instead of planning one
+  home_max_tracking_deg: 6.0     # home move: any arm joint this far behind the planned path -> safety trip
+                                 #   (hold). Real policy runs: at most 4.4 deg behind their targets
   free_drive_kd_scale: 0.2  # free_drive: arm damping = sim damping x this (kp = 0)
   free_drive_limit_margin_deg: 10.0  # free_drive: a soft wall starts this far before each arm joint limit
   free_drive_ramp_s: 0.3    # free_drive: the stiffness goes / comes back over this long, not in one step
@@ -160,6 +195,9 @@ objects:
   flat_eraser:
     scale: [2.5, 0.7, 1.25]   # 10 x 2.8 x 5 cm grasp box
     mesh: deploy/simtoolreal/objects/flat_eraser/flat_eraser.obj   # 12.5 x 2.8 x 5 cm, x from -2.75 to 9.75 cm
+  flat_eraser_red:
+    scale: [2.5, 0.675, 1.25]   # 10 x 2.7 x 5 cm grasp box
+    mesh: deploy/simtoolreal/objects/flat_eraser_red/flat_eraser_red.obj   # 12.5 x 2.7 x 5 cm box in flat_eraser's frame (x from -2.75 to 9.75 cm); red, -y (x*z face) the old eraser's brush (26, 25, 26) (make_box.py)
   wood_block:
     scale: [3.5, 1.125, 1.125]   # 14 x 4.5 x 4.5 cm grasp box
     mesh: deploy/simtoolreal/objects/wood_block/wood_block.obj   # 14 x 4.5 x 4.5 cm box centred on the origin, x long; ends (±x) light wood (214, 180, 135), ±y red (255, 0, 0), ±z green (0, 255, 0) (make_box.py)
@@ -205,9 +243,9 @@ perception:
   frame_depth: false        # ... with its depth (mm, aligned to color) and K: recorder.py then also writes
                             #   <name>.depth.mkv (lossless, ~3.5 MB/s = 200 MB/min at 640 x 480 60 fps)
 
-  # fake: [x, y, z, qw, qx, qy, qz] in the robot base frame. Default: lying flat at the training
-  # table's centre (env (0, 0.29), top z 0.28 + half of 5 cm).
-  fake_pose_base: [0.0, -0.51, 0.305, 1.0, 0.0, 0.0, 0.0]
+  # fake: [x, y, z, qw, qx, qy, qz] in the robot base frame. Default: lying flat on the foam pad, at the
+  # training table's centre (env (0, 0.29); pad top z 0.327 + half of 5 cm).
+  fake_pose_base: [0.0, -0.51, 0.352, 1.0, 0.0, 0.0, 0.0]
   fake_hz: 30.0
 
 # -------------------------------------------------------------------------------------- openloop
@@ -220,9 +258,8 @@ openloop:
 goals:
   timeout_steps: 0          # steps per goal before it counts as failed; 0 = training's 600 (10 s)
   success_tolerance: null   # m before keypoint_scale; null = training's final 0.01
-  table_clearance_m: null   # goals: the object's lowest corner at least this far above the training table
-                            #   top (env z 0.28, base z 0.28); null = training's 0.01. Raise it for a
-                            #   board on the table, e.g. 0.13 = 10 cm above a 3 cm foam board
+  table_clearance_m: null   # goals: the object's lowest corner at least this far above the table top the
+                            #   object rests on (the foam pad, z 0.327); null = training's 0.01
   from_rollout: null        # an openloop.npz (record_lift.py --goals train): use its goals, in its order,
                             #   instead of sampling; the run stops after the last. Overrides run.seed
 

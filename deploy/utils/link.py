@@ -66,7 +66,7 @@ NODES_DIR = Path(__file__).resolve().parents[1] / "nodes"   # deploy/nodes: the 
 TOPIC_PORTS = {"joint_state": "joint_state_port", "joint_target": "policy_port", "goal_pose": "policy_port",
                "sim_object_pose": "policy_port", "object_pose": "object_pose_port",
                "object_poses": "object_pose_port", "object_points": "object_pose_port",
-               "camera_image": "object_pose_port"}
+               "camera_image": "object_pose_port", "home_plan": "joint_state_port"}
 # camera_frame is not in TOPIC_PORTS: it is binary (send_frame / recv_frame), not "<topic> <json>"
 FRAME_TOPIC, FRAME_PORT = "camera_frame", "camera_frame_port"
 

@@ -1,7 +1,7 @@
 {
- "task": "Isaacsimenvs-PlayFlexivWujiHumanLike-Direct-v0",
- "source_ref": "origin/kushal/2026-10-30_pretraining_real",
- "source_commit": "276eb9f50a406b3d018d94fd9ad3519955f56b50",
+ "task": "Isaacsimenvs-PlayFlexivWujiHumanLikeRealTable-Direct-v0",
+ "source_ref": "origin/joy_left_train",
+ "source_commit": "8b39fe0816a76504ca211da593b500f5c773e9b9",
  "robot": "flexiv_wuji_human_like",
  "robot_urdf": "rizon4s_left_wuji_human_like_joint_limits.urdf",
  "robot_urdf_in_source": "assets/flexiv_wuji/rizon4s_left_wuji_human_like_joint_limits.urdf",
@@ -359,17 +359,33 @@
  "object_base_size": 0.04,
  "keypoint_scale": 1.5,
  "keypoint_offsets_formula": "corner * object_scales * object_base_size * keypoint_scale / 2, in the object frame",
- "table_size": [
-  0.475,
-  0.4,
-  0.04
+ "table_boxes_env": [
+  {
+   "pos": [
+    0.0,
+    -0.010000000000000009,
+    0.271
+   ],
+   "size": [
+    1.5,
+    1.0,
+    0.04
+   ]
+  },
+  {
+   "pos": [
+    0.018,
+    0.288,
+    0.309
+   ],
+   "size": [
+    0.57,
+    0.39,
+    0.036
+   ]
+  }
  ],
- "table_pos_env": [
-  0.0,
-  0.29,
-  0.26
- ],
- "table_top_z_env": 0.28,
+ "table_top_z_env": 0.327,
  "table_reset_z_range": 0.01,
  "goal_sampling_type": "delta",
  "delta_goal_distance": 0.1,
@@ -377,12 +393,12 @@
  "target_volume_mins": [
   -0.35,
   0.0,
-  0.35
+  0.397
  ],
  "target_volume_maxs": [
   0.35,
   0.49,
-  0.7
+  0.747
  ],
  "target_volume_region_scale": 1.0,
  "use_goal_table_clearance": true,

@@ -51,6 +51,17 @@ position and rotation, a later one a new step and turn from the last. The goals 
 kept to the ones that fit. openloop_meta.json has goal_box_draws (draws per kept goal) and
 goal_box_overhang (0 if every goal fit).
 
+--single_goal (with --goals train): one goal per env, training's first (in the box, at least --lift
+above the start, a random rotation); after a hit the env sets the same goal again, so the policy reaches
+it and holds. "Holds" is then --goals lift's rule on the env's own goal (never ended; the last --hold_s
+within --hold_z_m of its height and under --hold_kp_m keypoint distance); the open-loop replays, height
+only (within --hold_z_m of the goal's). goals_reached is 1 if the env hit the goal, else 0.
+
+--table_margin_m M: candidates only from the clean envs whose robot (every collision-mesh vertex from link3 on past the
+table's near edge, at any x: table_clearance.py) stays at least M above the table top through the whole policy run.
+openloop_meta.json has envs_table_clear. The open-loop replay of a saved one can still come closer: check
+the saved rollouts with table_clearance.py.
+
 Out (<out>/):
   openloop.npz        what robot.mode=openloop sends (targets) and shows (the sim object and goal);
                       every pose in the env frame, wxyz; object poses both of the box centre and of
@@ -70,19 +81,20 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_TASK = "Isaacsimenvs-PlayFlexivWujiRightHumanLike-Direct-v0"   # --task: the left hand's is Isaacsimenvs-PlayFlexivWujiHumanLike-Direct-v0
+DEFAULT_TASK = "Isaacsimenvs-PlayFlexivWujiHumanLikeRealTable-Direct-v0"   # the left hand on the real lab table
+                                                                         # and its foam pad (origin/joy_left_train)
 DEPLOY_REPO = Path(__file__).resolve().parents[3]   # deploy/simtoolreal/checks -> repo root
 MESH = DEPLOY_REPO / "deploy" / "simtoolreal" / "objects" / "flat_eraser" / "flat_eraser.obj"
-TABLE_TOP_Z = 0.28           # the env's default table top (spec table_top_z_env); --table_top moves it
+LEFT_SPEC = DEPLOY_REPO / "deploy" / "simtoolreal" / "spec" / "spec_flexiv_wuji_left_hl.json"
 DROP_M = 0.001               # start this far above the table, so it settles without a jump
 SIM_WIDER_DEG = 5.0          # every arm joint limit in the sim spec is this much wider than the real
                              # Rizon 4s's (aioflexiv status: q_min / q_max)
 DROPPED_M = 0.02             # once lifted (5 cm), back below this above its start = dropped
 ROBOT_ROOT_ENV = (0.0, 0.8, 0.0)   # spec robot_root_pos_env (both hands; no rotation): base -> env adds it
-# --goal_box default (robot base frame, xmin ymin zmin xmax ymax zmax): the training table's width,
-# from 0.31 m out to 0.86 m (6 cm past training's goal range at 0.80), z 0.396 - 0.56. Chosen 2026-12-15
-# for the camera's view.
-DEFAULT_GOAL_BOX = (-0.2375, -0.86, 0.396, 0.2375, -0.31, 0.56)
+# --goal_box default (robot base frame, xmin ymin zmin xmax ymax zmax): x +-0.2375 (the old training table's
+# width), from 0.31 m out to 0.86 m (6 cm past training's goal range at 0.80), z 0.443 - 0.607: 0.116 - 0.28 m
+# above the foam pad's top (0.327), the heights chosen 2026-12-15 for the camera's view.
+DEFAULT_GOAL_BOX = (-0.2375, -0.86, 0.443, 0.2375, -0.31, 0.607)
 GOAL_BOX_MAX_DRAWS = 10_000  # --goal_box: draws per goal before giving up (the box is too small)
 
 
@@ -195,9 +207,6 @@ def main() -> None:
     p.add_argument("--x", type=float, default=0.0, help="env x of the box centre (table centre: 0)")
     p.add_argument("--y", type=float, default=0.29, help="env y of the box centre (table centre: 0.29)")
     p.add_argument("--yaw", type=float, default=0.0, help="deg about z; 0 = long side along env x")
-    p.add_argument("--table_top", type=float, default=TABLE_TOP_Z,
-                   help="env z of the table top the box lies on (e.g. a pad on the real table: raise the sim "
-                        "table to its measured top)")
     p.add_argument("--arm_margin_deg", type=float, default=None,
                    help="clamp the policy's arm targets this far inside the REAL arm's joint limits (the sim's "
                         "minus 5 deg). The real arm stalls 6-8 deg short of its limits. None: the sim's limits")
@@ -225,6 +234,10 @@ def main() -> None:
                         "fit are drawn again), instead of --goal_mins / --goal_maxs. Default: DEFAULT_GOAL_BOX")
     p.add_argument("--no_goal_box", action="store_true",
                    help="--goals train: no box, training's whole goal volume (or --goal_mins / --goal_maxs)")
+    p.add_argument("--single_goal", action="store_true",
+                   help="--goals train: one goal per env (training's first), set again after each hit")
+    p.add_argument("--table_margin_m", type=float, default=None,
+                   help="candidates only from envs whose robot stays this far above the table (policy run)")
     p.add_argument("--save_top", type=int, default=1, help="save this many candidates (--goals train: to top<i>/)")
     AppLauncher.add_app_launcher_args(p)
     args, hydra_args = p.parse_known_args()
@@ -235,6 +248,8 @@ def main() -> None:
         args.goal_box = list(DEFAULT_GOAL_BOX)
     if args.goal_box is not None and (args.goal_mins or args.goal_maxs):
         raise SystemExit("--goal_box replaces --goal_mins / --goal_maxs: give one or the other")
+    if args.single_goal and args.goals != "train":
+        raise SystemExit("--single_goal needs --goals train")
     if args.goal_box is not None and args.goals != "train":
         raise SystemExit("--goal_box needs --goals train")
     if args.goal_box is not None:
@@ -285,7 +300,10 @@ def main() -> None:
 
     q_flat = np.array([math.cos(math.pi / 4), math.sin(math.pi / 4), 0.0, 0.0])
     start_quat = qmul(yaw_quat(args.yaw), q_flat)
-    start_pos = np.array([args.x, args.y, args.table_top + 0.5 * size[1] + DROP_M])
+    if TASK != DEFAULT_TASK:
+        raise SystemExit(f"--task {TASK}: only the left hand on the real table ({DEFAULT_TASK}) is set up")
+    table_top = float(json.loads(LEFT_SPEC.read_text())["table_top_z_env"])   # the foam pad's top, 0.327
+    start_pos = np.array([args.x, args.y, table_top + 0.5 * size[1] + DROP_M])
     goal_pos = start_pos + np.array([0.0, 0.0, args.lift])
 
     @hydra_task_config_with_yaml(TASK, "")
@@ -296,7 +314,6 @@ def main() -> None:
         env_cfg.seed = args.seed
         env_cfg.termination.eval_success_tolerance = float(env_cfg.termination.target_success_tolerance)
         disable_randomization(env_cfg)
-        env_cfg.reset.table_reset_z += args.table_top - TABLE_TOP_Z   # the table's top moves with its centre
         if args.delays:
             dr = env_cfg.domain_randomization
             dr.use_obs_delay = dr.use_action_delay = dr.use_object_state_delay_noise = True
@@ -326,14 +343,20 @@ def main() -> None:
         if args.goal_box is not None:
             from isaacsimenvs.tasks.play.utils import reset_utils
             fit_goals_in_box(reset_utils, args.goal_box, size, box_stats)
+        if args.single_goal:      # after a hit: the same goal again (the first, from the absolute sampler)
+            from isaacsimenvs.tasks.play.utils import reset_utils
+            reset_utils.sample_delta_goal_pose = (
+                lambda *, prev_pos, prev_quat_wxyz, **kw: (prev_pos.clone(), prev_quat_wxyz.clone()))
         env = gym.make(TASK, cfg=env_cfg)
         inner = env.unwrapped
         dev = inner.device
         perm_l2c, perm_c2l = inner._perm_lab_to_canon, inner._perm_canon_to_lab
         origins = inner.scene.env_origins
         joint_names = [inner.robot.joint_names[i] for i in perm_l2c.tolist()]
-        table_top = (inner._table_z_per_env + inner._table_half_height).cpu().numpy()
-        assert np.allclose(table_top, args.table_top, atol=1e-4), table_top
+        top_offset = getattr(inner, "_table_top_offset", None)          # the train head's name for it
+        top_offset = inner._table_half_height if top_offset is None else top_offset
+        env_top = (inner._table_z_per_env + top_offset).cpu().numpy()
+        assert np.allclose(env_top, table_top, atol=1e-4), (env_top, table_top)   # the env's table = the spec's
         print(f"[lift] {TASK}: {n} envs; box {np.round(100 * size, 2).tolist()} cm, {1000 * mass:.0f} g; "
               f"start {np.round(start_pos, 4).tolist()} goal {np.round(goal_pos, 4).tolist()}", flush=True)
 
@@ -377,10 +400,11 @@ def main() -> None:
 
         def held(rec: dict) -> np.ndarray:
             """(n,) bool: never ended, and the last hold_steps near the goal (--goals train: above lift - 3 cm)."""
-            if args.goals == "train":
+            if args.goals == "train" and not args.single_goal:
                 low = rec["object_pos"][-hold_steps:, :, 2].min(axis=0) - start_pos[2]
                 return ~rec["done"].any(axis=0) & (low > args.lift - 0.03)
-            z_ok = np.abs(rec["object_pos"][-hold_steps:, :, 2] - goal_pos[2]) < args.hold_z_m
+            goal_z = rec["goal_pos"][-hold_steps:, :, 2] if args.single_goal else goal_pos[2]
+            z_ok = np.abs(rec["object_pos"][-hold_steps:, :, 2] - goal_z) < args.hold_z_m
             kp_ok = rec["kp_dist"][-hold_steps:] < args.hold_kp_m
             return ~rec["done"].any(axis=0) & z_ok.all(axis=0) & kp_ok.all(axis=0)
 
@@ -416,7 +440,7 @@ def main() -> None:
             "num_envs": n, "steps": args.steps, "dt": float(inner.step_dt), "joint_names": joint_names,
             "box_size_m": size.tolist(), "box_centre_in_mesh_m": centre_in_mesh.tolist(), "mesh": str(MESH),
             "density": args.density, "mass_kg": mass,
-            "delays": bool(args.delays), "table_top_env": args.table_top, "arm_margin_deg": args.arm_margin_deg,
+            "delays": bool(args.delays), "table_top_env": table_top, "arm_margin_deg": args.arm_margin_deg,
             "hold_z_m": args.hold_z_m, "hold_kp_m": args.hold_kp_m,
             "goal_volume_env": [list(env_cfg.reset.target_volume_mins), list(env_cfg.reset.target_volume_maxs)],
             "start_pos_env": start_pos.tolist(), "start_quat_wxyz": start_quat.tolist(),
@@ -434,6 +458,17 @@ def main() -> None:
         clean = ok & no_drop & (first_up < args.steps)
         print(f"[lift] {int(clean.sum())}/{n} lift and hold without dropping it on the way", flush=True)
         meta.update(envs_clean=int(clean.sum()), first_lift_step_per_env=first_up.tolist())
+        if args.table_margin_m is not None:   # the robot off the table, every 2nd step of the policy run
+            from table_clearance import TableClearance
+            tc = TableClearance(joint_names)
+            table_min = np.full(n, np.nan)
+            for e in np.flatnonzero(clean):
+                table_min[e] = tc.distance(rec["q"][::2, e])[0].min()
+            clean &= table_min >= args.table_margin_m
+            print(f"[lift] {int(clean.sum())} of them keep the robot {100 * args.table_margin_m:.1f} cm off the table",
+                  flush=True)
+            meta.update(table_margin_m=args.table_margin_m, envs_table_clear=int(clean.sum()),
+                        table_min_above_m_per_env=[None if np.isnan(v) else float(v) for v in table_min])
         # every env's box over time, to see how the policy lifts (and drops)
         np.savez_compressed(out / "policy_envs.npz", object_pos=rec["object_pos"].astype(np.float32),
                             kp_dist=rec["kp_dist"].astype(np.float32), success=rec["success"], done=rec["done"],
@@ -441,7 +476,9 @@ def main() -> None:
         # goals reached: how often the goal moved (training: a new goal on each success)
         moved = np.linalg.norm(np.diff(rec["goal_pos"], axis=0), axis=-1) > 1e-6
         goals_reached = moved.sum(axis=0)
-        meta.update(goals=args.goals, goals_reached_per_env=goals_reached.tolist())
+        if args.single_goal:      # the goal never moves: reached = hit at least once
+            goals_reached = rec["success"].any(axis=0).astype(int)
+        meta.update(goals=args.goals, single_goal=bool(args.single_goal), goals_reached_per_env=goals_reached.tolist())
         if args.goal_box is not None:     # how far the goals the envs set stick out of the box
             over = box_overhang(rec["goal_pos"], rec["goal_quat"], size, args.goal_box)    # (T, N)
             meta.update(goal_box_base=list(args.goal_box),
@@ -494,8 +531,12 @@ def main() -> None:
             inner._replay_target_lab_order = None
             write_gains(kp0, kd0)
             rr = {k: np.stack([f[k] for f in frames]) for k in frames[0]}
-            low = rr["object_pos"][-hold_steps:, :, 2].min(axis=0) - start_pos[2]
-            rr["ok"] = ~rr["done"].any(axis=0) & (low > args.lift - 0.03)
+            if args.single_goal:  # height only: within hold_z_m of the env's goal
+                dz = np.abs(rr["object_pos"][-hold_steps:, :, 2] - rec["goal_pos"][-1, :, 2][None]).max(axis=0)
+                rr["ok"] = ~rr["done"].any(axis=0) & (dz < args.hold_z_m)
+            else:
+                low = rr["object_pos"][-hold_steps:, :, 2].min(axis=0) - start_pos[2]
+                rr["ok"] = ~rr["done"].any(axis=0) & (low > args.lift - 0.03)
             return rr
 
         # step 2: each candidate's targets replayed from the same start in n / len(cands) envs; keep

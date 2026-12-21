@@ -85,7 +85,7 @@ robot:
   hand_effort_limit: 1.0    # A (aiowuji default 0.5, max 1.5)
   hand_effort_limit_joints: {}  # per-joint exceptions, aiowuji names (thumb_S1 ... pinky_S4), A
 
-  move_speed: 0.3           # home: arm joint speed limit, rad/s (joint-space move, no table avoidance)
+  move_speed: 0.3           # home: arm joint speed limit, rad/s (path planned around the table: robot.home_*, defaults)
   hand_move_speed: 0.5      # home, and policy's start: hand joint speed limit, rad/s
   free_drive_kd_scale: 0.2  # free_drive: arm damping = sim damping x this (kp = 0)
   free_drive_limit_margin_deg: 10.0  # free_drive: a soft wall starts this far before each arm joint limit

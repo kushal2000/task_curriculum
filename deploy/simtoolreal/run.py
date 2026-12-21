@@ -42,8 +42,10 @@ def check_policy_side(cfg) -> None:
     # rl_games' experiment name, e.g. 0_play_flexiv_left_dr: if it names a side, it must be robot.side
     from omegaconf import OmegaConf
     path = repo_path(pol.config)
-    name = str(OmegaConf.select(OmegaConf.load(path), "train.params.config.full_experiment_name") or "") \
-        if path.is_file() else ""
+    loaded = OmegaConf.load(path) if path.is_file() else None
+    name = "" if loaded is None else str(OmegaConf.select(loaded, "train.params.config.full_experiment_name")
+                                         or OmegaConf.select(loaded, "agent.params.config.full_experiment_name")
+                                         or "")   # agent: TEMPORARY, policy_net.is_env_agent_layout
     other = "left" if side == "right" else "right"
     if other in name.lower().split("_"):
         raise SystemExit(f"[run] robot.side={side} but policy.config {pol.config} is from run {name!r} "

@@ -3,7 +3,7 @@ a task's run.py (deploy/utils/runner.py); deploy/simtoolreal/README.md has the d
 
 robot.arm   serial number | mujoco (aioflexiv's MuJoCo Rizon, same code path)
 robot.hand  serial number | auto | dry_run (connected, never enabled) | fake (deploy/utils/fake_hand.py)
-robot.mode  home        arm, then hand, to home (spec default_q, the training start pose), then exit
+robot.mode  home        to home (spec default_q, the training start pose) along a planned path, then exit
             free_drive  arm movable by hand (kp 0, Flexiv compensates gravity), with a soft wall before
                         each joint limit (deploy/utils/free_drive.py); hand never enabled
             policy      the arm must be at home; the hand is brought home; then forward policy.py's
@@ -18,7 +18,13 @@ robot.mode  home        arm, then hand, to home (spec default_q, the training st
 
 Every mode publishes joint_state at rate_hz, and ends (Ctrl-C, or the arm's torque loop stopped:
 E-stop / enabling button / fault) by holding the measured pose and then stopping both: the hand goes
-limp. The Flexiv E-stop stops only the arm; this node then stops the hand.
+limp. The Flexiv E-stop stops only the arm; this node then stops the hand. Ctrl-C never moves the robot.
+
+Going home (robot.mode=home; run.home_at_start; run.on_done=home): go_home plans the move around the table
+(deploy/utils/home_plan.py, in its own process) and moves only if every pose on the way is clear. It
+publishes the plan (home_plan, on the joint_state port: the viewer plays it on the green robot) and, with
+robot.home_confirm, waits for run.py's 'go' (home_answer, on bus.control_port) before it moves. It follows
+exactly the planned path, and holds (a safety trip) if the arm falls robot.home_max_tracking_deg behind it.
 
 Gains: the arm runs aioflexiv's joint impedance, tau = kp (q* - q) - kd dq (Flexiv adds gravity),
 with the sim's kp, kd (Nm/rad). The Wuji firmware takes A/rad: kp, kd = sim / (hand_kp/kd_scale x Kt),
@@ -30,6 +36,7 @@ the mapping stays positional; check_side refuses a hand whose firmware reports t
 """
 
 import asyncio
+import json
 import sys
 import time
 from pathlib import Path
@@ -40,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # repo root, for 
 from deploy.utils.config import load_config, repo_path                                  # noqa: E402
 from deploy.utils.fake_hand import FakeHand                                             # noqa: E402
 from deploy.utils.free_drive import blend_gains, wall_gains                             # noqa: E402
+from deploy.utils.home_plan import TimedPath, plan_in_subprocess, scene_from            # noqa: E402
 from deploy.utils.link import age, open_publisher, open_subscriber, recv_latest, send   # noqa: E402
 from deploy.utils.openloop import load_rollout                                          # noqa: E402
 from deploy.utils.spec import load_spec                                                 # noqa: E402
@@ -49,6 +57,9 @@ WATCH = "watch"                           # run.py's before-'go' mode, not one t
 AT_HOME_MODES = ("policy", "openloop")   # refuse to start with the arm away from home
 ARM, HAND = slice(0, 7), slice(7, None)   # spec joint order: 7 arm joints, then 20 hand joints
 ARM_STOPPED = "arm torque loop stopped (E-stop, enabling button or fault)"
+HOME_REACHED = "home reached"
+CONTROL_PORT = 5565                       # bus.control_port's default: run.py -> home_answer
+PLAN_SEND_S = 0.5                         # home_plan is re-sent this often while it stands
 
 
 # ---------------------------------------------------------------------------------- arm and hand
@@ -200,6 +211,7 @@ async def publish_joint_state(cfg, spec, arm, hand, status: dict) -> None:
     status["ready"]: policy mode has brought the hand home and now forwards joint_target."""
     pub = open_publisher(cfg.bus.joint_state_port)
     memo, seq, ticker = {}, 0, Ticker(cfg.robot.rate_hz)
+    plan_sent = 0.0
     try:
         while (q := read_q(arm, hand)) is not None:
             now = time.time()
@@ -207,6 +219,9 @@ async def publish_joint_state(cfg, spec, arm, hand, status: dict) -> None:
             send(pub, "joint_state", {"seq": seq, "t": now, "q": q, "dq": dq, "tripped": status.get("tripped"),
                                      "ready": bool(status.get("ready"))})
             seq += 1
+            if status.get("home_plan") is not None and now - plan_sent >= PLAN_SEND_S:
+                send(pub, "home_plan", {**status["home_plan"], "t": now})
+                plan_sent = now
             await ticker.wait()
     finally:
         pub.close(linger=0)
@@ -244,30 +259,152 @@ def check_target_step(cfg, spec, commanded: np.ndarray, new: np.ndarray) -> str 
 
 # ----------------------------------------------------------------------------------------- modes
 
-async def go_home(cfg, spec, arm, hand, hand_first: bool = False) -> str:
-    """Arm first, then the hand (opens, lets go), jerk-limited; the arm in a straight joint-space line.
-    hand_first (run.on_done=home after a policy run, run.on_interrupt=home on Ctrl-C): the hand opens where
-    it is first, letting go of the object there, then the arm goes home empty."""
-    rc, home = cfg.robot, spec["default_q"]
-    v = rc.move_speed
-    if hand_first and not hand.dry_run:
-        print("[robot] home: hand (lets go here) ...", flush=True)
-        await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
-    q_now = read_q(arm, hand)
-    if q_now is not None and np.degrees(np.abs(q_now[ARM] - home[ARM])).max() < 0.2:
-        print("[robot] home: arm already there", flush=True)
-    else:
-        print("[robot] home: arm ...", flush=True)
-        await arm.move(home[ARM], max_velocity=v, max_acceleration=2.0 * v, max_jerk=10.0 * v)
-    set_arm_gains(arm, rc, spec)          # move() keeps the gains, but make sure
-    if not hand_first and not hand.dry_run:
-        print("[robot] home: hand ...", flush=True)
-        await hand.move(clip_hand(home[HAND]), max_velocity=rc.hand_move_speed)
-    q = read_q(arm, hand)
+def home_pose(spec) -> np.ndarray:
+    """Where go_home goes: spec default_q (the hand's clipped to aiowuji's range)."""
+    home = np.asarray(spec["default_q"], float).copy()
+    home[HAND] = clip_hand(home[HAND])
+    return home
+
+
+async def wait_for_answer(cfg, plan_id: str, arm) -> str:
+    """run.py's answer to home_plan plan_id: "go" | "no" | why there is none."""
+    sub = open_subscriber(cfg.bus.host, int(cfg.bus.get("control_port", CONTROL_PORT)), "home_answer")
+    try:
+        while arm.running:
+            if (m := recv_latest(sub)) is not None and m.get("id") == plan_id:
+                return str(m.get("answer"))
+            await asyncio.sleep(0.05)
+        return ARM_STOPPED
+    finally:
+        sub.close(linger=0)
+
+
+async def follow_path(cfg, spec, arm, hand, timed: TimedPath, status: dict) -> str:
+    """Send the planned path's poses at rate_hz, exactly; a safety trip (hold) if the arm falls
+    robot.home_max_tracking_deg behind (it hit something, or is held). Then settle at home."""
+    rc = cfg.robot
+    max_lag = float(rc.get("home_max_tracking_deg", rc.max_arm_tracking_deg))
+    set_arm_gains(arm, rc, spec)
+    ticker, t0 = Ticker(rc.rate_hz), time.perf_counter()
+    target = timed.at(0.0)
+    while True:
+        q = read_q(arm, hand)
+        if q is None:
+            return ARM_STOPPED
+        err = np.degrees(np.abs(target[ARM] - q[ARM]))
+        if err.max() > max_lag:
+            i = int(np.argmax(err))
+            status["tripped"] = f"home move: {spec['joint_names'][i]} {err[i]:.1f} deg behind the path"
+            hold(arm, hand)
+            print(f"[robot] SAFETY TRIP: {status['tripped']}. Holding. Ctrl-C to end.", flush=True)
+            return f"SAFETY TRIP ({status['tripped']}); holding"
+        t = time.perf_counter() - t0
+        target = timed.at(t)
+        command(arm, hand, target)
+        if t >= timed.duration:
+            break
+        await ticker.wait()
+    t_end = time.perf_counter() + 3.0                 # settle
+    while (q := read_q(arm, hand)) is not None:
+        far = home_errors(rc, spec, q, check_hand=not hand.dry_run)
+        if not far:
+            return HOME_REACHED
+        if time.perf_counter() > t_end:
+            return f"home NOT reached: {', '.join(far)}"
+        await ticker.wait()
+    return ARM_STOPPED
+
+
+async def go_home(cfg, spec, arm, hand, status: dict, hand_first: bool = False) -> str:
+    """Home along a path planned around the table (deploy/utils/home_plan.py), or not at all.
+    hand_first (after a policy run): the hand opens where it is, letting go of the object there, then the
+    arm goes home; else the arm goes home, then the hand. The plan is published (home_plan) and, with
+    robot.home_confirm, run.py's 'go' awaited before anything moves; meanwhile the robot holds."""
+    rc = cfg.robot
+    q = hold(arm, hand)
     if q is None:
         return ARM_STOPPED
-    far = home_errors(rc, spec, q, check_hand=not hand.dry_run)
-    return f"home NOT reached: {', '.join(far)}" if far else "home reached"
+    if not home_errors(rc, spec, q, check_hand=not hand.dry_run):
+        return HOME_REACHED
+    plan, plan_id, summary = await plan_home_move(cfg, spec, q, arm_limits(arm), hand.dry_run, hand_first, status)
+    if plan is None:
+        return summary
+    print(f"[robot] home planned: {summary}", flush=True)
+    try:
+        if bool(rc.get("home_confirm", True)):
+            print("[robot] home: holding until run.py says 'go' (the green robot in the viewer shows the path)",
+                  flush=True)
+            answer = await wait_for_answer(cfg, plan_id, arm)
+            if answer != "go":
+                print(f"[robot] home: not confirmed ({answer}); holding", flush=True)
+                return f"home not confirmed ({answer}); holding"
+        return await run_home_plan(cfg, spec, arm, hand, plan, status)
+    finally:
+        status["home_plan"] = None
+
+
+def arm_limits(arm) -> tuple[np.ndarray, np.ndarray]:
+    """The arm's own joint limits (q_min, q_max): from aioflexiv, or a read-only ArmReader."""
+    if isinstance(arm, ArmReader):
+        info = arm.robot.info()
+        return np.asarray(info.q_min, float), np.asarray(info.q_max, float)
+    return np.asarray(arm.robot.info["q_min"], float), np.asarray(arm.robot.info["q_max"], float)
+
+
+async def plan_home_move(cfg, spec, q, limits, hand_dry_run: bool, hand_first: bool, status: dict):
+    """Plan the move home from q and publish it (status["home_plan"], state waiting) for the viewer and
+    run.py. Moves nothing and needs nothing enabled. Returns (plan, plan_id, summary), or (None, None,
+    why) when no path was found (published as refused)."""
+    rc = cfg.robot
+    home = home_pose(spec)
+    if hand_dry_run:
+        home[HAND] = q[HAND]                          # the hand does not move: plan with it as it is
+    lower = np.maximum(spec["joint_lower"][ARM], limits[0]) + np.radians(2.0)
+    upper = np.minimum(spec["joint_upper"][ARM], limits[1]) - np.radians(2.0)
+    print("[robot] home: planning the move around the table ...", flush=True)
+    plan = await plan_in_subprocess({
+        "spec_path": str(repo_path(cfg.spec_path)), "q": q.tolist(), "home": home.tolist(),
+        "hand_first": hand_first, "scene": scene_from(rc, spec), "lower": lower.tolist(),
+        "upper": upper.tolist(), "v_arm": float(rc.move_speed), "v_hand": float(rc.hand_move_speed),
+        "budget_s": float(rc.get("home_plan_budget_s", 20.0)),
+        "improve_s": float(rc.get("home_plan_improve_s", 8.0))})
+    plan_id = f"{time.time():.3f}"
+    if not plan["ok"]:
+        status["home_plan"] = {"id": plan_id, "state": "refused", "why": plan["why"]}
+        print(f"[robot] home NOT planned: {plan['why']}. Holding; move it by hand (robot.mode=free_drive) "
+              "or clear the way, then try again.", flush=True)
+        return None, None, f"home NOT planned ({plan['why']}); holding"
+    summary = (f"{plan['why']}, {plan['duration_s']:.1f} s; "
+               f"{'the hand lifts ' + format(100 * plan.get('lift_m', 0), '.0f') + ' cm straight up, opens, then the arm goes home' if hand_first else 'the arm first, then the hand'}; "
+               + (f"never closer to the table / pad than where it starts ({100 * plan['start_clearance']:.1f} cm, "
+                  f"{plan['start_link']})" if plan["min_clearance"] >= plan["start_clearance"] - 0.002 else
+                  f"closest to the table / pad {100 * plan['min_clearance']:.1f} cm ({plan['min_link']}); "
+                  f"it starts {100 * plan['start_clearance']:.1f} cm away"))
+    status["home_plan"] = {"id": plan_id, "state": "waiting", "summary": summary,
+                           **{k: plan[k] for k in ("waypoints", "duration_s", "preview_hz", "preview_q",
+                                                   "preview_wrist", "scene", "min_clearance", "threshold",
+                                                   "through")}}
+    return plan, plan_id, summary
+
+
+async def run_home_plan(cfg, spec, arm, hand, plan: dict, status: dict) -> str:
+    """Move along a confirmed plan (arm and hand enabled), if the robot is still where it was planned from."""
+    rc = cfg.robot
+    q_now = read_q(arm, hand)
+    if q_now is None:
+        return ARM_STOPPED
+    moved = np.degrees(np.abs(q_now - np.asarray(plan["waypoints"][0])))
+    if moved[ARM].max() > 1.0 or (not hand.dry_run and moved[HAND].max() > 10.0):
+        return "home NOT started: the robot moved since the plan was made; holding"
+    if status.get("home_plan"):
+        status["home_plan"]["state"] = "moving"
+    print("[robot] home: moving", flush=True)
+    timed = TimedPath([q_now] + plan["waypoints"][1:], float(rc.move_speed), float(rc.hand_move_speed),
+                      plan.get("through", []))
+    return await follow_path(cfg, spec, arm, hand, timed, status)
+
+
+ESTOP_PRESSED = "the E-stop is pressed: release it (nothing was enabled, nothing moved)"
 
 
 async def free_drive(cfg, spec, arm, hand) -> str:
@@ -338,7 +475,7 @@ async def follow_policy(cfg, spec, arm, hand, status: dict) -> str:
         return why
 
     sub = open_subscriber(cfg.bus.host, cfg.bus.policy_port, "joint_target")
-    # run.on_done=home: policy.py's policy_done (a normal end) -> the hand lets go, the arm goes home, then hold
+    # run.on_done=home: policy.py's policy_done (a normal end) -> go_home (planned, confirmed), then hold
     done_sub = (open_subscriber(cfg.bus.host, cfg.bus.policy_port, "policy_done")
                 if str(cfg.get("run", {}).get("on_done", "hold")) == "home" else None)
     commanded = read_q(arm, hand)         # what the robot is being sent (at start: where it is)
@@ -352,8 +489,9 @@ async def follow_policy(cfg, spec, arm, hand, status: dict) -> str:
                     print(f"[robot] policy done ({done.get('reason')}), but tripped: holding, no home", flush=True)
                 else:
                     print(f"[robot] policy done ({done.get('reason')}): run.on_done=home", flush=True)
-                    print(f"[robot] {await go_home(cfg, spec, arm, hand, hand_first=True)}; holding home. "
-                          "Ctrl-C to end.", flush=True)
+                    why = await go_home(cfg, spec, arm, hand, status, hand_first=True)
+                    print(f"[robot] {why}" + ("; holding home" if why == HOME_REACHED else "")
+                          + ". Ctrl-C to end.", flush=True)
                     commanded = hold(arm, hand)
                 done_sub.close(linger=0)
                 done_sub, following = None, False
@@ -484,10 +622,23 @@ async def watch(cfg, spec) -> None:
     await hand.start()
     try:
         check_side(rc, spec, hand)
-        far = home_errors(rc, spec, read_q(arm, hand), check_hand=not hand.dry_run)
+        q = read_q(arm, hand)
+        far = home_errors(rc, spec, q, check_hand=not hand.dry_run)
         print(f"[robot] watch (nothing enabled); arm {rc.arm}, hand {rc.hand}; "
               f"{'at home' if not far else 'away from home: ' + ', '.join(far)}", flush=True)
-        await publish_joint_state(cfg, spec, arm, hand, {})
+        status: dict = {}
+        publisher = asyncio.create_task(publish_joint_state(cfg, spec, arm, hand, status))
+        which = rc.get("watch_plan_home")          # run.py: "arm" (policy / openloop) | "all" (home) | null
+        if which:
+            # the hand is checked only for robot.mode=home: policy and openloop bring it home themselves
+            hand_dry = rc.hand in ("dry_run", "fake")
+            away = home_errors(rc, spec, q, check_hand=which == "all" and not hand_dry)
+            if not away:
+                status["home_plan"] = {"id": "at_home", "state": "at_home"}
+            else:
+                status["home_plan"] = {"id": "planning", "state": "planning"}
+                await plan_home_move(cfg, spec, q, arm_limits(arm), hand_dry, False, status)
+        await publisher
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
@@ -502,11 +653,6 @@ def home_at_start(cfg) -> bool:
     return bool(cfg.get("run", {}).get("home_at_start", False))
 
 
-def on_interrupt(cfg) -> str:
-    """run.on_interrupt: hold (Ctrl-C stops where it is) | home (lets go, the arm home, then stops)."""
-    return str(cfg.get("run", {}).get("on_interrupt", "hold"))
-
-
 async def main() -> None:
     cfg = load_config()
     rc = cfg.robot
@@ -516,9 +662,22 @@ async def main() -> None:
     if rc.mode == WATCH:
         return await watch(cfg, spec)
 
+    # robot.mode=home robot.home_plan_file=<json>: a path planned in watch (nothing enabled) and confirmed
+    # with run.py's HOME-stage 'go': move along exactly that one (run_home_plan checks it still starts here)
+    plan = None
+    if rc.get("home_plan_file"):
+        if rc.mode != "home":
+            raise SystemExit("[robot] robot.home_plan_file needs robot.mode=home")
+        plan = json.loads(Path(rc.home_plan_file).read_text())
+
     arm = open_arm(rc, spec)
     hand = open_hand(rc, spec, never_enable=rc.mode == "free_drive")
-    await arm.start()                     # holds where it is
+    try:
+        await arm.start()                 # enables; holds where it is
+    except RuntimeError as e:
+        if "E-stop" in str(e):
+            raise SystemExit(f"[robot] {ESTOP_PRESSED}") from None
+        raise
     set_arm_gains(arm, rc, spec)
     try:
         await hand.start()
@@ -535,15 +694,18 @@ async def main() -> None:
         far = home_errors(rc, spec, read_q(arm, hand), check_hand=not hand.dry_run and rc.mode not in AT_HOME_MODES)
         print(f"[robot] mode {rc.mode}; arm {rc.arm}, hand {rc.hand}; "
               f"{'at home' if not far else 'away from home: ' + ', '.join(far)}. Ctrl-C stops.", flush=True)
+        if plan is not None:              # confirmed in watch, before anything was enabled
+            reason = await run_home_plan(cfg, spec, arm, hand, plan, status)
         if rc.mode in AT_HOME_MODES and far:
             if not home_at_start(cfg):
                 raise SystemExit("[robot] not at home: run robot.mode=home (or free_drive) first")
             print("[robot] run.home_at_start: going home first", flush=True)
-            why = await go_home(cfg, spec, arm, hand)
-            if why != "home reached":
+            why = await go_home(cfg, spec, arm, hand, status)
+            if why != HOME_REACHED:
                 raise SystemExit(f"[robot] {why}")
         if rc.mode == "home":
-            reason = await go_home(cfg, spec, arm, hand)
+            if plan is None:
+                reason = await go_home(cfg, spec, arm, hand, status)
         elif rc.mode == "free_drive":
             reason = await free_drive(cfg, spec, arm, hand)
         elif rc.mode == "openloop":
@@ -552,16 +714,6 @@ async def main() -> None:
             reason = await follow_policy(cfg, spec, arm, hand, status)
     except (KeyboardInterrupt, asyncio.CancelledError):
         reason = "Ctrl-C"
-        if rc.mode in AT_HOME_MODES and on_interrupt(cfg) == "home" and arm.running:
-            # run.on_interrupt=home: let go where it is, then the arm home, before stopping (run.py waits for it)
-            task = asyncio.current_task()
-            while task is not None and task.uncancel() > 0:   # the Ctrl-C was taken: let the home move's awaits run
-                pass
-            try:
-                print("[robot] Ctrl-C: run.on_interrupt=home", flush=True)
-                reason = f"Ctrl-C; {await go_home(cfg, spec, arm, hand, hand_first=True)}"
-            except (KeyboardInterrupt, asyncio.CancelledError):
-                reason = "Ctrl-C; home interrupted"
     finally:
         publisher.cancel()
         try:

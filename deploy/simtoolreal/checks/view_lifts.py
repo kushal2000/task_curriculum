@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))   # repo root, for deploy.*
 from deploy.utils.config import REPO                    # noqa: E402
 from deploy.utils.spec import base_to_env, load_spec    # noqa: E402
+from deploy.nodes.viewer import add_table                # noqa: E402
 
 MESH = HERE.parent / "objects" / "flat_eraser" / "flat_eraser.obj"
 MESH_DIR = REPO / "assets" / "flexiv_wuji"
@@ -111,8 +112,7 @@ def main() -> None:
     server = viser.ViserServer(port=args.port)
     server.scene.set_up_direction("+z")
     server.scene.add_grid("/floor", width=2.0, height=2.0, cell_size=0.25)
-    server.scene.add_box("/table", dimensions=spec["table_size"], position=spec["table_pos_env"],
-                         color=(0.55, 0.45, 0.35))
+    add_table(server, spec)                  # the real table and its foam pad (the spec's)
     root = server.scene.add_frame("/robot_root", position=spec["robot_root_pos_env"],
                                   wxyz=spec["robot_root_quat_wxyz"], show_axes=False)
 
@@ -141,7 +141,6 @@ def main() -> None:
             r["goal_in_view"] = in_view(r["goals_pos"][::5] if "goals_pos" in r
                                         else np.asarray(r["goal_pos"])[None], 40).mean()
             r["obj_in_view"] = {k: in_view(r[k][::5], 40).mean() for k in ("replay_object_pos", "object_pos")}
-    pad = server.scene.add_box("/pad", dimensions=(0.30, 0.40, 0.01), position=(0, 0, 0), color=(0.15, 0.15, 0.15))
 
     which = server.gui.add_dropdown("rollout", tuple(rolls))
     mode = server.gui.add_dropdown("play", ("open loop replay", "policy rollout"))
@@ -161,9 +160,11 @@ def main() -> None:
         m = r["meta"]
         scr = next(s for s in m["open_loop_screen"] if s["env"] == m["chosen_env"])
         t_slider.max = len(q) - 1
-        top = m.get("table_top_env", 0.28)
-        pad.position = (r["start_pos"][0], r["start_pos"][1], top - 0.005)
-        pad.visible = top > 0.285
+        rec_top = m.get("table_top_env")
+        top = float(spec["table_top_z_env"])
+        pad_note = ("" if rec_top is not None and abs(top - rec_top) < 1e-3 else
+                    f"  \n**recorded on a {'?' if rec_top is None else f'{rec_top:.3f}'} table, not the real "
+                    f"foam pad ({top:.3f})**: re-record it with record_lift.py")
         lift = r["replay_object_pos"][:, 2] - r["start_pos"][2]
         goals = ""
         if "goals_pos" in r:
@@ -185,7 +186,7 @@ def main() -> None:
             f"chosen env {m['chosen_env']}: lifted at {scr['first_lift_s']:.1f} s; open loop in sim holds "
             f"{scr['open_loop_holds']}/{scr['of']}  \n"
             f"shown replay: {'holds' if bool(r['replay_holds']) else 'DOES NOT hold'}, "
-            f"lift at end {100 * lift[-1]:.1f} cm (goal {100 * m['lift_m']:.0f})" + goals + view)
+            f"lift at end {100 * lift[-1]:.1f} cm (goal {100 * m['lift_m']:.0f})" + goals + view + pad_note)
 
     which.on_update(refresh_info)
     mode.on_update(refresh_info)

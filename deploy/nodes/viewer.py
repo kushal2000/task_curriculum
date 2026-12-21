@@ -15,6 +15,9 @@ Subscribes  joint_state  -> the robot, at its measured joint angles
             sim_object_pose -> a blue see-through object mesh: where the sim rollout had the object
                             (robot.mode=openloop)
             camera_image -> the camera image in the side panel (if perception sends it)
+            home_plan    -> robot.py's planned move home, while it waits for 'go' or moves: the green
+                            robot plays it on a loop, a yellow line traces the wrist, and red plates
+                            mark the table tops the plan avoids (each box, everything below its top)
 
 The scene is in the env frame (the training env's): table and robot base where training had them.
 The status panel lists each topic's age and rate, then goal_pose's status line (the task's policy
@@ -32,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # repo root, for 
 from deploy.utils.config import REPO, load_config, object_meshes, repo_path                                 # noqa: E402
 from deploy.utils.observation import keypoint_distance                                       # noqa: E402
 from deploy.utils.link import TOPIC_PORTS, age, decode_jpeg, open_subscriber, recv_latest    # noqa: E402
-from deploy.utils.spec import base_to_env, load_spec                                         # noqa: E402
+from deploy.utils.spec import base_to_env, load_spec, table_boxes                            # noqa: E402
 
 MESH_DIR = REPO / "assets" / "flexiv_wuji"   # the URDF's mesh paths are relative to it (fetch_assets.sh)
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
@@ -54,8 +57,7 @@ def build_scene(server, spec, mesh_paths: list[Path]) -> dict:
 
     server.scene.set_up_direction("+z")
     server.scene.add_grid("/floor", width=2.0, height=2.0, cell_size=0.25)
-    server.scene.add_box("/table", dimensions=spec["table_size"], position=spec["table_pos_env"],
-                         color=(0.55, 0.45, 0.35))
+    add_table(server, spec)
     root = server.scene.add_frame("/robot_root", position=spec["robot_root_pos_env"],
                                   wxyz=spec["robot_root_quat_wxyz"], show_axes=False)
 
@@ -88,8 +90,14 @@ def build_scene(server, spec, mesh_paths: list[Path]) -> dict:
         extras.append(server.scene.add_mesh_simple(f"/object_{i}", vertices=m.vertices, faces=m.faces,
                                                    color=EXTRA_COLORS[(i - 1) % len(EXTRA_COLORS)], visible=False))
         server.scene.add_frame(f"/object_{i}/axes", axes_length=0.06, axes_radius=0.002)
+    plan = {"boxes": [server.scene.add_box(f"/home_plan/table_{i}", dimensions=(s[0], s[1], 0.004),
+                                           position=(c[0], c[1], c[2] + s[2] / 2 + 0.002),
+                                           color=(0.9, 0.15, 0.15), opacity=0.35, visible=False)
+                      for i, (c, s) in enumerate(table_boxes(spec))],
+            "path": server.scene.add_line_segments("/home_plan/path", points=np.zeros((1, 2, 3), np.float32),
+                                                   colors=(255, 215, 25), thickness=0.004, visible=False)}
     return {
-        "robot": robot, "ghost": ghost, "object": obj, "goal": goal, "sim_object": sim_obj, "extras": extras,
+        "robot": robot, "ghost": ghost, "home_plan": plan, "object": obj, "goal": goal, "sim_object": sim_obj, "extras": extras,
         "points": points, "keypoints": kp,
         # viser's joint order -> index in the spec's joint order
         "order": [list(spec["joint_names"]).index(j) for j in robot.get_actuated_joint_names()],
@@ -106,10 +114,21 @@ def draw(server, scene: dict, spec, msgs: dict) -> None:
     with server.atomic():
         if msgs.get("joint_state") is not None:
             scene["robot"].update_cfg(msgs["joint_state"]["q"][order])
-        show = scene["show_targets"].value and msgs.get("joint_target") is not None
-        scene["ghost"].show_visual = show
-        if show:
-            scene["ghost"].update_cfg(msgs["joint_target"]["targets"][order])
+        plan = msgs.get("home_plan")
+        planning = (plan is not None and "home_plan" in scene and plan.get("state") in ("waiting", "moving")
+                    and age(plan) < 2.0)
+        if "home_plan" in scene:
+            draw_home_plan(scene["home_plan"], plan if planning else None)
+        if planning and plan["state"] == "waiting":     # the green robot plays the plan
+            qs = np.asarray(plan["preview_q"])
+            k = int((time.time() * plan["preview_hz"]) % (len(qs) + 2 * plan["preview_hz"]))   # + 2 s at home
+            scene["ghost"].show_visual = True
+            scene["ghost"].update_cfg(qs[min(k, len(qs) - 1)][order])
+        else:
+            show = scene["show_targets"].value and msgs.get("joint_target") is not None
+            scene["ghost"].show_visual = show
+            if show:
+                scene["ghost"].update_cfg(msgs["joint_target"]["targets"][order])
         for topic, name in (("object_pose", "object"), ("goal_pose", "goal"), ("sim_object_pose", "sim_object")):
             if msgs.get(topic) is not None:
                 handle = scene[name]
@@ -166,6 +185,26 @@ def status_text(spec, last: dict, rates: dict, stale_s: float, tolerance: float)
     if state is not None and state.get("tripped"):
         lines.insert(0, f"**SAFETY TRIP: {state['tripped']}**\n")
     return "\n".join(lines) + "\n\n" + goal_text(spec, last, tolerance)
+
+
+def add_table(server, spec, prefix: str = "") -> list:
+    """The spec's table boxes: the real lab table's slab (wood) and the black foam pad on it. Returns the handles."""
+    return [server.scene.add_box(f"{prefix}/table/{i}", dimensions=tuple(s), position=tuple(c),
+                                 color=(0.08, 0.08, 0.08) if i > 0 else (0.55, 0.45, 0.35))
+            for i, (c, s) in enumerate(table_boxes(spec))]
+
+
+def draw_home_plan(handles: dict, plan: dict | None) -> None:
+    """The plan's wrist path and the table tops it avoids (red, over the spec's table boxes), or nothing."""
+    for h in handles["boxes"]:
+        h.visible = plan is not None
+    if plan is None:
+        handles["path"].visible = False
+        return
+    wrist = np.asarray(plan["preview_wrist"], dtype=np.float32)
+    if len(wrist) >= 2:
+        handles["path"].points = np.stack([wrist[:-1], wrist[1:]], axis=1)
+        handles["path"].visible = True
 
 
 def success_tolerance(cfg, spec) -> float:

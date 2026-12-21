@@ -31,7 +31,7 @@ from deploy.utils.config import load_config, object_names, repo_path            
 from deploy.utils.link import age, open_publisher, open_subscriber, recv_latest, send               # noqa: E402
 from deploy.utils.observation import NUM_OBS, build_obs                                              # noqa: E402
 from deploy.utils.policy_net import (OBJECT_LOST_BELOW_TABLE, action_to_targets,         # noqa: E402
-                                     load_network, wait_for_inputs, wait_step)
+                                     checkpoint_goal_volume, load_network, wait_for_inputs, wait_step)
 from deploy.utils.robot_model import load_robot_model                                                # noqa: E402
 from deploy.utils.spec import base_to_env, env_to_base, load_spec                                    # noqa: E402
 
@@ -42,6 +42,12 @@ def main() -> None:
     # so they get the first message too
     pub = open_publisher(cfg.bus.policy_port)
     spec = load_spec(repo_path(cfg.spec_path))
+    # TEMPORARY (policy_net.is_env_agent_layout): a checkpoint that carries its own goal volume samples
+    # goals only in it, not in the spec's (which may reach outside what it was trained on)
+    if (vol := checkpoint_goal_volume(repo_path(cfg.policy.config))) is not None:
+        spec["target_volume_mins"], spec["target_volume_maxs"] = vol
+        print(f"[policy] goal volume from the checkpoint's own config: {vol[0].tolist()} .. {vol[1].tolist()} "
+              "(env frame), not the spec's", flush=True)
     model = load_robot_model(spec)
     net = load_network(repo_path(cfg.policy.checkpoint), repo_path(cfg.policy.config), cfg.policy.expl_coef,
                        num_actions=len(spec["joint_names"]))
@@ -81,7 +87,7 @@ def main() -> None:
     net.reset_rnn()                                                    # ... and forget it
 
     near_steps = steps_on_goal = goals_reached = 0
-    stop_reason = "duration"
+    stop_reason = None          # set by every way out of the loop; stays None if it crashes
     print(f"[policy] running for {cfg.run.duration_s} s; Ctrl-C stops", flush=True)
     t_next = time.perf_counter()
     try:
@@ -149,10 +155,13 @@ def main() -> None:
                                     "goal_index": goals_reached})
 
             t_next = wait_step(t_next, dt, step)   # -> 60 Hz
+        else:
+            stop_reason = "duration"
     except KeyboardInterrupt:
         stop_reason = "Ctrl-C"
     finally:
-        # a normal end: tell robot.py (run.on_done=home sends the robot home); not after a trip, stale inputs or Ctrl-C
+        # a normal end: tell robot.py (run.on_done=home sends the robot home); not after a trip, stale inputs,
+        # Ctrl-C or a crash (stop_reason None)
         if stop_reason in ("all rollout goals done", "max_goals", "goal timeout", "object off the table", "duration"):
             for _ in range(5):
                 send(pub, "policy_done", {"t": time.time(), "reason": stop_reason})
@@ -160,7 +169,7 @@ def main() -> None:
             time.sleep(0.2)
         pub.close(linger=0)
 
-    print(f"[policy] stopped ({stop_reason}) after {step * dt:.1f} s, {goals_reached} goals reached", flush=True)
+    print(f"[policy] stopped ({stop_reason or 'error'}) after {step * dt:.1f} s, {goals_reached} goals reached", flush=True)
 
 
 if __name__ == "__main__":

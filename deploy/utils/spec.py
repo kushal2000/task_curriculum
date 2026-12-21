@@ -7,7 +7,7 @@ the json by hand.
     spec["urdf_path"]              # Path of the robot URDF (next to the json)
 
 Frames. "env" is the training env's frame: the robot base sits at robot_root_pos_env (0, 0.8, 0),
-the table top at z = 0.28. Everything on the bus is in the robot base frame; the policy works in
+the table top (the surface objects rest on) at table_top_z_env, its boxes in table_boxes(spec). Everything on the bus is in the robot base frame; the policy works in
 the env frame, so poses go through base_to_env on the way in and env_to_base on the way out.
 """
 
@@ -22,17 +22,25 @@ from .quat import quat_apply, quat_conj, quat_mul
 ARRAY_KEYS = [
     "joint_lower", "joint_upper", "default_q", "stiffness", "damping", "effort_limit",
     "robot_root_pos_env", "robot_root_quat_wxyz", "palm_center_offset", "fingertip_obs_offsets",
-    "keypoint_corners", "fixed_size", "table_pos_env", "table_size",
-    "target_volume_mins", "target_volume_maxs",
+    "keypoint_corners", "fixed_size", "target_volume_mins", "target_volume_maxs",
 ]
+OLD_TABLE_KEYS = ["table_pos_env", "table_size"]   # one centred box: specs exported before table_boxes_env
 
 
 def load_spec(path: Path) -> dict:
     spec = json.loads(Path(path).read_text())
-    for k in ARRAY_KEYS:
+    for k in ARRAY_KEYS + [k for k in OLD_TABLE_KEYS if k in spec]:
         spec[k] = np.asarray(spec[k], dtype=np.float64)
     spec["urdf_path"] = Path(path).parent / spec["robot_urdf"]
     return spec
+
+
+def table_boxes(spec: dict) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The table's collision boxes in the env frame, [(centre, size), ...]: table_boxes_env (the real
+    table: its slab and the foam pad), or an older spec's single table_pos_env / table_size box."""
+    if "table_boxes_env" in spec:
+        return [(np.asarray(b["pos"], float), np.asarray(b["size"], float)) for b in spec["table_boxes_env"]]
+    return [(np.asarray(spec["table_pos_env"], float), np.asarray(spec["table_size"], float))]
 
 
 def base_to_env(spec: dict, pos: np.ndarray, quat_wxyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

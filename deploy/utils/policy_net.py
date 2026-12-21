@@ -40,8 +40,45 @@ def load_network(checkpoint: Path, config: Path, expl_coef: float, num_actions: 
     module_spec = importlib.util.spec_from_file_location("_play_player", path)
     player = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(player)
+    read = player.read_policy_cfg
+
+    def read_either_layout(config_path, device):      # TEMPORARY: see is_env_agent_layout
+        if is_env_agent_layout(config_path):
+            import yaml
+            raw = yaml.safe_load(Path(config_path).read_text())
+            import tempfile
+            with tempfile.TemporaryDirectory() as d:          # agent: read as train:, the file left as it is
+                tmp = Path(d) / "config.yaml"
+                tmp.write_text(yaml.safe_dump({**raw, "train": raw["agent"]}, sort_keys=False))
+                return read(tmp, device)
+        return read(config_path, device)
+
+    player.read_policy_cfg = read_either_layout
     return player.PretrainedPlayer(config_path=config, checkpoint_path=checkpoint, num_envs=1, device="cpu",
                                    num_observations=NUM_OBS, num_actions=num_actions, expl_coef=expl_coef)
+
+
+# TEMPORARY: checkpoints whose saved config is a whole Hydra run config, top-level `env:` + `agent:`
+# (e.g. pretrained_policy/flexiv_wuji_left_realtable_3596400_ep89000, trained with dexrl_st). The deploy
+# was built for the `train:` layout (runs trained from joy_left_train's isaacsimenvs), which is unchanged:
+# for it is_env_agent_layout is False and nothing below applies.
+
+def is_env_agent_layout(config_path: Path) -> bool:
+    """The policy config is a Hydra run config (top-level env: and agent:, no train:)."""
+    import yaml
+    raw = yaml.safe_load(Path(config_path).read_text())
+    return isinstance(raw, dict) and "agent" in raw and "env" in raw and "train" not in raw
+
+
+def checkpoint_goal_volume(config_path: Path) -> tuple[np.ndarray, np.ndarray] | None:
+    """The goal volume (env frame, mins and maxs) the checkpoint was trained with, from its own run config
+    (env.reset.target_volume_*), for the env:/agent: layout; None otherwise (the spec's volume applies)."""
+    if not is_env_agent_layout(config_path):
+        return None
+    import yaml
+    reset = yaml.safe_load(Path(config_path).read_text())["env"]["reset"]
+    return (np.asarray(reset["target_volume_mins"], dtype=np.float64),
+            np.asarray(reset["target_volume_maxs"], dtype=np.float64))
 
 
 def action_to_targets(spec: dict, prev_targets: np.ndarray, action: np.ndarray) -> np.ndarray:
@@ -74,6 +111,8 @@ def wait_for_inputs(sub_state, sub_object, timeout_s: float = 30.0) -> tuple[dic
         new = recv_latest(sub_state)
         if new is not None and new.get("ready"):
             state = new
+        elif new is not None:               # robot.py is up but not ready (e.g. a move home awaiting 'go'): wait on
+            t_end = time.time() + timeout_s
         obj = recv_latest(sub_object) or obj
         time.sleep(0.01)
     return state, obj

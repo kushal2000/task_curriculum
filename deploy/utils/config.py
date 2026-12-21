@@ -40,7 +40,22 @@ def load_config(overrides: list[str] | None = None, path: Path | str | None = No
     cfg = OmegaConf.load(path)
     cfg.config = str(path.relative_to(REPO))
     OmegaConf.set_struct(cfg, True)         # unknown keys -> error
-    return OmegaConf.merge(cfg, OmegaConf.from_dotlist(overrides))
+    cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(overrides))
+    return apply_policy_preset(cfg)
+
+
+def apply_policy_preset(cfg: DictConfig) -> DictConfig:
+    """TEMPORARY: policy.preset=<name> -> policy.checkpoint and policy.config from policy_presets.<name>.
+    A config without policy.preset (or with it null) is returned as it is."""
+    name = OmegaConf.select(cfg, "policy.preset", default=None)
+    if not name:
+        return cfg
+    presets = OmegaConf.select(cfg, "policy_presets", default=None) or {}
+    if name not in presets:
+        raise SystemExit(f"policy.preset={name}: not in policy_presets ({', '.join(presets) or 'none'})")
+    for key, value in presets[name].items():
+        cfg.policy[key] = value
+    return cfg
 
 
 def object_names(cfg: DictConfig) -> list[str]:

@@ -35,6 +35,13 @@ def load_rollout(path: Path, spec: dict) -> dict:
     names = [str(n) for n in d["joint_names"]]
     if names != list(spec["joint_names"]):
         raise SystemExit(f"[openloop] {path}: joint names differ from the spec's")
+    # the rollout must have been recorded on the spec's table (the real table's foam pad): on another
+    # table its object, and so every target, sits at the wrong height
+    import json
+    top = json.loads(str(d["meta"])).get("table_top_env") if "meta" in d.files else None
+    if top is None or abs(float(top) - float(spec["table_top_z_env"])) > 1e-3:
+        raise SystemExit(f"[openloop] {path}: recorded on a {top} table, not the spec's (top z "
+                         f"{float(spec['table_top_z_env']):.3f}, the foam pad): re-record it with checks/record_lift.py")
     dt = float(d["dt"])
     if abs(dt - spec["policy_dt"]) > 1e-6:
         raise SystemExit(f"[openloop] {path}: dt {dt} differs from the spec's policy_dt {spec['policy_dt']}")

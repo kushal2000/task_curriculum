@@ -86,7 +86,7 @@ PY=.venv_deploy/bin/python; D=deploy/simtoolreal; C=config=$D/config.yaml
 ARM="robot.arm=<ROBOT_SN> robot.hand=<HAND_SN>"
 
 # 1. get the robot to home (the training start pose, spec default_q)
-$PY $D/run.py robot.mode=home $ARM             # move there (joint-space line, no table avoidance)
+$PY $D/run.py robot.mode=home $ARM             # move there (planned around the table; shown, then a second 'go')
 $PY $D/run.py robot.mode=free_drive $ARM       # or: move it by hand; prints how far each joint is from home
 
 # 2. perception (FoundationPose env): click 4 corners of a box around the object, then it tracks
@@ -205,9 +205,9 @@ eraser must lie where the sim's did; nothing checks it.
    ```
    Before `go`, run.py prints where the eraser goes (in the robot base frame). The viewer draws the
    sim's eraser in blue and its goal in orange.
-   The sim's eraser lies on the bare table (z 0.28). Measured on Nov 8, the black foam pad there has
-   its top about 3 cm higher (base z ~0.32, the table ~0.29): take it away, or the eraser sits 3 cm
-   higher than the targets expect.
+   The sim's eraser lies on the black foam pad, as on the real table (the left spec's table: the
+   1.5 x 1.0 m lab table, bare top z 0.291, with the 0.57 x 0.39 x 0.036 m pad on it, top z 0.327;
+   origin/joy_left_train PlayFlexivWujiHumanLikeRealTable, measured 2026-12-11). Keep the pad on.
 
 ## Safety (policy and openloop modes)
 

@@ -165,6 +165,12 @@ def track_camera(cfg, pub) -> None:
                 mask, dinfo = detectors[i].detect(depth, K, T_base_cam, planes1[i])
                 if mask is not None:
                     print(f"[perception] {name}: auto-detected mask on first camera ({dinfo})", flush=True)
+                else:
+                    print(f"[perception] {name}: auto-detection found no object on the pad: "
+                          f"{'; '.join(dinfo.get('rejected', [])) or dinfo}", flush=True)
+            elif auto_reg and detectors is not None:
+                print(f"[perception] {name}: auto-detection: no pad found in depth (fewer than 1500 points "
+                      "at the pad's place and height): extrinsics off, or the pad moved", flush=True)
             if mask is None:
                 print(f"[perception] object {i + 1}/{len(names)}: {name}. Click 4 corners of a box around it.",
                       flush=True)
@@ -601,13 +607,17 @@ class PadObjectDetector:
         proud_u8 = cv2.morphologyEx(proud.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
         n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(proud_u8, connectivity=8)
         if n_lbl <= 1:
-            return None, {"n_blobs": 0}
+            return None, {"n_blobs": 0, "rejected": ["nothing 1-7.5 cm above the pad, 1.5 cm inside its edges"]}
+        rejected = []
         for k in np.argsort(-stats[1:, cv2.CC_STAT_AREA]) + 1:
             area = int(stats[k, cv2.CC_STAT_AREA])
             if area < 500 or area > 18000:
+                if area >= 100:
+                    rejected.append(f"{area} px: {'too small' if area < 500 else 'too big'} (500-18000)")
                 continue
             blob = (labels == k)
             if int((blob & tall_dil).sum()) > 25:
+                rejected.append(f"{area} px: touches something taller (hand/arm within 35 cm above the pad)")
                 continue   # touching or under a hand/arm -> reject
             pts_xy = np.c_[xb[blob], yb[blob]]
             c = pts_xy.mean(axis=0)
@@ -621,7 +631,10 @@ class PadObjectDetector:
                 mask = cv2.dilate(blob.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
                 return mask, {"area": area, "L_cm": round(sl * 100, 1), "W_cm": round(sw * 100, 1),
                               "H_cm": round(h95 * 100, 1)}
-        return None, {"n_blobs": n_lbl - 1}
+            rejected.append(f"{area} px: {sl * 100:.1f} x {sw * 100:.1f} x {h95 * 100:.1f} cm (L x W x H), want "
+                            f"L {self.l_min * 100:.1f}-{self.l_max * 100:.1f}, W {self.w_min * 100:.1f}-"
+                            f"{self.w_max * 100:.1f}, H {self.h_min * 100:.1f}-{self.h_max * 100:.1f}")
+        return None, {"n_blobs": n_lbl - 1, "rejected": rejected[:5]}
 
 
 class PoseFuser:

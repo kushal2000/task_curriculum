@@ -83,9 +83,29 @@ def rev_parse(ref: str) -> str:
 
 
 def table_box(ref: str, cfg: dict) -> list[float]:
-    """The table URDF's collision box size [x, y, z], m."""
+    """The table URDF's (first) collision box size [x, y, z], m."""
     return [float(v) for v in ET.fromstring(git_show(ref, cfg["assets"]["table_urdf"]))
             .find(".//collision/geometry/box").get("size").split()]
+
+
+def table_boxes(ref: str, cfg: dict, link_pos_env) -> list[dict]:
+    """Every collision box of the table URDF (one rigid link: e.g. the real table's slab and its foam
+    pad), in the env frame with the link at link_pos_env: [{"pos": centre, "size": [x, y, z]}, ...]."""
+    out = []
+    for col in ET.fromstring(git_show(ref, cfg["assets"]["table_urdf"])).iter("collision"):
+        box, origin = col.find("geometry/box"), col.find("origin")
+        xyz = [0.0, 0.0, 0.0] if origin is None else [float(v) for v in origin.get("xyz", "0 0 0").split()]
+        if origin is not None and any(float(v) for v in origin.get("rpy", "0 0 0").split()):
+            raise ValueError("rotated table boxes are not supported")
+        out.append({"pos": [float(a + b) for a, b in zip(link_pos_env, xyz)],
+                    "size": [float(v) for v in box.get("size").split()]})
+    return out
+
+
+def table_top_offset(ref: str, cfg: dict) -> float:
+    """Height of the table's highest collision surface above its link frame (the training env's
+    table_geometry.urdf_table_top_offset): half the box for a single centred box."""
+    return max(b["pos"][2] + b["size"][2] / 2 for b in table_boxes(ref, cfg, [0.0, 0.0, 0.0]))
 
 
 def spec_fields(ref: str, commit: str, task: str, robot_name: str, spec, cfg: dict, *,
@@ -166,9 +186,8 @@ def spec_fields(ref: str, commit: str, task: str, robot_name: str, spec, cfg: di
         "keypoint_scale": float(rew["keypoint_scale"]),
         "keypoint_offsets_formula": "corner * object_scales * object_base_size * keypoint_scale / 2, in the object frame",
         # --- scene ---
-        "table_size": table_box(ref, cfg),
-        "table_pos_env": list(table_pos_env),
-        "table_top_z_env": float(table_top_z_env),
+        "table_boxes_env": table_boxes(ref, cfg, table_pos_env),   # [{pos, size}]: the slab (+ the foam pad)
+        "table_top_z_env": float(table_top_z_env),                  # the highest surface: where objects rest
         "table_reset_z_range": float(reset["table_reset_z_range"]),
         # --- goals and success (training) ---
         "goal_sampling_type": reset["goal_sampling_type"],

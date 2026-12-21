@@ -1,4 +1,4 @@
-"""Measure where the real eraser lies, for checks/record_lift.py's --x --y --yaw --table_top.
+"""Measure where the real eraser lies, for checks/record_lift.py's --x --y --yaw.
 
 Run perception.py (camera) first, with the eraser lying flat where the lift will start, then:
 
@@ -7,8 +7,8 @@ Run perception.py (camera) first, with the eraser lying flat where the lift will
 It averages FoundationPose's object_pose (the mesh's own frame, robot base frame) over --seconds and
 converts it to what record_lift.py places in the env frame:
   - x, y:      the box centre (the mesh's bounding-box centre, 35 mm from the mesh origin);
-  - table_top: the box centre's z minus half the box's vertical side, i.e. the top of whatever the
-               eraser lies on (table, pad);
+  - table_top: the box centre's z minus half the box's vertical side, i.e. the top of what the eraser
+               lies on: checked against the spec's foam pad top (0.327), where record_lift.py puts it;
   - yaw:       the mesh's long (x) side about env z, in (-180, 180], as FoundationPose sees the mesh
                frame. The box looks the same turned 180 deg, but the mesh frame (and so the policy's
                keypoint order) does not: keep the raw value (Nov 8's rollouts: about 179 deg).
@@ -92,12 +92,16 @@ def main() -> None:
           f"{np.round(cs.mean(axis=0), 4).tolist()}")
     print(f"[measure] env frame: box centre {np.round(centre, 4).tolist()}, yaw {yaw:+.1f} deg, "
           f"tilt from flat {tilt:.1f} deg")
-    print(f"[measure] -> table_top {table_top:.4f} (spec's bare table {spec['table_top_z_env']:.4f}; "
-          f"+{100 * (table_top - spec['table_top_z_env']):.1f} cm)")
+    off = table_top - spec["table_top_z_env"]
+    print(f"[measure] -> table_top {table_top:.4f} (the spec's foam pad top {spec['table_top_z_env']:.4f}; "
+          f"{100 * off:+.1f} cm)")
+    if abs(off) > 0.01:
+        print(f"[measure] WARNING: {100 * off:+.1f} cm off the foam pad's top: is it on the pad, and the "
+              "calibration right? record_lift.py starts the eraser on the pad")
     if tilt > 5.0:
         print(f"[measure] WARNING: {tilt:.1f} deg from flat: record_lift.py starts the box flat "
               "(the 2.8 cm side vertical); check the eraser or the tracking")
-    print(f"\n  --x {centre[0]:.4f} --y {centre[1]:.4f} --yaw {yaw:.1f} --table_top {table_top:.4f}\n")
+    print(f"\n  --x {centre[0]:.4f} --y {centre[1]:.4f} --yaw {yaw:.1f}\n")
 
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
@@ -113,7 +117,7 @@ def main() -> None:
             "mesh_pos_base": p_base.tolist(), "mesh_quat_wxyz_base": q_base.tolist(),
             "box_centre_env": centre.tolist(), "yaw_deg": yaw, "tilt_deg": tilt,
             "table_top_env": table_top, "jitter_mm": jit_mm.tolist(),
-            "record_lift_args": f"--x {centre[0]:.4f} --y {centre[1]:.4f} --yaw {yaw:.1f} --table_top {table_top:.4f}",
+            "record_lift_args": f"--x {centre[0]:.4f} --y {centre[1]:.4f} --yaw {yaw:.1f}",
         }, indent=2))
         print(f"[measure] saved {args.out / 'T_base_obj.npy'} and measured.json")
 
