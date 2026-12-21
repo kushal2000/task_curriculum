@@ -6,8 +6,8 @@ composition pattern — a task YAML file sits between the configclass defaults
 and the Hydra CLI — so this decorator adds that middle layer.
 
 Precedence (lowest → highest):
-    1. CartpoleEnvCfg() defaults (Python)
-    2. cfg/task/Cartpole.yaml overlay (file — optional, via new gym kwarg
+    1. PlayEnvCfg() defaults (Python)
+    2. cfg/task/Play.yaml overlay (file — optional, via new gym kwarg
        `env_cfg_yaml_entry_point`)
     3. Hydra CLI overrides (e.g. `env.scene.num_envs=4096`)
 
@@ -20,7 +20,9 @@ exactly as Isaac Lab's own decorator does.
 from __future__ import annotations
 
 import functools
+import sys
 from collections.abc import Callable
+from pathlib import Path
 
 import gymnasium as gym
 import hydra
@@ -36,16 +38,27 @@ from isaaclab.utils import replace_slices_with_strings, replace_strings_with_sli
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
 
 
+#: Every log, checkpoint and eval result goes under here, in one folder per group:
+#: ``rl_training`` and ``tests`` (train.py --log_group) and ``eval/<tool>``.
+TRAIN_DIR = Path(__file__).resolve().parents[2] / "train_dir"
+
+
+def run_dir(group: str) -> str:
+    """This process's Hydra run dir: ``train_dir/<group>/<date>/<time>``."""
+    return str(TRAIN_DIR / group / "${now:%Y-%m-%d}" / "${now:%H-%M-%S}")
+
+
 def hydra_task_config_with_yaml(
     task_name: str,
     agent_cfg_entry_point: str,
     yaml_entry_point: str = "env_cfg_yaml_entry_point",
+    log_group: str = "rl_training",
 ) -> Callable:
     """Like `isaaclab_tasks.utils.hydra.hydra_task_config`, but layers a task YAML
     overlay on top of the configclass defaults before Hydra CLI merging.
 
     Args:
-        task_name: Gym task id (e.g. ``"Isaacsimenvs-Cartpole-Direct-v0"``). A colon-separated
+        task_name: Gym task id (e.g. ``"Isaacsimenvs-PlayFlexivRightWuji-Direct-v0"``). A colon-separated
             prefix is stripped to match Isaac Lab's convention.
         agent_cfg_entry_point: Key in ``gym.register(..., kwargs=...)`` whose value
             is the agent (rl_games) config entry point. Typically
@@ -53,6 +66,8 @@ def hydra_task_config_with_yaml(
         yaml_entry_point: Key in the task's gym kwargs pointing to the task YAML
             overlay. If absent from the registered kwargs, no overlay is applied
             and behavior matches Isaac Lab's stock decorator.
+        log_group: Folder under ``train_dir/`` for this run's Hydra dir (``run_dir``), unless the
+            command line sets ``hydra.run.dir``.
     """
 
     def decorator(func):
@@ -87,6 +102,9 @@ def hydra_task_config_with_yaml(
             cfg_dict = {"env": env_cfg_dict, "agent": agent_cfg_dict}
             cfg_dict = replace_slices_with_strings(cfg_dict)
             ConfigStore.instance().store(name=short_name, node=cfg_dict)
+
+            if not any(a.startswith("hydra.run.dir=") for a in sys.argv[1:]):
+                sys.argv.append(f"hydra.run.dir={run_dir(log_group)}")
 
             @hydra.main(config_path=None, config_name=short_name, version_base="1.3")
             def hydra_main(

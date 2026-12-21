@@ -3,7 +3,7 @@
 # and xmllint pretty-print over URDFs.
 set -e
 
-PKGS="isaacsimenvs tests"
+PKGS="isaacsimenvs"
 
 for target in $PKGS; do
   echo "Ruff: $target"
@@ -12,10 +12,8 @@ for target in $PKGS; do
 done
 
 echo "xmllint: assets/**/*.urdf"
-# g1_wuji2_description and flexiv_wuji are fetched verbatim from upstream (scripts/*/fetch_assets.sh);
-# leave them be.
-find assets -name "*.urdf" -type f -not -path "assets/g1_wuji2_description/*" \
-  -not -path "assets/flexiv_wuji/*" \
+# The robot URDFs follow the vendor layout; leave them be.
+find assets -name "*.urdf" -type f -not -path "assets/flexiv_wuji/*" \
   -exec xmllint --format "{}" --output "{}" \;
 
 echo "✅ Formatting complete."

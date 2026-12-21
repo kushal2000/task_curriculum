@@ -1,6 +1,6 @@
 """Play trained Play-family policies live in Isaac Sim and watch them in viser.
 
-Pick a run (and checkpoint) from ``outputs/``, and the objects it is tested on: the env is built
+Pick a run (and checkpoint) from ``train_dir/rl_training/`` or ``train_dir/tests/``, and the objects it is tested on: the env is built
 with the run's own config, one env per object, all stepped together. Objects come from training's
 12 size distributions over the 6 handle-head types, ``--num_assets_per_type`` (default 1) from
 each, so 12 envs by default. They are fresh seed-42 samples from those distributions; only at the
@@ -42,8 +42,8 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-OUTPUTS = REPO / "outputs"
-# isaacsim-kernel pins websockets==12.0 and viser needs >=13.1. scripts/install_isaacsim.sh
+TRAINING_DIRS = (REPO / "train_dir" / "rl_training", REPO / "train_dir" / "tests")
+# isaacsim-kernel pins websockets==12.0 and viser needs >=13.1. docs/isaacsim_installation.md
 # installs a newer one here, outside the training venv; it must be first on the path before Kit
 # or viser import websockets.
 _WEBSOCKETS = REPO / "third_party" / "viser_websockets"
@@ -64,7 +64,7 @@ SAPG_MAX_COEF = 50.0
 
 
 class Run:
-    """One training run: ``outputs/<date>/<time>/0_<name>/nn/*.pth`` plus its Hydra config."""
+    """One training run: ``train_dir/<group>/<date>/<time>/0_<name>/nn/*.pth`` plus its Hydra config."""
 
     def __init__(self, run_dir: Path) -> None:
         from omegaconf import OmegaConf
@@ -77,7 +77,7 @@ class Run:
         env = self.config["env"]
         self.robot = env.get("robot")
         self.task = TASK_FOR.get(self.robot)  # None: a robot this repo no longer has
-        # Two jobs started in the same second share one outputs/<date>/<time>/ and so one
+        # Two jobs started in the same second share one <date>/<time>/ and so one
         # .hydra/config.yaml. The Slurm log's
         # "[train] robot=... task=..." line is per job, so it decides; on disagreement the saved
         # env config is another run's and is not used.
@@ -114,7 +114,7 @@ class Run:
 
 def find_runs() -> list[Run]:
     runs = []
-    for nn in sorted(OUTPUTS.glob("*/*/0_*/nn")):
+    for nn in sorted(n for d in TRAINING_DIRS for n in d.glob("*/*/0_*/nn")):
         if any(nn.glob("*.pth")) and (nn.parent.parent / ".hydra" / "config.yaml").is_file():
             try:
                 runs.append(Run(nn.parent))
@@ -170,7 +170,7 @@ def main() -> None:
     run, checkpoint = resolve_run(args.run, runs)
     if run.task is None:
         raise SystemExit(f"{run.name}: no task for robot {run.robot!r}; it has {sorted(TASK_FOR)}")
-    if all(r.dir != run.dir for r in runs):  # --run outside outputs/ (e.g. runs/<base>/<job>/0_<name>)
+    if all(r.dir != run.dir for r in runs):  # --run outside train_dir/
         runs.insert(0, run)
     siblings = [r for r in runs if r.task == run.task]
     playable = [r for r in runs if r.task is not None]
@@ -201,7 +201,7 @@ def main() -> None:
 
     sys.argv = [sys.argv[0]]
 
-    @hydra_task_config_with_yaml(run.task, "")
+    @hydra_task_config_with_yaml(run.task, "", log_group="eval/viser_play")
     def _run(env_cfg, agent_cfg) -> None:
         if run.config_is_own:
             saved_env = dict(run.config["env"])

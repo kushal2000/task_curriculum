@@ -16,7 +16,7 @@ Pipeline:
 
 CLI shape:
     python isaacsimenvs/train.py \
-        --task Isaacsimenvs-Play-Direct-v0 \
+        --task Isaacsimenvs-PlayFlexivRightWuji-Direct-v0 \
         --agent rl_games_sapg_cfg_entry_point \   # or rl_games_cfg_entry_point
         --headless --capture_viewer \
         --wandb_activate --wandb_project X --wandb_name Y \
@@ -24,6 +24,9 @@ CLI shape:
         agent.params.config.max_epochs=200 \
         agent.params.config.minibatch_size=16384 \
         agent.params.seed=42
+
+Logs, checkpoints and viewers go to train_dir/rl_training/<date>/<time>/ (--log_group tests:
+train_dir/tests/, for smoke runs).
 """
 
 from __future__ import annotations
@@ -33,29 +36,6 @@ from datetime import timedelta
 import math
 import os
 import sys
-
-# Which interactive-viewer wrapper a task needs. Both render into the same three.js page
-# (utils/interactive_viewer/index.template.html) and log it with wandb.Html; they differ
-# only in what geometry they hand the browser.
-#
-#   Play               the Flexiv + Wuji robot, whose STL meshes the browser must fetch
-#                      from GitHub raw (hence --capture_viewer_github_raw_base)
-#   MultiLinkCartpole  primitives only, so the URDF is embedded and the page needs no
-#                      network at all
-#
-# Matched by substring so the registered task ids stay the single source of truth.
-_POSE_VIEWERS = {
-    "MultiLinkCartpole": "isaacsimenvs.tasks.multilink_cartpole.pose_viewer:CartpolePoseViewerWrapper",
-    "Play": "isaacsimenvs.tasks.play.pose_viewer:PlayPoseViewerWrapper",
-}
-
-
-def _pose_viewer_target(task_id: str) -> str | None:
-    for name, target in _POSE_VIEWERS.items():
-        if name in task_id:
-            return target
-    return None
-
 
 def _arm_hang_watchdog() -> None:
     """Dump every thread's Python stack if the process stops making progress.
@@ -89,12 +69,18 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Train isaacsimenvs task via rl_games.")
     # --- Task/agent selection ---
-    parser.add_argument("--task", required=True, help="Gym task id, e.g. Isaacsimenvs-Cartpole-Direct-v0")
+    parser.add_argument("--task", required=True, help="Gym task id, e.g. Isaacsimenvs-PlayFlexivRightWuji-Direct-v0")
     parser.add_argument(
         "--agent",
         default="rl_games_cfg_entry_point",
         help="Key in gym.register kwargs for the rl_games YAML. "
         "Use rl_games_sapg_cfg_entry_point for SAPG.",
+    )
+    parser.add_argument(
+        "--log_group",
+        choices=("rl_training", "tests"),
+        default="rl_training",
+        help="train_dir/<group>/<date>/<time>/ holds this run: tests for smoke runs.",
     )
     # --- Runtime toggles ---
     parser.add_argument("--test", action="store_true", help="Run inference (player) instead of training")
@@ -175,7 +161,7 @@ def main() -> None:
         register_rlgames_env,
     )
 
-    @hydra_task_config_with_yaml(args_cli.task, args_cli.agent)
+    @hydra_task_config_with_yaml(args_cli.task, args_cli.agent, log_group=args_cli.log_group)
     def run(env_cfg, agent_cfg: dict) -> None:
         hydra_run_dir = HydraConfig.get().runtime.output_dir
 
@@ -256,37 +242,18 @@ def main() -> None:
         if args_cli.capture_viewer and is_main_rank:
             from pathlib import Path
 
-            target = _pose_viewer_target(args_cli.task)
-            if target is None:
-                print(
-                    f"[train] --capture_viewer ignored: no viewer registered for "
-                    f"{args_cli.task} (see _POSE_VIEWERS in train.py).",
-                    flush=True,
-                )
-            else:
-                module_name, _, class_name = target.partition(":")
-                import importlib
+            from isaacsimenvs.tasks.play.pose_viewer import PlayPoseViewerWrapper
 
-                viewer_cls = getattr(importlib.import_module(module_name), class_name)
-                viewer_kwargs = dict(
-                    output_dir=Path(hydra_run_dir) / "interactive_viewer",
-                    capture_len=args_cli.capture_viewer_len,
-                    capture_interval=args_cli.capture_viewer_interval,
-                    env_id=args_cli.capture_viewer_env_id,
-                    wandb_key=args_cli.capture_viewer_wandb_key,
-                )
-                # Only viewers that fetch meshes over the network take these; the cartpole's
-                # URDF is primitives and gets embedded, so it accepts neither.
-                #
-                # Decided by inspecting the signature, so a new viewer needs no entry here.
-                import inspect
-
-                accepted = inspect.signature(viewer_cls.__init__).parameters
-                if "github_raw_base" in accepted:
-                    viewer_kwargs["github_raw_base"] = args_cli.capture_viewer_github_raw_base
-                if "url_check" in accepted:
-                    viewer_kwargs["url_check"] = args_cli.capture_viewer_url_check
-                env = viewer_cls(env, **viewer_kwargs)
+            env = PlayPoseViewerWrapper(
+                env,
+                output_dir=Path(hydra_run_dir) / "interactive_viewer",
+                capture_len=args_cli.capture_viewer_len,
+                capture_interval=args_cli.capture_viewer_interval,
+                env_id=args_cli.capture_viewer_env_id,
+                wandb_key=args_cli.capture_viewer_wandb_key,
+                github_raw_base=args_cli.capture_viewer_github_raw_base,
+                url_check=args_cli.capture_viewer_url_check,
+            )
 
         # Clip bounds live in the rl_games YAML (params.env.*). Default to
         # +inf if absent so a task without clip YAML just runs unbounded —
@@ -301,6 +268,8 @@ def main() -> None:
         )
 
         observers = [EnvStatsAlgoObserver()]
+        # wandb's local files go in the run dir too, not ./wandb.
+        os.environ.setdefault("WANDB_DIR", hydra_run_dir)
         if args_cli.wandb_activate and is_main_rank:
             from isaacsimenvs.utils.wandb_utils import WandbAlgoObserver
 

@@ -33,9 +33,11 @@ The env and agent config come from the run's saved ``.hydra/config.yaml`` (as ``
 Keys the saved config has but this checkout's config classes do not (e.g. dexrl_st's
 ``reset.reset_arm_offset_*``) are dropped and listed; with randomization off they would not apply.
 
-    python isaacsimenvs/eval/dextoolbench.py --run_dir runs/<base>/<job>/0_<name> \\
+    python isaacsimenvs/eval/dextoolbench.py --run_dir train_dir/rl_training/<date>/<time>/0_<name> \\
         [--checkpoint <.pth>] --object_category hammer --object_name claw_hammer \\
-        --task_name swing_down --num_episodes 10 --output_dir <dir>
+        --task_name swing_down --num_episodes 10
+
+``eval.json`` goes to train_dir/eval/dextoolbench/<date>/<time>/ unless ``--output_dir`` is given.
 """
 
 from __future__ import annotations
@@ -60,13 +62,13 @@ TRAJECTORIES = REPO / "assets" / "dextoolbench" / "trajectories"
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--run_dir", required=True, help="runs/<base>/<job>/0_<name> (has nn/ and ../.hydra)")
+    p.add_argument("--run_dir", required=True, help="<run>/0_<name> (has nn/ and ../.hydra)")
     p.add_argument("--checkpoint", default=None, help="a .pth; default the run's newest periodic one")
     p.add_argument("--object_category", required=True)
     p.add_argument("--object_name", required=True)
     p.add_argument("--task_name", required=True)
     p.add_argument("--num_episodes", type=int, default=10)
-    p.add_argument("--output_dir", default=None)
+    p.add_argument("--output_dir", default=None, help="default: this run's train_dir/eval dir")
     p.add_argument("--sapg_block", type=int, default=None,
                    help="SAPG exploration block; default the last (coefficient 0, task reward only)")
     p.add_argument("--rl_device", default="cuda:0")
@@ -135,7 +137,7 @@ def main() -> None:
     traj = json.loads(traj_path.read_text())
     n_goals = len(traj["goals"])
 
-    @hydra_task_config_with_yaml(run.task, "")
+    @hydra_task_config_with_yaml(run.task, "", log_group="eval/dextoolbench")
     def _run(env_cfg, _agent_cfg) -> None:
         saved_env = dict(run.config["env"])
         for key in ("observation_space", "state_space", "action_space", "num_observations",
@@ -250,11 +252,12 @@ def main() -> None:
         }
         print(f"[dextoolbench] DONE avg_goal_pct={result['avg_goal_pct']:.1f} "
               f"avg_time_sec={result['avg_time_sec']:.1f}", flush=True)
-        if args.output_dir:
-            out = Path(args.output_dir)
-            out.mkdir(parents=True, exist_ok=True)
-            (out / "eval.json").write_text(json.dumps(result, indent=4))
-            print(f"[dextoolbench] wrote {out / 'eval.json'}", flush=True)
+        from hydra.core.hydra_config import HydraConfig
+
+        out = Path(args.output_dir or HydraConfig.get().runtime.output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "eval.json").write_text(json.dumps(result, indent=4))
+        print(f"[dextoolbench] wrote {out / 'eval.json'}", flush=True)
 
     _run()
 

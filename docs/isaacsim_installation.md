@@ -1,6 +1,6 @@
 # Isaac Sim (Isaac Lab) installation
 
-`task_curriculum` runs in Isaac Sim via Isaac Lab. It requires **Python 3.11** (Isaac Sim 5.x / Isaac Lab 2.3.x requirement) and lives in a dedicated venv at `.venv_isaacsim/`.
+`realworld_rl` runs in Isaac Sim via Isaac Lab. It requires **Python 3.11** (Isaac Sim 5.x / Isaac Lab 2.3.x requirement) and lives in a dedicated venv at `.venv_isaacsim/`.
 
 ## Prerequisites
 
@@ -23,7 +23,7 @@ uv pip install --python .venv_isaacsim/bin/python -e ./rl_games/
 # Inference / tooling deps
 uv pip install --python .venv_isaacsim/bin/python \
   omegaconf hydra-core "gym==0.23.1" scipy numpy yourdfpy trimesh viser \
-  requests tqdm tyro huggingface_hub "imageio[ffmpeg]" wandb termcolor
+  requests tqdm tyro huggingface_hub "imageio[ffmpeg]" wandb termcolor tensorboard pyyaml
 
 # Isaac Lab + Isaac Sim (~15 GB download; first launch builds RTX shaders, ~2-5 min)
 uv pip install --python .venv_isaacsim/bin/python \
@@ -32,6 +32,10 @@ uv pip install --python .venv_isaacsim/bin/python \
 # typing_extensions fix: install AFTER isaaclab so it wins the resolution
 # (tyro CLIs need NoExtraItems from typing_extensions>=4.13; isaaclab pulls 4.12.2).
 uv pip install --python .venv_isaacsim/bin/python "typing_extensions>=4.13"
+
+# websockets for viser_play, outside the venv: isaacsim-kernel pins websockets==12.0 and viser
+# needs >=13.1; isaacsimenvs/eval/viser_play.py puts this directory first on sys.path.
+uv pip install --python .venv_isaacsim/bin/python --target third_party/viser_websockets "websockets==16.0"
 
 # Register the repo-local package (isaacsimenvs)
 uv pip install --python .venv_isaacsim/bin/python -e . --no-deps

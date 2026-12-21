@@ -1,7 +1,7 @@
 # Play rl_games SAPG config — LSTM Asymmetric SAPG (DEFAULT train cfg).
 #
 # SAPG is not a separate algorithm in our vendored rl_games fork — it's PPO
-# with a flag overlay on a2c_common.py (matches CartpoleSAPG.yaml pattern).
+# with a flag overlay on a2c_common.py.
 # Activates via:
 #   use_others_experience=lf, expl_type=mixed_expl_learn_param,
 #   expl_coef_block_size, expl_reward_coef_scale, fixed_sigma=coef_cond.

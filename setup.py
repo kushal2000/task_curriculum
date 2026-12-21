@@ -20,11 +20,8 @@ setup(
     version="0.1.0",
     author="Kushal Kedia",
     author_email="kk837@cornell.edu",
-    description=(
-        "Does curriculum learning beat from-scratch RL? Two difficulty-parameterised "
-        "Isaac Sim environments and the scaffolding to A/B it."
-    ),
-    keywords=["robotics", "rl", "curriculum", "isaac-sim", "manipulation"],
+    description="Play pretraining on a Flexiv Rizon 4s with a Wuji Hand 2, in Isaac Sim.",
+    keywords=["robotics", "rl", "isaac-sim", "manipulation"],
     include_package_data=True,
     python_requires=">=3.10",
     install_requires=INSTALL_REQUIRES,

@@ -2,7 +2,7 @@
 
 The cheapest thing that can fail after an edit is registration — a typo in an entry point
 or a config path only shows up once `isaacsimenvs` is imported, and that import needs a
-booted Kit, so `pytest tests/` cannot catch it. This is that check, and it takes about a
+booted Kit. This is that check, and it takes about a
 minute rather than a training run.
 
     export OMNI_KIT_ACCEPT_EULA=YES
@@ -19,7 +19,6 @@ import os
 import sys
 
 EXPECTED_TASKS = (
-    "Isaacsimenvs-MultiLinkCartpole-Direct-v0",
     "Isaacsimenvs-PlayFlexivLeftWuji-Direct-v0",
     "Isaacsimenvs-PlayFlexivRightWuji-Direct-v0",
 )

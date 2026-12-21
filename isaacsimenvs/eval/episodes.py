@@ -17,6 +17,8 @@ would be dragged toward the failures.
 Everything that defines the protocol is a flag with a recorded default, and every run writes the
 resolved values into its JSON, so two numbers produced by this file are comparable by
 construction.
+
+The JSON goes to train_dir/eval/episodes/<date>/<time>/episodes.json unless --out is given.
 """
 
 from __future__ import annotations
@@ -114,7 +116,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--rl_device", default="cuda:0")
     parser.add_argument("--sim_device", default="cuda:0")
-    parser.add_argument("--out", default=None, help="JSON output path.")
+    parser.add_argument(
+        "--out", default=None, help="JSON output path (default: episodes.json in this run's train_dir/eval dir)."
+    )
     AppLauncher.add_app_launcher_args(parser)
     args_cli, hydra_args = parser.parse_known_args()
     sys.argv = [sys.argv[0]] + hydra_args
@@ -128,7 +132,7 @@ def main() -> None:
     from isaacsimenvs.eval.player import PretrainedPlayer
     from isaacsimenvs.utils.hydra_utils import hydra_task_config_with_yaml
 
-    @hydra_task_config_with_yaml(args_cli.task, "")
+    @hydra_task_config_with_yaml(args_cli.task, "", log_group="eval/episodes")
     def run(env_cfg, agent_cfg) -> None:
         env_cfg.scene.num_envs = args_cli.num_envs
         env_cfg.assets.num_assets_per_type = args_cli.num_assets_per_type
@@ -278,11 +282,12 @@ def main() -> None:
             )
         print("=" * 72 + "\n")
 
-        if args_cli.out:
-            out = Path(args_cli.out)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(result, indent=2))
-            print(f"[episodes] wrote {out}")
+        from hydra.core.hydra_config import HydraConfig
+
+        out = Path(args_cli.out or Path(HydraConfig.get().runtime.output_dir) / "episodes.json")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(result, indent=2))
+        print(f"[episodes] wrote {out}")
 
         env.close()
 

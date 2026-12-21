@@ -7,8 +7,6 @@ checkpoint under ``env_state``, and hands it back through ``set_env_state`` on r
 ``rlgames_utils.register_rlgames_env`` routes those two calls to ``PlayEnv``, which calls these.
 Without them every resumed chunk of a run restarted at ``termination.success_tolerance`` (0.075)
 with its step counter at 0.
-
-Kit-free and torch-free, so tests/test_curriculum_state.py loads it straight off disk.
 """
 
 from __future__ import annotations
