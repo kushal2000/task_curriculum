@@ -1,9 +1,7 @@
 """The table's collision boxes, read from its URDF (stdlib only, so tests load it without Isaac Lab).
 
-Play's table is one rigid link. It used to be a single box with the link frame at the box centre.
-The real Flexiv table (assets/urdf/table_real_flexiv_foam.urdf) is two boxes in that link, the
-table slab and the foam pad on it, each with its own ``<origin>``. Goal clearance needs the height
-of the highest collision surface above the link frame, which these helpers compute either way.
+Play's table (assets/flexiv_wuji/table.urdf) is one rigid link of collision boxes, each with an optional
+``<origin>``. Goal clearance and the spawn height need the highest collision surface above the link frame.
 """
 
 from __future__ import annotations

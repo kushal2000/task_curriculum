@@ -20,9 +20,8 @@ CLI shape:
         --agent rl_games_sapg_cfg_entry_point \   # or rl_games_cfg_entry_point
         --headless --capture_viewer \
         --wandb_activate --wandb_project X --wandb_name Y \
-        env.scene.num_envs=4096 \
+        env.scene.num_envs=6144 \
         agent.params.config.max_epochs=200 \
-        agent.params.config.minibatch_size=16384 \
         agent.params.seed=42
 
 Logs, checkpoints and viewers go to train_dir/rl_training/<date>_<exp_name>/<time>/ (--log_group

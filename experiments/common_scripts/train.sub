@@ -24,7 +24,7 @@
 #   ROBOT      right | left                       (default right)
 #   OBS        keypoints | pointcloud              (default keypoints; env.obs.mode)
 #   NAME       the run's exp name: train_dir/rl_training/<date>_<NAME>_s<seed>/<time>/ (default play_<robot>_<obs>)
-#   ENVS       envs (default 24576); SAPG's 6 blocks of ENVS/6, 4 minibatches of ENVS x 4
+#   ENVS       envs, a multiple of 6 (default 24576); the batch sizes follow (cfg/train/PlaySAPG.yaml)
 #   SEED       default array index + 1
 #   CKPT       start from this checkpoint; LOAD_MODE weights (default) | resume
 #   WANDB      1 (default) | 0; project $WANDB_PROJECT (default realworld_rl)
@@ -41,8 +41,7 @@ if [ "${SMOKE:-0}" = 1 ]; then
     ENVS=384; WANDB="${WANDB:-0}"
     ARGS+=(--log_group tests env.assets.num_assets_per_type=1 agent.params.config.max_epochs=2)
 fi
-ARGS+=(env.scene.num_envs="$ENVS" agent.params.config.expl_coef_block_size=$(( ENVS / 6 ))
-       agent.params.config.minibatch_size=$(( ENVS * 4 )) agent.params.config.central_value_config.minibatch_size=$(( ENVS * 4 )))
+ARGS+=(env.scene.num_envs="$ENVS")
 [ -n "${CKPT:-}" ] && ARGS+=(--checkpoint "$CKPT" --checkpoint_load_mode "${LOAD_MODE:-weights}")
 [ "${WANDB:-1}" = 1 ] && ARGS+=(--wandb_activate --wandb_project "${WANDB_PROJECT:-realworld_rl}" --wandb_name "$NAME"
                                 --wandb_tags "$OBS" "${ROBOT:-right}" "s$SEED" "job:$JOB")

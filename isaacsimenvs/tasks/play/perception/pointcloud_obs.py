@@ -15,7 +15,7 @@
 * the goal distance: the two-sided surface distance (``object_surface``), which success and the
   keypoint reward term read in place of the keypoint distance.
 
-Every point is ``(xyz - origin) * scale`` with xyz in the robot base frame (``PointCloudCfg``).
+Every point is ``(xyz - origin) * scale`` with xyz in the robot base frame (``obs.pointcloud`` in Play.yaml).
 """
 
 from __future__ import annotations

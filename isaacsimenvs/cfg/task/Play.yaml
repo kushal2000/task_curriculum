@@ -1,30 +1,31 @@
-# Play on the Flexiv Rizon 4s + Wuji Hand 2. Both hands' tasks read this file; the task id picks the
-# robot (assets/flexiv_wuji/<robot>.{urdf,yaml}).
+# Play: reach a sequence of goal poses with a procedural tool, on the Flexiv Rizon 4s + Wuji Hand 2.
 #
-# The table is the real lab table and its foam pad, measured on 2026-12-11 with both D415 cameras.
-# In the robot base frame, with the base at env (0, 0.8, 0):
-#   * table: 1.5 x 1.0 m, x -0.75..0.75, y -1.31..-0.31, bare top at z 0.291
-#   * foam pad on it: 0.57 x 0.39 x 0.036 m, centred at (0.018, -0.512), top at z 0.327
+# The ONLY place the task's settings live. play_env_cfg.py turns this file into the env config: the
+# Isaac Lab sections (sim, viewer, scene) and top-level fields into Isaac Lab's own config classes, the
+# rest into plain attribute sections (cfg.reward.keypoint_scale). Override any key from the command
+# line: env.scene.num_envs=6144, env.obs.mode=pointcloud.
+#
+# The robot is not set here: the task id picks it (Isaacsimenvs-PlayFlexiv{Left,Right}Wuji-Direct-v0 ->
+# assets/flexiv_wuji/flexiv_{left,right}_wuji.{urdf,yaml}).
+#
+# The table is the black foam pad on the real lab table: 0.57 x 0.39 x 0.036 m, centred at
+# (0.018, -0.512) in the robot base frame (both D415 cameras, 2026-12-11), top at z 0.327. The robot
+# base sits at env (0, 0.8, 0).
+
+robot_self_collision: true        # minus RobotSpec.self_collision_filter (adjacent links)
+decimation: 2                     # physics steps per policy step: 60 Hz policy, 120 Hz physics
+episode_length_s: 10.0            # 600 policy steps without reaching a goal (one restarts the count)
+action_space: 27                  # 7 arm + 20 hand joint targets
 
 # -----------------------------------------------------------------------------
-# DirectRLEnvCfg top-level required fields
-# -----------------------------------------------------------------------------
-decimation: 2
-episode_length_s: 10.0
-action_space: 27
-# observation_space / state_space are computed in PlayEnv.__init__ from
-# obs.obs_list / obs.state_list (see Phase D). Configclass defaults (140/140)
-# act only as transient placeholders before __init__ overwrites them.
-
-# -----------------------------------------------------------------------------
-# 1) sim — SimulationCfg (60 Hz policy control, 120 Hz physics)
+# Isaac Lab: simulation, scene grid, render camera
 # -----------------------------------------------------------------------------
 sim:
-  dt: 0.00833333333   # 1/120
+  dt: 0.008333333333333333        # 1/120
   render_interval: 2
   gravity: [0.0, 0.0, -9.81]
   physx:
-    solver_type: 1                     # 1 = TGS (matches legacy)
+    solver_type: 1                # TGS
     min_position_iteration_count: 8
     max_position_iteration_count: 8
     min_velocity_iteration_count: 0
@@ -32,42 +33,54 @@ sim:
     bounce_threshold_velocity: 0.2
     friction_offset_threshold: 0.04
     friction_correlation_distance: 0.025
+    # Contact patches summed over all envs. Isaac Lab's default (163840) overflows at 24576 envs
+    # (180k needed with self-collision off, 355k+ with it on) and PhysX silently drops the rest.
+    gpu_max_rigid_patch_count: 2097152
 
-# -----------------------------------------------------------------------------
-# 2) scene — plain InteractiveSceneCfg (Isaac Lab rejects unknown scene fields,
-#    so asset metadata lives under `assets:` below).
-# -----------------------------------------------------------------------------
 scene:
-  num_envs: 8192
-  env_spacing: 2.0      # the 1.0 m deep table must clear the robot base one env row behind
-  # Both must be false for MultiUsdFileCfg to spawn per-env distinct
-  # handle_head USDs: replicate_physics=false makes PhysX parse each env
-  # as its own subtree; clone_in_fabric=false makes the cloner land env
-  # prims in the USD stage (not just Fabric), so the multi-asset
-  # spawner's find_matching_prim_paths sees env_1..env_{N-1}.
+  num_envs: 24576                # a multiple of 6 (SAPG blocks)
+  env_spacing: 2.0
+  # Every env holds a different tool (MultiUsdFileCfg), which needs both off: PhysX parses each env as
+  # its own subtree, and the cloner writes env prims to USD (the multi-asset spawner only sees USD).
   replicate_physics: false
   clone_in_fabric: false
 
+viewer:                           # the camera of render("rgb_array") (train.py --capture_video)
+  eye: [0.5, -1.5, 1.2]
+  lookat: [0.0, 0.4, 0.5]
+  resolution: [640, 480]
+
 # -----------------------------------------------------------------------------
-# 3) assets — table, objects, procedural-generation knobs, static per-material frictions
+# assets: table, tools, frictions
 # -----------------------------------------------------------------------------
 assets:
-  table_urdf: "assets/urdf/table_real_flexiv_foam.urdf"   # the table slab + the foam pad, one rigid link
+  table_urdf: assets/flexiv_wuji/table.urdf   # the foam pad on the lab table, one box
 
-  object_name: "handle_head_primitives"
-  handle_head_types: ["hammer", "screwdriver", "marker", "spatula", "eraser", "brush"]
+  # The procedural tool pool (utils/generate_objects.py): num_assets_per_type per size distribution of
+  # each type, shuffled so env i gets pool[i % len(pool)].
+  object_name: handle_head_primitives
+  handle_head_types: [hammer, screwdriver, marker, spatula, eraser, brush]
   num_assets_per_type: 100
+  shuffle_assets: true
+  # DexToolBench (eval/dextoolbench.py): one scanned tool in every env instead of the pool, with its
+  # policy-facing scale (metric grasp bbox x 25).
+  object_urdf: ""
+  object_scale: null
 
+  # Static per-material frictions, set once at scene creation.
   modify_asset_frictions: true
   robot_friction: 0.5
   finger_tip_friction: 1.5
   object_friction: 0.5
-  table_friction: 0.5
 
 # -----------------------------------------------------------------------------
-# 3) obs — asymmetric actor-critic obs layout
+# obs: what the actor and the critic see
 # -----------------------------------------------------------------------------
 obs:
+  # keypoints: the tool as 4 keypoints (obs_list). pointcloud: the tool as the two depth cameras'
+  # cloud + clean goal points (obs.pointcloud below); success and the keypoint reward then read the
+  # tool's symmetry-invariant surface distance instead of the keypoint distance.
+  mode: keypoints
   state_list: [joint_pos, joint_vel, prev_action_targets, palm_pos, palm_rot, palm_vel,
                object_rot, object_vel, fingertip_pos_rel_palm, keypoints_rel_palm,
                keypoints_rel_goal, object_scales, closest_keypoint_max_dist,
@@ -76,13 +89,54 @@ obs:
              object_rot, fingertip_pos_rel_palm, keypoints_rel_palm,
              keypoints_rel_goal, object_scales]
   clamp_abs_observations: 10.0
-  # keypoints | pointcloud. pointcloud: the tool seen by the two depth cameras (obs.pointcloud,
-  # PointCloudCfg in play_env_cfg.py: cloud sizes, camera errors, crop box, its own goal volume), and
-  # success / the keypoint reward on the tool's symmetry-invariant surface distance instead.
-  mode: keypoints
+
+  # mode=pointcloud. The actor reads [proprio | live cloud | goal cloud | mask]: the obs_list fields that
+  # are not the tool's, the cameras' cloud of the tool, clean points on the whole tool at the goal pose,
+  # and which slots hold a point. One PointNet per cloud (utils/pc_network.py). The critic reads
+  # state_list without the tool's keypoint fields, plus clean clouds of the tool and the goal.
+  # Points are (xyz - origin) * scale, robot base frame. Code: tasks/play/perception/.
+  pointcloud:
+    n_points: 64                  # live points per step
+    n_goal: 64                    # goal points, redrawn every step
+    n_critic: 64                  # points per critic cloud (the same points every step)
+    n_object_cand: 768            # tool surface candidates per step before the camera model
+    n_score: 256                  # surface samples the goal distance is scored on
+    tool_only: true               # keep only the tool's points (as after segmentation); the robot still occludes
+    visibility: true              # false: no camera model, n_points clean samples on the whole tool
+    use_warp: true                # visibility test as fused Warp kernels (same result as torch, faster)
+
+    cameras: [left_camera_nov7, right_camera_nov30]   # by name in the robot YAML's cameras:
+    fov_h_deg: 65.0               # RealSense D415 depth field of view
+    fov_v_deg: 40.0
+    img_w: 208                    # visibility depth image width (~6 mm a pixel at 1 m)
+    depth_tol: 0.02               # hidden when a surface in its 3x3 pixels is nearer by more than this [m]
+    min_depth: 0.2
+
+    crop_min: [-0.5, -0.95, 0.31] # crop box, robot base frame [m]: over the table
+    crop_max: [0.5, -0.2, 1.0]
+    origin: [0.0, -0.5, 0.33]     # points relative to this (about the table's centre), base frame
+    scale: 10.0
+
+    # Per-episode camera errors and delays.
+    depth_noise_std_range: [0.001, 0.004]
+    drop_prob_range: [0.0, 0.3]
+    calib_xyz: [0.0, 0.0, 0.0]    # rigid error of each camera's cloud, uniform per axis [m]
+    calib_rot_deg: 0.0
+    delay_max: 6                  # the cloud is 0..6 policy steps old
+    proprio_delay_max: 3          # the proprioception is 0..3 policy steps old
+
+    # This mode's goal volume (replaces reset.target_volume_*, env frame): above ~0.6 m the tool leaves
+    # both cameras' view (46% of goals in reset's z 0.6-0.747 band are seen by neither).
+    target_volume_mins: [-0.25, 0.13, 0.397]
+    target_volume_maxs: [0.25, 0.49, 0.60]
+    spawn_min_clearance: 0.01     # a tool spawns with its lowest point this far above the table
+
+    pointnet_widths: [32, 64, 128]
+    pointnet_feat_dim: 64
+    compile_pointnet: true
 
 # -----------------------------------------------------------------------------
-# 4) action — moving-average smoothing + speed/force scales
+# action: joint position targets, smoothed
 # -----------------------------------------------------------------------------
 action:
   arm_moving_average: 0.1
@@ -90,103 +144,112 @@ action:
   dof_speed_scale: 1.5
 
 # -----------------------------------------------------------------------------
-# 5) reward — keypoint + lifting + distance-delta + reach-goal + action penalties
+# reward: keypoint progress + lifting + fingertip approach + goal bonus - action penalties
 # -----------------------------------------------------------------------------
 reward:
   keypoint_rew_scale: 200.0
-  keypoint_scale: 1.5
+  keypoint_scale: 1.5             # keypoints at 1.5 x the tool's half extents; also scales the success tolerance
   object_base_size: 0.04
   fixed_size: [0.141, 0.03025, 0.0271]
-  fixed_size_keypoint_reward: true
+  fixed_size_keypoint_reward: true  # the reward's keypoints use fixed_size for every tool
 
   lifting_rew_scale: 20.0
   lifting_bonus: 300.0
   lifting_bonus_threshold: 0.15
 
   distance_delta_rew_scale: 50.0
+  fingertip_distance_from_pad: true   # fingertip distance from the pad point (body + fingertip offset)
   reach_goal_bonus: 1000.0
 
   kuka_actions_penalty_scale: 0.03
   hand_actions_penalty_scale: 0.003
 
 # -----------------------------------------------------------------------------
-# 6) reset — initial-state distribution + goal sampling
+# reset: start state, table, goals
 # -----------------------------------------------------------------------------
 reset:
   reset_position_noise_x: 0.1
   reset_position_noise_y: 0.1
   reset_position_noise_z: 0.02
-  fixed_start_pose: null
+  fixed_start_pose: null          # (x, y, z, qw, qx, qy, qz), env frame: pins the start (eval)
 
+  # Joint start: default + U(-0.5, 0.5) x this fraction of the joint range, clamped to the limits.
   reset_dof_pos_random_interval_arm: 0.1
   reset_dof_pos_random_interval_fingers: 0.1
   reset_dof_vel_random_interval: 0.5
 
-  # The measured real table (header). table_real_flexiv_foam.urdf's link frame is the foam pad's
-  # top surface, placed at the narrow table's old centre: table_reset_z is the pad top (0.327 m
-  # above the robot frame; the bare table is 0.036 m lower), and objects still start around
-  # (0, 0.29), now on the pad, 0.10 m above its top as before (0.327 + 0.10). The +-0.01 m height
-  # noise moves the table and the pad together.
-  table_reset_z: 0.327
+  # The table (table.urdf, frame at its centre): 0.57 x 0.39 x 0.036 m, top at z 0.327. Tools start
+  # 0.10 m above its top. The +-0.01 m height noise moves it as a whole.
+  table_reset_z: 0.309            # centre height (top 0.327)
   table_reset_z_range: 0.01
-  table_object_z_offset: 0.10
-  table_reset_xy: [0.0, 0.29]
+  table_object_z_offset: 0.118    # tool start above the centre: 0.10 above the top
+  table_reset_xy: [0.018, 0.288]  # centre, env frame
+  table_reset_xy_range_m: [0.0, 0.0]  # per-env table position noise (half widths) [m]
+  table_reset_yaw_range_deg: 0.0
 
-  goal_sampling_type: delta           # "delta" | "absolute"
+  # delta: each goal is the current one moved by delta_goal_distance and turned by up to
+  # delta_rotation_degrees, kept inside the target volume. absolute: anywhere in the volume, any rotation.
+  goal_sampling_type: delta
   delta_goal_distance: 0.1
   delta_rotation_degrees: 90.0
-  # Raised 0.047 m with the surface (0.28 -> 0.327), so the lowest goal is still 0.07 m above the
-  # top the object rests on (0.397 vs the pad's 0.327; was 0.35 vs 0.28) and the volume keeps its
-  # 0.35 m height. x and y unchanged.
-  target_volume_mins: [-0.35, 0.0, 0.397]
+  target_volume_mins: [-0.35, 0.0, 0.397]   # lowest goal 0.07 m above the table top
   target_volume_maxs: [0.35, 0.49, 0.747]
   target_volume_region_scale: 1.0
-  use_goal_table_clearance: true    # goal object kept goal_table_clearance_m above the table top
+  use_goal_table_clearance: true  # goal raised until the tool at it clears the table by goal_table_clearance_m
   goal_table_clearance_m: 0.01
+  fixed_goal_pose: null           # debug: every goal is this env-frame pose (x, y, z, qw, qx, qy, qz)
+  # Goal sequences from a file instead (eval/dextoolbench.py): JSON of (N, K, 7) trajectories, first
+  # fixed_trajectory_count of them (0: all).
+  fixed_trajectory_file: ""
+  fixed_trajectory_count: 0
 
 # -----------------------------------------------------------------------------
-# 7) termination — end-of-episode conditions + tolerance curriculum
+# termination: episode end, success, the tolerance curriculum
 # -----------------------------------------------------------------------------
 termination:
-  episode_length: 600                 # policy steps (600 * 2 * 1/120 = 10s)
-  success_tolerance: 0.075            # curriculum start
-  target_success_tolerance: 0.01      # curriculum floor
-  eval_success_tolerance: null
-  success_steps: 10
-  max_consecutive_successes: 50
+  success_steps: 10               # a goal counts after this many steps within tolerance
+  max_consecutive_successes: 50   # the episode ends after this many goals
   force_consecutive_near_goal_steps: false
+  # Success tolerance x reward.keypoint_scale [m]: starts at 0.075, x0.9 every interval while the mean
+  # successes per episode exceed the threshold, down to 0.01.
+  success_tolerance: 0.075
+  target_success_tolerance: 0.01
+  eval_success_tolerance: null    # pins the tolerance (eval)
   tolerance_curriculum_increment: 0.9
   tolerance_curriculum_interval: 3000
+  tolerance_curriculum_success_threshold: 3.0
 
 # -----------------------------------------------------------------------------
-# 8) domain_randomization — sim2real essentials (delays, noise, impulses)
+# domain_randomization: delays, noise, pushes, frictions
 # -----------------------------------------------------------------------------
 domain_randomization:
-  # obs / action latency
-  use_obs_delay: true
+  use_obs_delay: true             # the actor's whole observation 0..obs_delay_max steps old (keypoints)
   obs_delay_max: 3
   use_action_delay: true
   action_delay_max: 3
 
-  # object state delay + noise
-  use_object_state_delay_noise: true
+  use_object_state_delay_noise: true   # the tool's observed pose: delayed and noisy (keypoints)
   object_state_delay_max: 10
   object_state_xyz_noise_std: 0.01
   object_state_rotation_noise_degrees: 5.0
-  object_scale_noise_multiplier_range: [1.0, 1.0]
+  object_scale_noise_multiplier_range: [1.0, 1.0]   # per-env scale noise on keypoints and object_scales
 
-  # per-step obs noise
   joint_velocity_obs_noise_std: 0.1
 
-  # random force/torque impulses
+  # Random force / torque impulses on the tool.
   force_scale: 20.0
   force_prob_range: [0.001, 0.1]
   force_decay: 0.0
   force_decay_interval: 0.08
   force_only_when_lifted: true
-
   torque_scale: 2.0
   torque_prob_range: [0.001, 0.1]
   torque_decay: 0.0
   torque_decay_interval: 0.08
   torque_only_when_lifted: true
+
+  # Per-env friction scales of the asset frictions, drawn once at scene creation in friction_n_buckets
+  # buckets (PhysX caps live materials at 64k).
+  object_friction_scale_range: [1.0, 1.0]
+  fingertip_friction_scale_range: [1.0, 1.0]
+  friction_n_buckets: 16

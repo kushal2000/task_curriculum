@@ -16,8 +16,8 @@ Everything about a robot is in two files under `assets/flexiv_wuji/`:
 - `flexiv_{left,right}_wuji.yaml`: PD gains, identified hand dynamics (torque constants, armature,
   friction, passive spring), home pose, palm and fingertip points
 
-`isaacsimenvs/tasks/play/robots.py` loads them. Both tasks share `cfg/task/Play.yaml`, which puts
-the robot at the real lab table and its foam pad.
+`isaacsimenvs/tasks/play/robots.py` loads them. `table.urdf` is the table: the foam pad on the real
+lab table, one box. Both tasks share `cfg/task/Play.yaml`, which places the table.
 
 The left hand's dynamics are provisional: its torque constants are its own, the rest is copied from
 the right hand.
@@ -62,7 +62,7 @@ The policy sees the tool one of two ways, `env.obs.mode`:
   plus clean points on the tool at the goal pose, each encoded by a PointNet in front of the LSTM.
   Success is then the two-sided (Hausdorff) distance between the tool's surface and its goal surface,
   so a goal reached through a symmetry of the tool counts. The camera extrinsics are in each robot's
-  YAML (`cameras:`); the options are `env.obs.pointcloud.*` (`perception/config.py`).
+  YAML (`cameras:`); the options are `env.obs.pointcloud.*` (`cfg/task/Play.yaml`).
 
 ## Logs
 

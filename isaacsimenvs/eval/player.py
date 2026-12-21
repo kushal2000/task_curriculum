@@ -21,6 +21,8 @@ import torch
 import yaml
 from omegaconf import DictConfig, OmegaConf
 
+from isaacsimenvs.utils.run_config import register_resolvers
+
 # SAPG conditions the policy on an exploration coefficient appended as a final observation
 # column, so the network takes one more input than the environment observation has. Upstream's
 # player calls this the "SAPG HACK" (deployment/rl_player.py:97-102) and uses 50.0, the value
@@ -51,6 +53,7 @@ _RESOLVERS = {
 
 
 def _register_resolvers() -> None:
+    register_resolvers()
     for name, fn in _RESOLVERS.items():
         if not OmegaConf.has_resolver(name):
             OmegaConf.register_new_resolver(name, fn)

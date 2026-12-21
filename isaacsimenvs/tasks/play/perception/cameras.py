@@ -60,7 +60,7 @@ def _uniform(lo_hi, shape, device) -> torch.Tensor:
 class Cameras:
     """See the module doc.
 
-    ``cfg``: ``PointCloudCfg`` (play_env_cfg). ``cam_pos`` ``(2, 3)`` the cameras' optical centres and
+    ``cfg``: Play.yaml's ``obs.pointcloud`` section. ``cam_pos`` ``(2, 3)`` the cameras' optical centres and
     ``cam_rot`` ``(2, 3, 3)`` their rotations (columns: the camera's x right, y down, z forward), env
     frame. ``box_lo`` / ``box_hi`` ``(3,)`` the crop box, env frame. ``pool_body`` ``(P,)`` the body
     index of each robot surface sample, ``pool_off`` ``(P, 3)`` its position in that body's frame,

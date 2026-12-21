@@ -35,8 +35,8 @@ COEF=$(awk -v b="$BLOCK" 'BEGIN{printf "%g", 50 * (1 - b / 5)}')
 POLICY_CFG="$TMPDIR/policy.yaml"
 read -r TASK OBS < <("$PY" - "$RUN/.hydra/config.yaml" "$POLICY_CFG" <<'PY'
 import sys, yaml
-from omegaconf import OmegaConf
-cfg = OmegaConf.to_container(OmegaConf.load(sys.argv[1]), resolve=True)   # the agent config interpolates env.*
+from isaacsimenvs.utils.run_config import load_run_config
+cfg = load_run_config(sys.argv[1])   # the agent config interpolates env.*
 agent = cfg["agent"]
 agent["params"]["config"]["multi_gpu"] = False
 yaml.safe_dump({"train": agent}, open(sys.argv[2], "w"))

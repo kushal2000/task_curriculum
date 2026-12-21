@@ -67,13 +67,13 @@ class Run:
     """One training run: ``train_dir/<group>/<date>_<exp_name>/<time>/0_<name>/nn/*.pth`` plus its Hydra config."""
 
     def __init__(self, run_dir: Path) -> None:
-        from omegaconf import OmegaConf
+        from isaacsimenvs.utils.run_config import load_run_config
 
         self.dir = run_dir
         self.name = run_dir.name.removeprefix("0_")
         self.config_path = run_dir.parent / ".hydra" / "config.yaml"
         # Resolved: the agent config interpolates into the env's (num_actors: ${....env.scene.num_envs}).
-        self.config = OmegaConf.to_container(OmegaConf.load(self.config_path), resolve=True)
+        self.config = load_run_config(self.config_path)
         env = self.config["env"]
         self.robot = env.get("robot")
         self.task = TASK_FOR.get(self.robot)  # None: a robot this repo no longer has

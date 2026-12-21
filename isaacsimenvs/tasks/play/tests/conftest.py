@@ -10,8 +10,18 @@ import math
 import pytest
 import torch
 
+from isaacsimenvs.tasks.play.task_yaml import read_task_yaml
+
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
 TYPES = ("hammer", "screwdriver", "marker", "spatula", "eraser", "brush")
+
+
+def pc_cfg(**overrides):
+    """Play.yaml's obs.pointcloud section, with ``overrides`` set on it."""
+    pc = read_task_yaml().obs.pointcloud
+    for key, value in overrides.items():
+        setattr(pc, key, value)
+    return pc
 
 
 def random_quat(n: int, generator: torch.Generator | None = None) -> torch.Tensor:
@@ -37,7 +47,9 @@ def quat_mul(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 @pytest.fixture(scope="session")
 def tool_urdfs(tmp_path_factory) -> list[str]:
     """Four procedural tools of every type."""
-    from isaacsimenvs.tasks.play.utils.generate_objects import generate_handle_head_urdfs
+    from isaacsimenvs.tasks.play.utils.generate_objects import (
+        generate_handle_head_urdfs,
+    )
 
     paths, _ = generate_handle_head_urdfs(TYPES, 4, out_dir=tmp_path_factory.mktemp("tools"))
     return [str(p) for p in paths]

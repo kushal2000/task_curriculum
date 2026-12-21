@@ -7,7 +7,13 @@ import math
 import pytest
 import torch
 
-from isaacsimenvs.tasks.play.perception.object_surface import BOX, EnvShapes, ShapeBank, matrix_from_quat, parse_primitives
+from isaacsimenvs.tasks.play.perception.object_surface import (
+    BOX,
+    EnvShapes,
+    ShapeBank,
+    matrix_from_quat,
+    parse_primitives,
+)
 
 from .conftest import DEVICE, quat_about, quat_mul, random_quat
 

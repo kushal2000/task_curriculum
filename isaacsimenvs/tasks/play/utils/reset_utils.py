@@ -223,8 +223,11 @@ def _randomize_robot_dof_state(env, env_ids: torch.Tensor) -> None:
     reset_scale[:, env._arm_joint_ids] = cfg.reset_dof_pos_random_interval_arm
     reset_scale[:, env._hand_joint_ids] = cfg.reset_dof_pos_random_interval_fingers
 
-    sampled_pos = lower + (upper - lower) * torch.rand_like(default_pos)
-    joint_pos = torch.lerp(default_pos, sampled_pos, reset_scale).clamp(lower, upper)
+    # Uniform noise centred on the default pose, reset_scale of each joint's range wide. (Not
+    # IsaacGymEnvs' lerp toward a random point in the range: that pulls every joint toward the middle
+    # of its range, 14 deg on average for the Flexiv's joints 5 and 7.)
+    noise = reset_scale * (upper - lower) * (torch.rand_like(default_pos) - 0.5)
+    joint_pos = (default_pos + noise).clamp(lower, upper)
     joint_vel = torch.empty_like(default_pos).uniform_(
         -cfg.reset_dof_vel_random_interval,
         cfg.reset_dof_vel_random_interval,

@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<!-- The table: the black foam pad on the real Flexiv lab table, measured on 2026-12-11 with both D415
+     cameras. 0.57 m (x) by 0.39 m (y) by 0.036 m. In the robot base frame its centre is at
+     (0.018, -0.512, 0.309) and its top at z 0.327; Play.yaml places it there (reset.table_reset_xy,
+     table_reset_z, env = base + (0, 0.8, 0)). The link frame is the box centre. -->
+<robot name="table">
+  <link name="table">
+    <visual>
+      <material name="foam">
+        <color rgba="0.08 0.08 0.08 1.0"/>
+      </material>
+      <geometry>
+        <box size="0.57 0.39 0.036"/>
+      </geometry>
+    </visual>
+    <collision>
+      <geometry>
+        <box size="0.57 0.39 0.036"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="500"/>
+      <inertia ixx="1000.0" ixy="0.0" ixz="0.0" iyy="1000.0" iyz="0.0" izz="1000.0"/>
+    </inertial>
+  </link>
+</robot>

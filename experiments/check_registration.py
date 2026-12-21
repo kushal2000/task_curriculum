@@ -50,14 +50,11 @@ def main() -> None:
             spec = gym.spec(task_id)
             kwargs = spec.kwargs
             cfg = load_cfg_from_registry(task_id, "env_cfg_entry_point")
-            yaml_path = kwargs.get("env_cfg_yaml_entry_point")
-            if yaml_path and not os.path.exists(yaml_path):
-                raise FileNotFoundError(f"task YAML missing: {yaml_path}")
             for key in ("rl_games_cfg_entry_point", "rl_games_sapg_cfg_entry_point"):
                 path = kwargs.get(key)
                 if path and not os.path.exists(path):
                     raise FileNotFoundError(f"{key} missing: {path}")
-            print(f"  OK   {task_id}  cfg={type(cfg).__name__}")
+            print(f"  OK   {task_id}  cfg={type(cfg).__name__} robot={cfg.robot}")
         except Exception as exc:  # noqa: BLE001 - report every task, not just the first
             failures.append(f"{task_id}: {exc}")
             print(f"  FAIL {task_id}: {exc}")

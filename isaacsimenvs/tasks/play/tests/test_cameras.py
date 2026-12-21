@@ -7,16 +7,19 @@ import pytest
 import torch
 
 from isaacsimenvs.tasks.play.perception.cameras import Cameras
-from isaacsimenvs.tasks.play.perception.object_surface import EnvShapes, ShapeBank, matrix_from_quat
-from isaacsimenvs.tasks.play.perception.config import PointCloudCfg
+from isaacsimenvs.tasks.play.perception.object_surface import (
+    EnvShapes,
+    ShapeBank,
+    matrix_from_quat,
+)
 from isaacsimenvs.tasks.play.robots import ROBOT_ROOT_POS, ROBOTS, get_robot_spec
 
-from .conftest import DEVICE, random_quat
+from .conftest import DEVICE, pc_cfg, random_quat
 
 N, K = 128, 768
 
 
-def make_cameras(cfg: PointCloudCfg, robot: str = "flexiv_right_wuji", n: int = N) -> Cameras:
+def make_cameras(cfg, robot: str = "flexiv_right_wuji", n: int = N) -> Cameras:
     spec = get_robot_spec(robot)
     root = torch.tensor(ROBOT_ROOT_POS, device=DEVICE)
     cam_pos = torch.tensor([spec.cameras[c][0] for c in cfg.cameras], device=DEVICE) + root
@@ -42,7 +45,7 @@ def scene(tool_urdfs):
 def test_both_robots_have_the_configured_cameras():
     for robot in ROBOTS:
         spec = get_robot_spec(robot)
-        for name in PointCloudCfg().cameras:
+        for name in pc_cfg().cameras:
             pos, rot = spec.cameras[name]
             r = torch.tensor(rot).view(3, 3)
             assert torch.allclose(r @ r.T, torch.eye(3), atol=1e-4) and abs(torch.linalg.det(r) - 1) < 1e-4
@@ -51,7 +54,7 @@ def test_both_robots_have_the_configured_cameras():
 
 def test_both_cameras_see_the_spawn_area(scene):
     _, _, _, pts, _, _ = scene
-    cams = make_cameras(PointCloudCfg())
+    cams = make_cameras(pc_cfg())
     vis = cams.visible(pts, cams.cams, cams.rots)
     seen = vis.float().mean(dim=2)                              # (N, 2)
     # Every tool is in both views. A camera sees a fair share of it unless a long tool points end-on
@@ -65,7 +68,7 @@ def test_warp_matches_torch(scene):
     from isaacsimenvs.tasks.play.perception.visibility_warp import visible_warp
 
     _, _, _, pts, _, _ = scene
-    cfg = PointCloudCfg()
+    cfg = pc_cfg()
     cams = make_cameras(cfg)
     vt = cams.visible(pts, cams.cams, cams.rots)
     vw = visible_warp(pts, cams.cams, cams.rots, cams.f, cams.w, cams.h, cfg.min_depth, cfg.depth_tol)
@@ -74,7 +77,7 @@ def test_warp_matches_torch(scene):
 
 def test_an_occluder_hides_the_tool(scene):
     _, pos, _, pts, _, _ = scene
-    cams = make_cameras(PointCloudCfg())
+    cams = make_cameras(pc_cfg())
     rot = cams.rots[:, 0]
     mid = 0.5 * (cams.cams[:, 0:1] + pos.unsqueeze(1))          # a sheet halfway to camera A, facing it
     g = torch.linspace(-0.2, 0.2, 60, device=DEVICE)
@@ -87,7 +90,7 @@ def test_an_occluder_hides_the_tool(scene):
 
 def test_clean_cloud_lies_on_the_tool(scene):
     shapes, pos, quat, pts, area, (bp, bq) = scene
-    cfg = PointCloudCfg(depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=0, use_warp=False)
+    cfg = pc_cfg(depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=0, use_warp=False)
     cams = make_cameras(cfg)
     cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
     xyz, mask = cams.observe(pts, area, bp, bq)
@@ -101,7 +104,7 @@ def test_clean_cloud_lies_on_the_tool(scene):
 def test_crop_box_drops_points_outside(scene):
     _, _, _, pts, area, (bp, bq) = scene
     # A box whose upper face cuts through the tools: nothing above it comes through.
-    cfg = PointCloudCfg(crop_max=(0.5, -0.2, 0.40), depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0),
+    cfg = pc_cfg(crop_max=(0.5, -0.2, 0.40), depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0),
                         delay_max=0, use_warp=False)
     cams = make_cameras(cfg)
     xyz, mask = cams.observe(pts, area, bp, bq)
@@ -110,7 +113,7 @@ def test_crop_box_drops_points_outside(scene):
 
 def test_depth_noise_and_drops(scene):
     shapes, pos, quat, pts, area, (bp, bq) = scene
-    cfg = PointCloudCfg(depth_noise_std_range=(0.004, 0.004), drop_prob_range=(0.9, 0.9), delay_max=0, use_warp=False)
+    cfg = pc_cfg(depth_noise_std_range=(0.004, 0.004), drop_prob_range=(0.9, 0.9), delay_max=0, use_warp=False)
     cams = make_cameras(cfg)
     cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
     xyz, mask = cams.observe(pts, area, bp, bq)
@@ -122,7 +125,7 @@ def test_depth_noise_and_drops(scene):
 
 def test_delay_returns_an_older_cloud(scene):
     _, _, _, pts, area, (bp, bq) = scene
-    cfg = PointCloudCfg(depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=3, use_warp=False)
+    cfg = pc_cfg(depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=3, use_warp=False)
     cams = make_cameras(cfg)
     cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
     cams.lag[:] = 2
@@ -131,6 +134,6 @@ def test_delay_returns_an_older_cloud(scene):
     second, _ = cams.observe(shifted, area, bp, bq)
     third, _ = cams.observe(shifted, area, bp, bq)
     fourth, _ = cams.observe(shifted, area, bp, bq)
-    z = lambda x: x[..., 2].mean().item()                       # noqa: E731
+    z = lambda x: x[..., 2].mean().item()
     assert abs(z(second) - z(first)) < 2e-3 and abs(z(third) - z(first)) < 2e-3   # still the first frame
     assert abs(z(fourth) - z(first) - 0.01) < 2e-3                                # two steps later

@@ -3,23 +3,22 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import torch
 import yaml
 
 from isaacsimenvs.tasks.play.perception.pointcloud_obs import OBJECT_FIELDS, pc_layout
-from isaacsimenvs.tasks.play.perception.config import PointCloudCfg
+from isaacsimenvs.tasks.play.task_yaml import read_task_yaml
 from isaacsimenvs.utils.pc_network import PointNet
 
 REPO = Path(__file__).resolve().parents[4]
 
 
 def _cfg():
-    """The obs section of cfg/task/Play.yaml in point-cloud mode (PlayEnvCfg itself needs Kit)."""
-    obs = yaml.safe_load((REPO / "isaacsimenvs/cfg/task/Play.yaml").read_text())["obs"]
-    return SimpleNamespace(obs=SimpleNamespace(mode="pointcloud", obs_list=obs["obs_list"], state_list=obs["state_list"],
-                                               pointcloud=PointCloudCfg()))
+    """Play.yaml in point-cloud mode (PlayEnvCfg itself needs Kit)."""
+    cfg = read_task_yaml()
+    cfg.obs.mode = "pointcloud"
+    return cfg
 
 
 def test_layout():

@@ -46,7 +46,7 @@ class PlayEnv(DirectRLEnv):
         elif cfg.obs.mode == "pointcloud":
             layout = pc_layout(cfg)
             cfg.observation_space, cfg.state_space = layout["policy_dim"], layout["critic_dim"]
-            # Goals the two cameras can see (PointCloudCfg.target_volume_*).
+            # Goals the two cameras can see (obs.pointcloud.target_volume_*).
             cfg.reset.target_volume_mins = tuple(cfg.obs.pointcloud.target_volume_mins)
             cfg.reset.target_volume_maxs = tuple(cfg.obs.pointcloud.target_volume_maxs)
         else:

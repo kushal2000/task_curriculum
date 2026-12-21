@@ -28,8 +28,7 @@ ENVS="${ENVS:-24576}"
 RUN_DIR="train_dir/rl_training/$(date +%F)_${NAME}/$(date +%H-%M-%S)"
 ARGS=(--task "$TASK" --agent rl_games_sapg_cfg_entry_point --headless --distributed --exp_name "$NAME"
       env.obs.mode="$OBS" agent.params.seed="$SEED" hydra.run.dir="$RUN_DIR"
-      env.scene.num_envs="$ENVS" agent.params.config.expl_coef_block_size=$(( ENVS / 6 ))
-      agent.params.config.minibatch_size=$(( ENVS * 4 )) agent.params.config.central_value_config.minibatch_size=$(( ENVS * 4 )))
+      env.scene.num_envs="$ENVS")
 [ -n "${CKPT:-}" ] && ARGS+=(--checkpoint "$CKPT" --checkpoint_load_mode "${LOAD_MODE:-weights}")
 [ "${WANDB:-1}" = 1 ] && ARGS+=(--wandb_activate --wandb_project "${WANDB_PROJECT:-realworld_rl}" --wandb_name "$NAME"
                                 --wandb_tags "$OBS" "${ROBOT:-right}" "s$SEED" "job:$JOB" 4gpu)

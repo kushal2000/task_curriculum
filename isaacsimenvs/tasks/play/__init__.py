@@ -4,8 +4,7 @@ Registers ``Isaacsimenvs-PlayFlexivLeftWuji-Direct-v0`` and
 ``Isaacsimenvs-PlayFlexivRightWuji-Direct-v0``: one task (Play.yaml), one env class, two robots.
 
 Entry points:
-- ``env_cfg_entry_point``           → PlayEnvCfg (typed defaults in code)
-- ``env_cfg_yaml_entry_point``      → cfg/task/Play.yaml overlay
+- ``env_cfg_entry_point``           → cfg/task/Play.yaml for the task's robot (play_env_cfg.load_cfg)
 - ``rl_games_cfg_entry_point``      → cfg/train/PlayPPO.yaml (baseline)
 - ``rl_games_sapg_cfg_entry_point`` → cfg/train/PlaySAPG.yaml (default)
 """
@@ -49,8 +48,7 @@ for _side in ("Left", "Right"):
         order_enforce=False,
         disable_env_checker=True,
         kwargs={
-            "env_cfg_entry_point": f"isaacsimenvs.tasks.play.play_env_cfg:PlayFlexiv{_side}WujiEnvCfg",
-            "env_cfg_yaml_entry_point": str(_CFG_DIR / "task" / "Play.yaml"),
+            "env_cfg_entry_point": f"isaacsimenvs.tasks.play.play_env_cfg:{_side.lower()}_cfg",
             "rl_games_cfg_entry_point": str(_CFG_DIR / "train" / "PlayPPO.yaml"),
             "rl_games_sapg_cfg_entry_point": str(_CFG_DIR / "train" / "PlaySAPG.yaml"),
         },
