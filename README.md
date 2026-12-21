@@ -48,18 +48,20 @@ export OMNI_KIT_ACCEPT_EULA=YES
 
 .venv_isaacsim/bin/python isaacsimenvs/train.py \
   --task Isaacsimenvs-PlayFlexivRightWuji-Direct-v0 \
-  --agent rl_games_sapg_cfg_entry_point --headless \
+  --agent rl_games_sapg_cfg_entry_point --headless --exp_name right_dr \
   env.scene.num_envs=8192
 ```
+
+`--exp_name` defaults to the task (`PlayFlexivRightWuji`).
 
 ## Logs
 
 Everything a run writes goes under `train_dir/` (not in git):
 
 ```
-train_dir/rl_training/<date>/<time>/   training: config, checkpoints (0_<name>/nn), tensorboard, viewers
-train_dir/tests/<date>/<time>/         train.py --log_group tests: smoke runs, safe to delete
-train_dir/eval/<tool>/<date>/<time>/   episodes.py, dextoolbench.py, viser_play.py and their results
+train_dir/rl_training/<date>_<exp_name>/<time>/   training: config, checkpoints (0_<name>/nn), tensorboard, viewers
+train_dir/tests/<date>_<exp_name>/<time>/         train.py --log_group tests: smoke runs, safe to delete
+train_dir/eval/<tool>/<date>/<time>/              episodes.py, dextoolbench.py, viser_play.py and their results
 ```
 
 The interactive viewer fetches the robot's URDF and meshes from GitHub, so push the branch before

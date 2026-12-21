@@ -25,8 +25,8 @@ CLI shape:
         agent.params.config.minibatch_size=16384 \
         agent.params.seed=42
 
-Logs, checkpoints and viewers go to train_dir/rl_training/<date>/<time>/ (--log_group tests:
-train_dir/tests/, for smoke runs).
+Logs, checkpoints and viewers go to train_dir/rl_training/<date>_<exp_name>/<time>/ (--log_group
+tests: train_dir/tests/, for smoke runs). --exp_name defaults to the task, e.g. PlayFlexivRightWuji.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ import argparse
 from datetime import timedelta
 import math
 import os
+import re
 import sys
 
 def _arm_hang_watchdog() -> None:
@@ -80,7 +81,13 @@ def main() -> None:
         "--log_group",
         choices=("rl_training", "tests"),
         default="rl_training",
-        help="train_dir/<group>/<date>/<time>/ holds this run: tests for smoke runs.",
+        help="train_dir/<group>/<date>_<exp_name>/<time>/ holds this run: tests for smoke runs.",
+    )
+    parser.add_argument(
+        "--exp_name",
+        default=None,
+        help="names this run's folder after the date (letters, digits, - _ .); default the task, "
+        "e.g. PlayFlexivRightWuji",
     )
     # --- Runtime toggles ---
     parser.add_argument("--test", action="store_true", help="Run inference (player) instead of training")
@@ -138,6 +145,11 @@ def main() -> None:
     AppLauncher.add_app_launcher_args(parser)
     args_cli, hydra_args = parser.parse_known_args()
 
+    if args_cli.exp_name is None:
+        args_cli.exp_name = args_cli.task.split(":")[-1].removeprefix("Isaacsimenvs-").removesuffix("-Direct-v0")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", args_cli.exp_name):
+        parser.error(f"--exp_name {args_cli.exp_name!r}: use only letters, digits, - _ .")
+
     # Recording a video requires cameras even if user forgot --enable_cameras.
     if args_cli.capture_video:
         args_cli.enable_cameras = True
@@ -161,7 +173,8 @@ def main() -> None:
         register_rlgames_env,
     )
 
-    @hydra_task_config_with_yaml(args_cli.task, args_cli.agent, log_group=args_cli.log_group)
+    @hydra_task_config_with_yaml(args_cli.task, args_cli.agent, log_group=args_cli.log_group,
+                                 exp_name=args_cli.exp_name)
     def run(env_cfg, agent_cfg: dict) -> None:
         hydra_run_dir = HydraConfig.get().runtime.output_dir
 

@@ -33,7 +33,7 @@ The env and agent config come from the run's saved ``.hydra/config.yaml`` (as ``
 Keys the saved config has but this checkout's config classes do not (e.g. dexrl_st's
 ``reset.reset_arm_offset_*``) are dropped and listed; with randomization off they would not apply.
 
-    python isaacsimenvs/eval/dextoolbench.py --run_dir train_dir/rl_training/<date>/<time>/0_<name> \\
+    python isaacsimenvs/eval/dextoolbench.py --run_dir train_dir/rl_training/<date>_<exp_name>/<time>/0_<name> \\
         [--checkpoint <.pth>] --object_category hammer --object_name claw_hammer \\
         --task_name swing_down --num_episodes 10
 

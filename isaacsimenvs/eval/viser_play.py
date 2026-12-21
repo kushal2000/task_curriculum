@@ -64,7 +64,7 @@ SAPG_MAX_COEF = 50.0
 
 
 class Run:
-    """One training run: ``train_dir/<group>/<date>/<time>/0_<name>/nn/*.pth`` plus its Hydra config."""
+    """One training run: ``train_dir/<group>/<date>_<exp_name>/<time>/0_<name>/nn/*.pth`` plus its Hydra config."""
 
     def __init__(self, run_dir: Path) -> None:
         from omegaconf import OmegaConf

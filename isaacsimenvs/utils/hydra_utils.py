@@ -43,9 +43,10 @@ from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
 TRAIN_DIR = Path(__file__).resolve().parents[2] / "train_dir"
 
 
-def run_dir(group: str) -> str:
-    """This process's Hydra run dir: ``train_dir/<group>/<date>/<time>``."""
-    return str(TRAIN_DIR / group / "${now:%Y-%m-%d}" / "${now:%H-%M-%S}")
+def run_dir(group: str, exp_name: str | None = None) -> str:
+    """This process's Hydra run dir: ``train_dir/<group>/<date>[_<exp_name>]/<time>``."""
+    day = "${now:%Y-%m-%d}" + (f"_{exp_name}" if exp_name else "")
+    return str(TRAIN_DIR / group / day / "${now:%H-%M-%S}")
 
 
 def hydra_task_config_with_yaml(
@@ -53,6 +54,7 @@ def hydra_task_config_with_yaml(
     agent_cfg_entry_point: str,
     yaml_entry_point: str = "env_cfg_yaml_entry_point",
     log_group: str = "rl_training",
+    exp_name: str | None = None,
 ) -> Callable:
     """Like `isaaclab_tasks.utils.hydra.hydra_task_config`, but layers a task YAML
     overlay on top of the configclass defaults before Hydra CLI merging.
@@ -68,6 +70,7 @@ def hydra_task_config_with_yaml(
             and behavior matches Isaac Lab's stock decorator.
         log_group: Folder under ``train_dir/`` for this run's Hydra dir (``run_dir``), unless the
             command line sets ``hydra.run.dir``.
+        exp_name: Goes in that dir's name, after the date.
     """
 
     def decorator(func):
@@ -104,7 +107,7 @@ def hydra_task_config_with_yaml(
             ConfigStore.instance().store(name=short_name, node=cfg_dict)
 
             if not any(a.startswith("hydra.run.dir=") for a in sys.argv[1:]):
-                sys.argv.append(f"hydra.run.dir={run_dir(log_group)}")
+                sys.argv.append(f"hydra.run.dir={run_dir(log_group, exp_name)}")
 
             @hydra.main(config_path=None, config_name=short_name, version_base="1.3")
             def hydra_main(
