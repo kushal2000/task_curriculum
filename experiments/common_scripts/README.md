@@ -7,7 +7,8 @@ Headers list every option.
 | File | Runs |
 | --- | --- |
 | `train.sub` | `isaacsimenvs/train.py` on 1 GPU (SAPG) |
-| `train_4gpu.sub` | the same on 4 GPUs of one node (torchrun) |
+| `train_multigpu.sub` | the same on several GPUs of one node (torchrun; `--gres=gpu:N`, default 2; ENVS per rank) |
+| `rank_gpu.sh` | gives each torchrun rank only its own GPU (`ISOLATE_GPUS=1`; on by default on portal-compute-02) |
 | `eval.sub` | `isaacsimenvs/eval/episodes.py` on a checkpoint: mean goals per episode |
 | `_common.sh` | sourced by all three: per-job temp dirs, provenance, and a retry when PhysX hangs at startup |
 

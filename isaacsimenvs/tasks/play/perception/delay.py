@@ -17,20 +17,21 @@ class DelayLine:
         self.buffer = torch.zeros(self.size, num_envs, *shape, device=device, dtype=dtype)
         self.ptr = 0
         self.env = torch.arange(num_envs, device=device)
-
-    def clear(self, env_ids: torch.Tensor) -> None:
-        self.buffer[:, env_ids] = 0.0
+        # steps since each env's history began (its last flush): a read never reaches further back
+        self.age = torch.zeros(num_envs, dtype=torch.long, device=device)
 
     def push_and_read(self, values: torch.Tensor, flush: torch.Tensor | None, lag: torch.Tensor) -> torch.Tensor:
         """Push ``values`` and read each env's entry ``lag`` steps back. ``flush`` envs (the first step
-        of an episode) have their whole history set to ``values`` first, so an episode never reads
-        the previous one."""
+        of an episode) start a new history: until it is ``lag`` steps long, a read gets its first
+        value, so an episode never reads the previous one. (Masked: no host sync, and the buffer is
+        written one slot a step.)"""
         values = values.to(self.buffer.dtype)
         if self.size == 1:
             return values
         self.ptr = (self.ptr + 1) % self.size
         self.buffer[self.ptr] = values
-        if flush is not None:              # masked, not ``if flush.any()``: no host sync per step
-            mask = flush.view(1, -1, *([1] * (values.dim() - 1)))
-            self.buffer = torch.where(mask, values.unsqueeze(0), self.buffer)
-        return self.buffer[(self.ptr - lag.clamp(0, self.size - 1)) % self.size, self.env]
+        self.age = (self.age + 1).clamp(max=self.size - 1)
+        if flush is not None:
+            self.age = torch.where(flush, 0, self.age)
+        back = torch.minimum(lag.clamp(0, self.size - 1), self.age)
+        return self.buffer[(self.ptr - back) % self.size, self.env]

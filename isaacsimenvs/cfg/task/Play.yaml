@@ -97,9 +97,10 @@ obs:
   # Points are (xyz - origin) * scale, robot base frame. Code: tasks/play/perception/.
   pointcloud:
     n_points: 128                 # live points per step (tool + hand: ~1/4 on the tool)
-    n_goal: 64                    # goal points, redrawn every step
-    n_critic: 64                  # points per critic cloud (the same points every step)
+    n_goal: 128                   # goal points: snapshot pairs (p, g), or the goal cloud
+    n_critic: 64                  # goal: cloud only -- points per critic cloud (snapshot: the critic reads the snapshot's)
     n_object_cand: 768            # tool surface candidates per step before the camera model
+    n_robot_cand: 768             # robot samples per step, of the parts ``detect`` keeps (Warp path)
     n_score: 256                  # surface samples the goal distance is scored on
     detect: [tool, hand]          # what the live cloud keeps points of: any of tool, hand, arm (the robot always occludes)
     visibility: true              # false: no camera model, n_points clean samples on the whole tool
@@ -134,13 +135,11 @@ obs:
     target_volume_mins: [-0.25, 0.13, 0.327]
     target_volume_maxs: [0.25, 0.49, 0.60]
 
-    # The goal the policy sees. cloud: n_goal points on the tool's surface at the goal, redrawn every
-    # step. snapshot: when a goal is issued, snapshot_points of the live points each paired with where
-    # that bit of the tool is at the goal; fixed until the next goal (under snapshot_min_points tool
-    # points in view: clean surface samples instead). Work in progress: snapshot is computed but the
-    # policy still reads the goal cloud.
-    goal: cloud
-    snapshot_points: 64
+    # The goal the policy sees. snapshot: when a goal is issued, n_goal of the tool points the cameras
+    # see, each paired with where that bit of the tool is to go (p, g); fixed until the next goal
+    # (under snapshot_min_points tool points in view: clean surface samples instead). cloud: n_goal
+    # points on the tool's surface at the goal, redrawn every step, no correspondence.
+    goal: snapshot
     snapshot_min_points: 16
     # The first snapshot of an episode (the tool falling onto the table) is retaken once the tool rests:
     # rest_steps steps under these speeds [m/s, rad/s], or at rest_timeout_s if it never does.

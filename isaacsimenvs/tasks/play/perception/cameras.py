@@ -93,8 +93,18 @@ class Cameras:
         self.pool_w = torch.as_tensor(pool_w, **f32)
         hand = (torch.ones(len(self.pool_w), dtype=torch.bool, device=dev) if pool_hand is None
                 else torch.as_tensor(pool_hand, dtype=torch.bool, device=dev))
-        # which robot samples the cloud keeps
+        # which robot samples the cloud keeps (the whole robot occludes either way)
         self.pool_keep = (hand & ("hand" in self.detect)) | (~hand & ("arm" in self.detect))
+        self.keep_all = bool(self.pool_keep.all())
+        # The Warp path's robot candidates: each step n_robot_cand of the kept samples, a stratified
+        # draw (a random start, then every stride-th of a fixed shuffle), each standing for its share of
+        # the kept area. (The torch path tests every robot sample.)
+        kept = torch.nonzero(self.pool_keep).flatten()
+        kept = kept[torch.randperm(kept.numel(), generator=torch.Generator().manual_seed(0)).to(dev)]
+        self.n_robot_cand = min(int(cfg.n_robot_cand), kept.numel())
+        self.keep_stride = kept.numel() // max(self.n_robot_cand, 1)
+        self.keep_body, self.keep_off = self.pool_body[kept], self.pool_off[kept]
+        self.keep_w = self.pool_w[kept] * (kept.numel() / max(self.n_robot_cand, 1))
         self.box_lo, self.box_hi = torch.as_tensor(box_lo, **f32), torch.as_tensor(box_hi, **f32)
         self.f = 0.5 * int(cfg.img_w) / math.tan(math.radians(cfg.fov_h_deg) / 2.0)
         self.w = int(cfg.img_w)
@@ -108,21 +118,20 @@ class Cameras:
         self.drop_p = torch.zeros(n, device=dev)
         self.lag = torch.zeros(n, dtype=torch.long, device=dev)
         self.fresh = torch.ones(n, dtype=torch.bool, device=dev)
-        # Per point: xyz, seen, which bit of the tool it is (tool frame), whether it is the tool's, and
-        # which camera it came from.
-        self.delay = DelayLine(n, int(cfg.delay_max), (int(cfg.n_points), 9), dev, torch.float16)
+        # Per point: xyz and what it is (0 no point, 1 the robot's, 2 the tool's).
+        self.delay = DelayLine(n, int(cfg.delay_max), (int(cfg.n_points), 4), dev, torch.float16)
         self.centre = 0.5 * (self.box_lo + self.box_hi.clamp(max=self.box_lo + 2.0))
         """Delay-line storage is relative to this (float16 precision)."""
         # For viewers and diagnostics: the last cloud, env frame, and the share of tool candidates seen.
         self.last_xyz = torch.zeros(n, int(cfg.n_points), 3, device=dev)
         self.last_mask = torch.zeros(n, int(cfg.n_points), dtype=torch.bool, device=dev)
-        self.last_local = torch.zeros(n, int(cfg.n_points), 3, device=dev)
         self.last_is_tool = torch.zeros(n, int(cfg.n_points), dtype=torch.bool, device=dev)
-        self.last_cam = torch.zeros(n, int(cfg.n_points), dtype=torch.long, device=dev)
-        # keep_candidates: also keep this frame's every tool candidate as the cameras report it (no
-        # n_points budget, no delay, whatever ``detect`` says): what a goal snapshot is drawn from.
-        self.keep_candidates = False
-        self.cand_xyz = self.cand_ok = self.cand_cam = None
+        # snapshot_points > 0: each observe also draws that many of this frame's tool points as the
+        # cameras report them (uniformly, with repeats; no n_points budget, no delay, whatever
+        # ``detect`` says), what a goal snapshot is taken from: ``draw_xyz``, ``draw_local`` (tool
+        # frame), ``draw_cam`` (seen by camera 1), ``draw_enough`` (at least snapshot_min_points seen).
+        self.snapshot_points, self.snapshot_min_points = 0, 1
+        self.draw_xyz = self.draw_local = self.draw_cam = self.draw_enough = None
         self.last_visible_frac = torch.ones(n, device=dev)
 
     # ------------------------------------------------------------------ per-episode draws
@@ -162,65 +171,96 @@ class Cameras:
         near = -torch.nn.functional.max_pool2d(-zbuf.view(n * 2, 1, h, w), 3, 1, 1).view(n * 2, h * w)
         return (ok.view(n * 2, p) & (depth <= near.gather(1, pix) + float(self.cfg.depth_tol))).view(n, 2, p)
 
+    def _robot_cand(self, body_pos, body_quat):
+        """``(n, n_robot_cand, 3)`` kept robot samples for the Warp path, and the area each stands for."""
+        n, m = body_pos.shape[0], self.keep_body.numel()
+        start = torch.randint(0, m, (n, 1), device=body_pos.device)
+        j = (start + torch.arange(self.n_robot_cand, device=body_pos.device) * self.keep_stride) % m
+        b = self.keep_body[j]
+        q = torch.gather(body_quat, 1, b.unsqueeze(-1).expand(-1, -1, 4))
+        x = torch.gather(body_pos, 1, b.unsqueeze(-1).expand(-1, -1, 3))
+        return x + quat_rotate(q, self.keep_off[j]), self.keep_w[j]
+
     def _live(self, sl: slice, tool, tool_w, body_pos, body_quat, tool_local):
-        """One batch of envs: ``(xyz (n, n_points, 3), mask (n, n_points), local (n, n_points, 3),
-        is_tool (n, n_points))``."""
+        """One batch of envs: ``(xyz (n, n_points, 3), mask (n, n_points), is_tool (n, n_points))``, and
+        the snapshot draw, or None.
+
+        Visibility and drops pick the candidates the cameras return; the cloud's points (and the
+        snapshot's) are chosen from those first, and only the chosen get a camera, depth noise and
+        that camera's pose error (then the crop box: a point the noise moves out of it is lost)."""
         c, dev = self.cfg, tool.device
         n, k = tool.shape[0], tool.shape[1]
         cams, rots = self.cams[sl], self.rots[sl]
-        if self.detect == ("tool",) and c.use_warp:
+        if c.use_warp:
             from .visibility_warp import visible_warp
 
+            # candidates: the tool's and the kept robot samples'; the whole robot occludes, splatted
+            # from its body poses without becoming candidates
             pts, weight = tool, tool_w
-            vis = visible_warp(tool, cams, rots, self.f, self.w, self.h, float(c.min_depth), float(c.depth_tol),
+            if self.n_robot_cand:
+                rp, rw = self._robot_cand(body_pos, body_quat)
+                pts, weight = torch.cat((tool, rp), dim=1), torch.cat((tool_w, rw), dim=1)
+            vis = visible_warp(pts, cams, rots, self.f, self.w, self.h, float(c.min_depth), float(c.depth_tol),
                                body_pos=body_pos, body_quat=body_quat, pool_body=self.pool_body, pool_off=self.pool_off)
+            keep = None
         else:
             pts = torch.cat((tool, self.robot_points(body_pos, body_quat)), dim=1)              # (n, P, 3)
             weight = torch.cat((tool_w, self.pool_w.unsqueeze(0).expand(n, -1)), dim=1)
-            if c.use_warp:
-                from .visibility_warp import visible_warp
-
-                vis = visible_warp(pts, cams, rots, self.f, self.w, self.h, float(c.min_depth), float(c.depth_tol))
-            else:
-                vis = self.visible(pts, cams, rots)
+            vis = self.visible(pts, cams, rots)
+            keep = self.pool_keep
         seen = vis[:, 0] | vis[:, 1]
         self.last_visible_frac[sl] = seen[:, :k].float().mean(dim=1)
-        # A point both cameras see comes from either; then that camera's depth noise and calibration error.
-        use_b = (vis[:, 1] & (~vis[:, 0] | (torch.rand(seen.shape, device=dev) < 0.5))).unsqueeze(-1)
-        ray = torch.nn.functional.normalize(pts - torch.where(use_b, cams[:, 1:2], cams[:, 0:1]), dim=-1)
-        pts = pts + ray * (torch.randn(seen.shape, device=dev) * self.depth_std[sl].unsqueeze(1)).unsqueeze(-1)
-        if self.calib_on:
-            pts = self._through_pose_error(pts, use_b.squeeze(-1).long(), sl)
         ok = seen & (torch.rand(seen.shape, device=dev) >= self.drop_p[sl].unsqueeze(1))
         ok = ok & ((pts >= self.box_lo) & (pts <= self.box_hi)).all(dim=-1) & torch.isfinite(pts).all(dim=-1)
-        if self.keep_candidates:
-            if self.cand_xyz is None or self.cand_xyz.shape[1] != k:
-                self.cand_xyz = torch.zeros(self.n, k, 3, device=dev)
-                self.cand_ok = torch.zeros(self.n, k, dtype=torch.bool, device=dev)
-                self.cand_cam = torch.zeros(self.n, k, dtype=torch.long, device=dev)
-            self.cand_xyz[sl], self.cand_ok[sl], self.cand_cam[sl] = pts[:, :k], ok[:, :k], use_b[:, :k, 0].long()
-        ok[:, :k] &= "tool" in self.detect
-        if ok.shape[1] > k:
-            ok[:, k:] &= self.pool_keep
-        # n_points candidates, probability proportional to area (Gumbel top-k = weighted, no repeats).
+        draw = None
+        if self.snapshot_points:
+            idx, enough = self._draw(ok[:, :k])
+            dxyz, dcam = self._report(pts, vis, idx, sl)
+            draw = (dxyz, torch.gather(tool_local, 1, idx.unsqueeze(-1).expand(-1, -1, 3)), dcam, enough)
+        if "tool" not in self.detect:
+            ok[:, :k] = False
+        if keep is not None and not self.keep_all:
+            ok[:, k:] &= keep
+        # n_points of the candidates, probability proportional to area (Gumbel top-k = weighted, no repeats)
         gumbel = -torch.log(-torch.log(torch.rand(seen.shape, device=dev).clamp(1e-9, 1.0 - 1e-9)))
         key = torch.where(ok, torch.log(weight.clamp(min=1e-12)) + gumbel, torch.full_like(gumbel, float("-inf")))
         short = int(c.n_points) - key.shape[1]
         if short > 0:                       # fewer candidates than slots: the spare slots stay empty
             key = torch.cat((key, torch.full((n, short), float("-inf"), device=dev)), dim=1)
-            pts = torch.cat((pts, torch.zeros(n, short, 3, device=dev)), dim=1)
         top, idx = key.topk(int(c.n_points), dim=1)
-        mask = torch.isfinite(top)
-        xyz = torch.gather(pts, 1, idx.unsqueeze(-1).expand(-1, -1, 3)) * mask.unsqueeze(-1)
-        is_tool = mask & (idx < k)
-        local = torch.gather(tool_local, 1, idx.clamp(max=k - 1).unsqueeze(-1).expand(-1, -1, 3)) * is_tool.unsqueeze(-1)
-        cam = torch.gather(use_b.squeeze(-1).long(), 1, idx.clamp(max=use_b.shape[1] - 1)) * mask
-        return xyz, mask, local, is_tool, cam
+        idx = idx.clamp(max=pts.shape[1] - 1)
+        xyz, _ = self._report(pts, vis, idx, sl)
+        mask = torch.isfinite(top) & ((xyz >= self.box_lo) & (xyz <= self.box_hi)).all(dim=-1)
+        return xyz * mask.unsqueeze(-1), mask, mask & (idx < k), draw
+
+    def _report(self, pts, vis, idx, sl):
+        """The candidates ``idx`` (n, m) as the cameras report them: ``(xyz (n, m, 3), from camera 1 (n, m))``.
+        A point both cameras see comes from either; then that camera's depth noise and pose error."""
+        dev = pts.device
+        x = torch.gather(pts, 1, idx.unsqueeze(-1).expand(-1, -1, 3))
+        v0, v1 = torch.gather(vis[:, 0], 1, idx), torch.gather(vis[:, 1], 1, idx)
+        use_b = v1 & (~v0 | (torch.rand(idx.shape, device=dev) < 0.5))
+        cams = self.cams[sl]
+        ray = torch.nn.functional.normalize(x - torch.where(use_b.unsqueeze(-1), cams[:, 1:2], cams[:, 0:1]), dim=-1)
+        x = x + ray * (torch.randn(idx.shape, device=dev) * self.depth_std[sl].unsqueeze(1)).unsqueeze(-1)
+        if self.calib_on:
+            x = self._through_pose_error(x, use_b, sl)
+        return x, use_b
+
+    def _draw(self, ok):
+        """``snapshot_points`` of the seen tool candidates ``ok`` (n, k), uniformly with repeats:
+        ``(idx (n, s), enough (n,))``. Under ``snapshot_min_points`` seen: any candidates (the caller
+        replaces them)."""
+        n, k, s = ok.shape[0], ok.shape[1], self.snapshot_points
+        enough = ok.sum(dim=1) >= self.snapshot_min_points
+        cum = (ok | ~enough.unsqueeze(1)).long().cumsum(dim=1)                             # (n, k)
+        r = (torch.rand(n, s, device=ok.device) * cum[:, -1:]).long() + 1                   # 1..count
+        return torch.searchsorted(cum, r).clamp(max=k - 1), enough                          # the r-th seen one
 
     def _through_pose_error(self, x: torch.Tensor, cam: torch.Tensor, sl: slice = slice(None)) -> torch.Tensor:
         """Points ``x`` (n, P, 3), env frame, as camera ``cam`` (n, P) reports them: its pose error
         turns them about the camera and shifts them."""
-        c = cam.unsqueeze(-1).bool()
+        c = cam.unsqueeze(-1).bool()                     # camera 1's error, else camera 0's
         out = []
         for i in range(2):
             o = self.cams[sl][:, i:i + 1]
@@ -240,22 +280,23 @@ class Cameras:
 
         ``tool`` ``(N, K, 3)`` candidates on the tool's surface and ``tool_w`` ``(N, K)`` the area each
         stands for; ``body_pos`` ``(N, B, 3)`` / ``body_quat`` ``(N, B, 4)`` (wxyz) the robot's body
-        poses, env frame. ``tool_local`` ``(N, K, 3)``: the candidates in the tool's frame; each kept
-        point's is in ``last_local`` (``last_is_tool``: it is the tool's), delayed with the cloud.
+        poses, env frame. ``tool_local`` ``(N, K, 3)``: the candidates in the tool's frame (needed
+        for the snapshot draw, see ``snapshot_points``).
         """
         n, ch = self.n, self.CHUNK
         if tool_local is None:
             tool_local = torch.zeros_like(tool)
         parts = [self._live(slice(lo, min(lo + ch, n)), tool[lo:lo + ch], tool_w[lo:lo + ch],
                             body_pos[lo:lo + ch], body_quat[lo:lo + ch], tool_local[lo:lo + ch]) for lo in range(0, n, ch)]
-        xyz, mask, local, is_tool, cam = (torch.cat([p[i] for p in parts], dim=0) for i in range(5))
+        xyz, mask, is_tool = (torch.cat([p[i] for p in parts], dim=0) for i in range(3))
+        if self.snapshot_points:
+            self.draw_xyz, self.draw_local, self.draw_cam, self.draw_enough = (
+                torch.cat([p[3][i] for p in parts], dim=0) for i in range(4))
         if int(self.cfg.delay_max) > 0:
-            now = torch.cat((xyz - self.centre, mask.unsqueeze(-1).to(xyz.dtype), local,
-                             is_tool.unsqueeze(-1).to(xyz.dtype), cam.unsqueeze(-1).to(xyz.dtype)), dim=-1)
-            old = self.delay.push_and_read(now, self.fresh, self.lag).float()
-            mask, is_tool, cam = old[..., 3] > 0.5, old[..., 7] > 0.5, (old[..., 8] > 0.5).long()
-            xyz, local = (old[..., :3] + self.centre) * mask.unsqueeze(-1), old[..., 4:7] * is_tool.unsqueeze(-1)
+            what = (mask.to(xyz.dtype) + is_tool.to(xyz.dtype)).unsqueeze(-1)
+            old = self.delay.push_and_read(torch.cat((xyz - self.centre, what), dim=-1), self.fresh, self.lag).float()
+            mask, is_tool = old[..., 3] > 0.5, old[..., 3] > 1.5
+            xyz = (old[..., :3] + self.centre) * mask.unsqueeze(-1)
         self.fresh[:] = False
-        self.last_xyz, self.last_mask, self.last_local, self.last_is_tool = xyz, mask, local, is_tool
-        self.last_cam = cam
+        self.last_xyz, self.last_mask, self.last_is_tool = xyz, mask, is_tool
         return xyz, mask

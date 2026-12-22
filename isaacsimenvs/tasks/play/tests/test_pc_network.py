@@ -27,7 +27,9 @@ def test_layout():
     assert not set(lay["proprio_fields"]) & set(OBJECT_FIELDS)
     pc = cfg.obs.pointcloud
     m = pc.n_points + pc.n_goal
-    assert lay["policy_dim"] == lay["n_proprio"] + 4 * m
+    gd = 6 if pc.goal == "snapshot" else 3
+    assert lay["goal_dim"] == gd
+    assert lay["policy_dim"] == lay["n_proprio"] + 3 * pc.n_points + gd * pc.n_goal + m
     assert "keypoints_rel_goal" not in lay["critic_fields"]
 
 

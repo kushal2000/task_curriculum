@@ -207,13 +207,17 @@ def main() -> None:
             # MASTER_ADDR/MASTER_PORT/RANK/WORLD_SIZE). rl_games would otherwise build its own
             # `tcp://127.0.0.1:<hashed port>` group, which conflicts with torchrun's elastic agent
             # store and hangs in `_create_c10d_store` for two hours without printing anything.
-            # `a2c_common.py:110` is guarded with `if not dist.is_initialized()`, so it defers.
+            # `a2c_common.py` is guarded with `if not dist.is_initialized()`, so it defers.
             import torch.distributed as dist
 
+            # NCCL for CUDA tensors (the gradient all-reduces: gloo stages every minibatch's flat
+            # gradient through host memory; nov25 measured 4.5 ms vs 91.7 ms per all-reduce), gloo
+            # for any CPU tensor. As in task_curriculum_nov25; TRAIN_DIST_BACKEND=gloo opts out.
+            backend = os.getenv("TRAIN_DIST_BACKEND", "cuda:nccl,cpu:gloo")
             if not dist.is_initialized():
-                dist.init_process_group("gloo", timeout=timedelta(minutes=30))
+                dist.init_process_group(backend, timeout=timedelta(minutes=30))
                 print(
-                    f"[train] process group ready: gloo, rank {dist.get_rank()}/"
+                    f"[train] process group ready: {backend}, rank {dist.get_rank()}/"
                     f"{dist.get_world_size()}",
                     flush=True,
                 )

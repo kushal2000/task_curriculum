@@ -1,9 +1,10 @@
 """The rl_games actor for ``obs.mode: pointcloud``: PointNets in front of the usual SAPG LSTM actor.
 
-The env's ``policy`` observation is ``[proprio | live (n_live x 3) | goal (n_goal x 3) | mask]``
+The env's ``policy`` observation is ``[proprio | live (n_live x 3) | goal (n_goal x goal_dim) | mask]``
 (``tasks/play/perception/pointcloud_obs.py``). ``PCA2CBuilder`` (network name ``pc_actor_critic``)
 encodes it as ``[normalised proprio | PointNet(live) | PointNet(goal)]``, one PointNet per cloud
-(they differ in kind: partial, noisy and delayed against a clean whole surface), then runs
+(they differ in kind: the live cloud is partial, noisy and delayed; the goal is the snapshot's (p, g)
+pairs, goal_dim 6, or a clean whole surface, goal_dim 3), then runs
 rl_games' own ``[.., SAPG embedding] -> LSTM -> LayerNorm -> MLP -> mu``. The critic is rl_games'
 central value network on the privileged state, unchanged.
 
@@ -73,32 +74,34 @@ def register_network() -> None:
             def __init__(self, params, **kwargs):
                 pc = dict(params["pc"])
                 n_p, n_live, n_goal, d = int(pc["n_proprio"]), int(pc["n_live"]), int(pc["n_goal"]), int(pc["point_dim"])
+                gd = int(pc.get("goal_dim", d))
                 m, feat_one = n_live + n_goal, int(pc["feat_dim"])
-                full = n_p + m * d + m
+                full = n_p + n_live * d + n_goal * gd + m
                 if int(kwargs["coef_id_idx"]) != full:
                     raise ValueError(f"obs has {kwargs['coef_id_idx']} columns, the point-cloud layout needs {full}")
                 kwargs = dict(kwargs)
                 kwargs["coef_id_idx"] = n_p + 2 * feat_one           # the encoded obs: [proprio | f_live | f_goal | coef id]
                 kwargs["input_shape"] = (n_p + 2 * feat_one + 1,)
                 super().__init__(params, **kwargs)
-                self.n_proprio, self.n_live, self.n_pts, self.point_dim = n_p, n_live, m, d
+                self.n_proprio, self.n_live, self.n_goal, self.n_pts, self.point_dim, self.goal_dim = n_p, n_live, n_goal, m, d, gd
                 widths = tuple(int(w) for w in pc["widths"])
                 comp = bool(pc.get("compile", False))
                 self.pointnet = PointNet(d, widths=widths, out_dim=feat_one, compile=comp)
-                self.goal_pointnet = PointNet(d, widths=widths, out_dim=feat_one, compile=comp)
+                self.goal_pointnet = PointNet(gd, widths=widths, out_dim=feat_one, compile=comp)
                 self.proprio_rms = RunningMeanStd((n_p,))
 
             def forward(self, obs_dict):
                 obs = obs_dict["obs"]
-                n_p, m, d, k = self.n_proprio, self.n_pts, self.point_dim, self.n_live
+                n_p, m, d, gd, k, g = self.n_proprio, self.n_pts, self.point_dim, self.goal_dim, self.n_live, self.n_goal
                 proprio = self.proprio_rms(obs[:, :n_p])
-                points = obs[:, n_p:n_p + m * d].reshape(-1, m, d)
-                mask = obs[:, n_p + m * d:n_p + m * d + m] > 0.5
+                live = obs[:, n_p:n_p + k * d].reshape(-1, k, d)
+                end = n_p + k * d + g * gd
+                goal = obs[:, n_p + k * d:end].reshape(-1, g, gd)
+                mask = obs[:, end:end + m] > 0.5
                 with torch.autocast("cuda", dtype=torch.float16, enabled=obs.is_cuda):
-                    feat = torch.cat((self.pointnet(points[:, :k], mask[:, :k]),
-                                      self.goal_pointnet(points[:, k:], mask[:, k:])), dim=1)
+                    feat = torch.cat((self.pointnet(live, mask[:, :k]), self.goal_pointnet(goal, mask[:, k:])), dim=1)
                 encoded = dict(obs_dict)
-                encoded["obs"] = torch.cat((proprio, feat.to(proprio.dtype), obs[:, n_p + m * d + m:]), dim=1)
+                encoded["obs"] = torch.cat((proprio, feat.to(proprio.dtype), obs[:, end + m:]), dim=1)
                 return super().forward(encoded)
 
         def build(self, name, **kwargs):

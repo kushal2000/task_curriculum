@@ -446,6 +446,47 @@ class A2CBase(BaseAlgorithm):
         if self.normalize_rms_advantage:
             self.advantage_mean_std.train()
 
+    def _epoch_saves_all_state(self, epoch_num) -> bool:
+        """Rank 0, before the multi-GPU gather: does any save of this epoch use the gathered state? The
+        same conditions as the saves in ContinuousA2CBase.train() (save_freq / every-200 last, best
+        reward, max epochs / frames). From task_curriculum_nov25."""
+        if self.save_freq > 0:
+            k = epoch_num // self.save_freq
+            if (int(math.sqrt(k)) ** 2 == k and epoch_num % self.save_freq == 0) or epoch_num % 200 == 0:
+                return True
+        if self.game_rewards.current_size > 0:
+            if self.game_rewards.get_mean()[0] > self.last_mean_rewards and epoch_num >= 10:
+                return True
+        if (epoch_num >= self.max_epochs and self.max_epochs != -1) or (self.frame >= self.max_frames and self.max_frames != -1):
+            return True
+        return False
+
+    def sync_weights_from_rank0(self):
+        """Copy rank 0's actor and central-value weights (and their normalisers) to every rank."""
+        nets = [self.model] + ([self.central_value_net] if self.has_central_value else [])
+        with torch.no_grad():
+            for net in nets:
+                for t in list(net.state_dict().values()):
+                    if torch.is_tensor(t) and t.is_floating_point():
+                        dist.broadcast(t, 0)
+
+    def check_weights_in_sync(self, epoch_num):
+        """Every RL_SYNC_CHECK_EVERY epochs (default 100; 0 = never), compare a checksum of the actor
+        and critic weights across ranks and say so if they have drifted apart. One small all-reduce."""
+        every = int(os.getenv("RL_SYNC_CHECK_EVERY", "100"))
+        if not self.multi_gpu or every <= 0 or epoch_num % every != 0:
+            return
+        nets = [self.model] + ([self.central_value_net] if self.has_central_value else [])
+        with torch.no_grad():
+            sums = torch.stack([torch.stack([p.double().abs().sum() for p in n.parameters()]).sum() for n in nets])
+            lo, hi = sums.clone(), sums.clone()
+            dist.all_reduce(lo, op=dist.ReduceOp.MIN)
+            dist.all_reduce(hi, op=dist.ReduceOp.MAX)
+        rel = ((hi - lo) / hi.clamp_min(1e-12)).max().item()
+        if self.global_rank == 0:
+            print(f"[sync] epoch {epoch_num}: max relative weight-checksum spread across ranks {rel:.2e}"
+                  + ("  <-- RANKS HAVE DIVERGED" if rel > 1e-4 else ""), flush=True)
+
     def update_lr(self, lr):
         if self.multi_gpu:
             lr_tensor = torch.tensor([lr], device=self.device)
@@ -1564,10 +1605,12 @@ class ContinuousA2CBase(A2CBase):
         self.curr_frames = self.batch_size_envs
 
         if self.multi_gpu:
+            # Every rank starts from rank 0's weights: the actor AND the central-value critic, whose
+            # initialisation otherwise differs per rank (seed + rank). Averaged gradients cannot
+            # bring apart weights back together, so an unsynced critic stays a different network
+            # on every GPU for the whole run.
             print("====================broadcasting parameters")
-            model_params = [self.model.state_dict()]
-            dist.broadcast_object_list(model_params, 0)
-            self.model.load_state_dict(model_params[0])
+            self.sync_weights_from_rank0()
             
         # for _ in range(0):
         #     self.play_steps()
@@ -1584,6 +1627,7 @@ class ContinuousA2CBase(A2CBase):
 
             # cleaning memory to optimize space
             self.dataset.update_values_dict(None)
+            self.check_weights_in_sync(epoch_num)
             should_exit = False
 
             if self.global_rank == 0:
@@ -1608,11 +1652,18 @@ class ContinuousA2CBase(A2CBase):
                     self.writer.add_scalar('losses/aug_loss', np.mean(aug_losses), frame)
 
                 if self.multi_gpu:
-                    # gather state from all gpus
-                    state = self.get_full_state_weights()
-                    state_list = [None] * self.world_size
-                    dist.gather_object(state, state_list)
-                    all_state_dict = {i: state_list[i] for i in range(self.world_size)}
+                    # Gather every GPU's full state ONLY on epochs that save it (task_curriculum_nov25,
+                    # 2026-11-29: gathering the pickled state each epoch cost ~5 s of a ~11.6 s epoch).
+                    # Rank 0 decides; the flag is broadcast.
+                    need = torch.tensor(float(self._epoch_saves_all_state(epoch_num)), device=self.device)
+                    dist.broadcast(need, 0)
+                    if bool(need.item()):
+                        state = self.get_full_state_weights()
+                        state_list = [None] * self.world_size
+                        dist.gather_object(state, state_list)
+                        all_state_dict = {i: state_list[i] for i in range(self.world_size)}
+                    else:
+                        all_state_dict = None
                 else:
                     all_state_dict = None
 
@@ -1706,8 +1757,11 @@ class ContinuousA2CBase(A2CBase):
                 update_time = 0
             else:
                 if self.multi_gpu:
-                    state = self.get_full_state_weights()
-                    dist.gather_object(state)
+                    need = torch.zeros((), device=self.device)
+                    dist.broadcast(need, 0)                      # rank 0: does this epoch save the full state?
+                    if bool(need.item()):
+                        state = self.get_full_state_weights()
+                        dist.gather_object(state)
 
             if self.multi_gpu:
                 should_exit_t = torch.tensor(should_exit, device=self.device).float()

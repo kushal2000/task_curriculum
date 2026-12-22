@@ -1,0 +1,60 @@
+#!/bin/bash
+#SBATCH --job-name=play_train_multigpu
+#SBATCH --partition=portal
+#SBATCH --exclude=portal-compute-01
+#SBATCH --gres=gpu:2
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=320G
+#SBATCH --time=7-00:00:00
+#SBATCH --requeue
+#SBATCH --chdir=/share/portal/kk837/realworld_rl
+#SBATCH --output=/share/portal/kk837/realworld_rl/slurm_logs/%x_%j.out
+#
+# Train Play on several GPUs of one node: torchrun, one rank per GPU, the settings of train.sub, ENVS
+# per rank (default 12288). The GPU count is --gres's (default 2; for 4: sbatch --gres=gpu:4 --mem=600G).
+# Batch sizes are per rank (cfg/train/PlaySAPG.yaml), so 2 x 12288 envs make the same global minibatch
+# as one GPU with 24576. Gradients and normaliser moments are all-reduced over NCCL, CPU objects over
+# gloo (isaacsimenvs/train.py --distributed).
+#
+#   ROBOT=left OBS=pointcloud NAME=left_pc sbatch -J left_pc experiments/common_scripts/train_multigpu.sub
+#
+# The run directory is fixed here, so all ranks write to the same one:
+# train_dir/rl_training/<date>_<NAME>/<time>/ (only rank 0 writes checkpoints, wandb and viewers).
+source experiments/common_scripts/_common.sh
+
+NGPU=$(nvidia-smi -L | wc -l)
+OBS="${OBS:-keypoints}"
+SEED="${SEED:-$(( INDEX + 1 ))}"
+NAME="${NAME:-play_${ROBOT:-right}_${OBS}_${NGPU}gpu}_s${SEED}"
+ENVS="${ENVS:-12288}"
+RUN_DIR="train_dir/rl_training/$(date +%F)_${NAME}/$(date +%H-%M-%S)"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-8}" NCCL_DEBUG="${NCCL_DEBUG:-WARN}"
+# portal-compute-02 (task_curriculum_nov25, 2026-12-03): NCCL's GPU-to-GPU path hangs on the first
+# collective there (NCCL_P2P_DISABLE=1 passed every all_reduce: host shared memory instead), and
+# PhysX hit "illegal memory access" on ranks 1-3 unless each rank sees only its own GPU (rank_gpu.sh).
+RUNNER=()
+case "$(hostname -s)" in
+    portal-compute-02) export NCCL_P2P_DISABLE=1; ISOLATE_GPUS="${ISOLATE_GPUS:-1}"
+                       echo "[train] $(hostname -s): NCCL_P2P_DISABLE=1" ;;
+esac
+[ "${ISOLATE_GPUS:-0}" = 1 ] && RUNNER=(--no-python "$PWD/experiments/common_scripts/rank_gpu.sh" "$PY")
+
+ARGS=(--task "$TASK" --agent rl_games_sapg_cfg_entry_point --headless --distributed --exp_name "$NAME"
+      env.obs.mode="$OBS" agent.params.seed="$SEED" hydra.run.dir="$RUN_DIR"
+      env.scene.num_envs="$ENVS")
+[ -n "${CKPT:-}" ] && ARGS+=(--checkpoint "$CKPT" --checkpoint_load_mode "${LOAD_MODE:-weights}")
+[ "${WANDB:-1}" = 1 ] && ARGS+=(--wandb_activate --wandb_project "${WANDB_PROJECT:-realworld_rl}" --wandb_name "$NAME"
+                                --wandb_tags "$OBS" "${ROBOT:-right}" "s$SEED" "job:$JOB" "${NGPU}gpu")
+[ "${VIEWER:-1}" = 1 ] && ARGS+=(--capture_viewer)
+
+echo "[train] name=$NAME task=$TASK obs=$OBS seed=$SEED gpus=$NGPU envs/rank=$ENVS isolate=${ISOLATE_GPUS:-0} run_dir=$RUN_DIR ckpt=${CKPT:-none} extra=$*"
+provenance train
+nvidia-smi topo -m 2>/dev/null | head -n $(( NGPU + 1 ))
+START=$(date +%s)
+run_watched "${NAME}_${JOB}" "$PWD/.venv_isaacsim/bin/torchrun" --standalone --nnodes=1 --nproc_per_node="$NGPU" \
+    "${RUNNER[@]}" isaacsimenvs/train.py "${ARGS[@]}" "$@"
+RC=$?
+echo "[train] name=$NAME exit=$RC wall_s=$(( $(date +%s) - START ))"
+exit $RC

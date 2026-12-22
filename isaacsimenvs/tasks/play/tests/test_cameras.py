@@ -140,42 +140,41 @@ def test_delay_returns_an_older_cloud(scene):
     assert abs(z(fourth) - z(first) - 0.01) < 2e-3                                # two steps later
 
 
-def test_each_point_knows_which_bit_of_the_tool_it_is(scene):
-    """``last_local``: every kept point's position in the tool's frame, through the delay too (for the
-    goal snapshot: that bit of the tool at the goal pose is the point's target)."""
+def test_snapshot_draw_knows_which_bit_of_the_tool_each_point_is(scene):
+    """``snapshot_points``: each observe draws seen tool points, undelayed, each with its position in
+    the tool's frame (that bit of the tool at the goal pose is the point's target)."""
     shapes, pos, quat, _, area, (bp, bq) = scene
     cfg = pc_cfg(**NO_POSE_ERROR, depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=3, use_warp=False)
     cams = make_cameras(cfg)
+    cams.snapshot_points, cams.snapshot_min_points = 64, 16
     cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
     cams.lag[:] = 2
     local0 = shapes.pool_local(K)
-    first, _ = cams.observe(shapes.to_world(local0, pos, quat), area, bp, bq, tool_local=local0)
-    tool = cams.last_is_tool
-    assert tool.equal(cams.last_mask)                           # tool only: every kept point is the tool's
-    back = shapes.to_world(cams.last_local, pos, quat)
-    assert (back - first)[tool].abs().max().item() < 2e-3       # float16 in the delay line
     moved = pos + torch.tensor([0.0, 0.0, 0.01], device=DEVICE)
-    for _ in range(2):                                          # two steps later the cloud is still frame 0's
-        cams.observe(shapes.to_world(local0, moved, quat), area, bp, bq, tool_local=local0)
-    back = shapes.to_world(cams.last_local, pos, quat)
-    assert (back - cams.last_xyz)[cams.last_is_tool].abs().max().item() < 2e-3
+    for p in (pos, moved):                                      # the draw is this frame's, not the delayed one
+        cams.observe(shapes.to_world(local0, p, quat), area, bp, bq, tool_local=local0)
+        ok = cams.draw_enough
+        assert ok.float().mean().item() > 0.9
+        assert (shapes.to_world(cams.draw_local, p, quat) - cams.draw_xyz)[ok].abs().max().item() < 1e-5
 
 
 def test_camera_pose_error_turns_about_the_camera(scene):
-    """With a pose error, each kept point is its true position as its own camera reports it
+    """With a pose error, each seen point is its true position as its own camera reports it
     (``reported``), and the error turns about the camera: 2 deg moves a point ~0.8 m away by cm."""
     shapes, pos, quat, _, area, (bp, bq) = scene
     cfg = pc_cfg(depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=2, use_warp=False,
                  calib_shift_m=0.0, calib_rot_deg=2.0)
     cams = make_cameras(cfg)
+    cams.snapshot_points, cams.snapshot_min_points = 64, 16
     cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
     local = shapes.pool_local(K)
-    xyz, mask = cams.observe(shapes.to_world(local, pos, quat), area, bp, bq, tool_local=local)
-    true = shapes.to_world(cams.last_local, pos, quat)
-    assert (cams.reported(true, cams.last_cam) - xyz)[mask].abs().max().item() < 2e-3   # float16 delay line
-    shift = (xyz - true)[mask].norm(dim=-1)
+    cams.observe(shapes.to_world(local, pos, quat), area, bp, bq, tool_local=local)
+    ok = cams.draw_enough
+    true = shapes.to_world(cams.draw_local, pos, quat)
+    assert (cams.reported(true, cams.draw_cam) - cams.draw_xyz)[ok].abs().max().item() < 1e-5
+    shift = (cams.draw_xyz - true)[ok].norm(dim=-1)
     assert shift.max().item() > 0.01                            # about the camera, not about the cloud
-    assert set(cams.last_cam[mask].unique().tolist()) == {0, 1}  # both cameras contribute
+    assert set(cams.draw_cam[ok].unique().tolist()) == {False, True}  # both cameras contribute
 
 
 def test_camera_pose_error_is_bounded_in_total():
@@ -190,12 +189,13 @@ def test_camera_pose_error_is_bounded_in_total():
     assert shift.max().item() <= 0.01 + 1e-6 and shift.max().item() > 0.008
 
 
+@pytest.mark.parametrize("use_warp", [False, pytest.param(True, marks=pytest.mark.skipif(DEVICE == "cpu", reason="Warp: CUDA"))])
 @pytest.mark.parametrize("detect", [("tool",), ("tool", "hand"), ("tool", "hand", "arm"), ("hand",)])
-def test_detect_keeps_points_of_the_listed_parts(scene, detect):
+def test_detect_keeps_points_of_the_listed_parts(scene, detect, use_warp):
     """``detect``: the cloud keeps points of the tool, the hand and the arm only as listed."""
     shapes, pos, quat, pts, area, _ = scene
     cfg = pc_cfg(**NO_POSE_ERROR, detect=detect, depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0),
-                 delay_max=0, use_warp=False, n_points=K + 2)
+                 delay_max=0, use_warp=use_warp, n_points=K + 2)
     spec = get_robot_spec("flexiv_right_wuji")
     root = torch.tensor(ROBOT_ROOT_POS, device=DEVICE)
     cam_pos = torch.tensor([spec.cameras[c][0] for c in cfg.cameras], device=DEVICE) + root
@@ -213,3 +213,20 @@ def test_detect_keeps_points_of_the_listed_parts(scene, detect):
     near = lambda b: (xyz - body_pos[:, b:b + 1]).norm(dim=-1) < 1e-4    # noqa: E731
     assert (robot & near(0)).any().item() == ("hand" in detect)
     assert (robot & near(1)).any().item() == ("arm" in detect)
+
+
+def test_delay_line_matches_rewriting_the_history():
+    """DelayLine reads, flushes included, equal those of a buffer whose history is set to the value at a flush."""
+    from isaacsimenvs.tasks.play.perception.delay import DelayLine
+
+    g = torch.Generator().manual_seed(0)
+    n, size = 64, 4
+    line = DelayLine(n, size - 1, 2, "cpu")
+    hist = torch.zeros(size, n, 2)
+    for _ in range(40):
+        v = torch.randn(n, 2, generator=g)
+        flush = torch.rand(n, generator=g) < 0.15
+        lag = torch.randint(0, size, (n,), generator=g)
+        hist = torch.cat((v.unsqueeze(0), hist[:-1]))
+        hist = torch.where(flush.view(1, n, 1), v.unsqueeze(0), hist)
+        assert line.push_and_read(v, flush, lag).equal(hist[lag, torch.arange(n)])
