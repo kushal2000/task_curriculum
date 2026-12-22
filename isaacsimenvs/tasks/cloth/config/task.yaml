@@ -47,7 +47,6 @@ common:
     keypoint_tolerance: 0.04
     goal_angle_deg: null                 # [lo, hi] deg: a goal fold angle per episode instead of the full fold (rigid only)
     keypoint_tolerance_deg: 0.0          # with goal_angle_deg: the tolerance is at least this angle's chord at the far corners
-    fold_error_points: keypoints         # keypoints (the moving half's 4 corners) | moving_half (all its particles)
 
   # --- what the policy and critic read
   obs:

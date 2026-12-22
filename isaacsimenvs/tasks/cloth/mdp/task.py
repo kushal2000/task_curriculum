@@ -145,8 +145,6 @@ class ClothTask:
         self.env_origins = env_origins
         self.extras = extras
         self.geometry = FoldGeometry(layout, num_envs=num_envs, device=device, observed_goal_quat=observed_goal_quat)
-        if cfg.cloth.fold_error_points == "moving_half":
-            self.geometry.score_moving_half()
         self.object_scale = layout.object_scale
         #: ``cloth.goal_angle_deg`` [rad]: the range each episode's goal angle is drawn from; None: the full fold.
         self.goal_angle_range = None

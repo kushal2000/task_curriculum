@@ -24,6 +24,7 @@ _NOT_CARRIED = ("env.scene.num_envs",)
 #: ``cloth.fold_error_points`` only set rewards, so the policy's world is the same without them. A training that
 #: used one runs again from the branch yiboc/2026-12-22_snapshot_before_cleanup.
 _REMOVED_FIELDS = (
+    "cloth.fold_error_points",
     "reward.progress_goal",
     "multi_finger.lift_weights", "multi_finger.lift_angle_deg", "multi_finger.lift_rew", "multi_finger.lift_max_height",
 )

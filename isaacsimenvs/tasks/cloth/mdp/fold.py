@@ -192,9 +192,6 @@ class FoldGeometry:
         #: The stationary half's fit and the keypoints' fit, each reusing its rows that did not move.
         self._frame_svd = ReusedSvd()
         self._kabsch_svd = ReusedSvd()
-        #: The half fold's error is the farthest of every moving-half particle from its goal place, not
-        #: of the four keypoints alone (``score_moving_half``).
-        self.moving_half_scored = False
         self.moving_idx = torch.tensor(
             sorted(set(half_indices(layout.resolution, layout.fold_axis, positive=True))), device=device, dtype=torch.long
         )
@@ -270,13 +267,6 @@ class FoldGeometry:
         self.goal_angle = torch.full((self.num_envs,), math.pi, device=self.device)
         self._is_moving = torch.zeros(self.rest_local.shape[0], dtype=torch.bool, device=self.device)
         self._is_moving[self.moving_idx] = True
-
-    def score_moving_half(self) -> None:
-        """The half fold's error becomes the farthest any particle of the moving half is from its goal
-        place (``cloth.fold_error_points: moving_half``). The four keypoints are the half's corners, at
-        y = +-1: a piece of a slit half that carries none of them (the middle of three) would otherwise
-        not be asked to fold."""
-        self.moving_half_scored = True
 
     def _goal_rest(self, full_fold_rest: torch.Tensor, idx: torch.Tensor | None = None) -> torch.Tensor:
         """Rest-frame goal positions of the sheet's points ``idx`` (all of them when None): the full
@@ -392,10 +382,7 @@ class FoldGeometry:
         keypoints = points_w[:, self.keypoint_idx, :]
         targets = self.folded_w(r, c, self._goal_rest(self.kp_folded_rest, self.keypoint_idx))
         # The max, not the mean: a fold with one corner still flat on the table is not a fold.
-        if self.moving_half_scored:
-            fold_error = (points_w[:, self.moving_idx, :] - self.folded_half_w_from(r, c)).norm(dim=-1).amax(dim=-1)
-        else:
-            fold_error = (keypoints - targets).norm(dim=-1).amax(dim=-1)
+        fold_error = (keypoints - targets).norm(dim=-1).amax(dim=-1)
         return FoldView(
             points_w=points_w,
             points_vel_w=points_vel_w,
@@ -532,11 +519,7 @@ class FoldGeometry:
     def folded_half_w(self, view: FoldView) -> torch.Tensor:
         """``(N, M, 3)``: where every point of the moving half belongs when folded -- the goal drawn
         as a copy of the sheet, from the same construction as the scored targets."""
-        return self.folded_half_w_from(view.frame_r, view.frame_c)
-
-    def folded_half_w_from(self, frame_r: torch.Tensor, frame_c: torch.Tensor) -> torch.Tensor:
-        """:meth:`folded_half_w` on the stationary half's frame ``(frame_r, frame_c)``."""
-        return self.folded_w(frame_r, frame_c, self._goal_rest(self.mv_folded_rest, self.moving_idx))
+        return self.folded_w(view.frame_r, view.frame_c, self._goal_rest(self.mv_folded_rest, self.moving_idx))
 
     def folded_half_topology(self) -> list[int]:
         """Triangle indices for :meth:`folded_half_w`. Winding reversed: a fold is a reflection, and

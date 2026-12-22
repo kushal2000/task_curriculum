@@ -109,24 +109,6 @@ def test_goal_angle_targets():
     assert float((x_axis - want).abs().max()) < 1e-6
 
 
-def test_moving_half_fold_error():
-    """``score_moving_half``: a folded half with its middle rows (no keypoint on them) left flat has no
-    error on the four keypoints, and the chord of the fold at its far edge on the moving half."""
-    num_envs = 4
-    xy_scale = torch.rand(num_envs) * 0.8 + 0.7
-    corners, moving_half = _stage1_geometry(num_envs, xy_scale), _stage1_geometry(num_envs, xy_scale)
-    moving_half.score_moving_half()
-    rest = corners.rest_local.unsqueeze(0) * corners.scale3
-    zero = torch.zeros(num_envs, rest.shape[1], 3)
-    folded = corners.sheet_folded_rest.clone()
-    assert float(moving_half.derive(folded, zero).fold_error.max()) < 1e-6
-    middle = corners.moving_idx[rest[0, corners.moving_idx, 1].abs() < 0.5 * rest[0, :, 1].max()]
-    folded[:, middle] = rest[:, middle]
-    assert float(corners.derive(folded, zero).fold_error.max()) < 1e-6
-    side = xy_scale * corners.layout.size
-    assert float((moving_half.derive(folded, zero).fold_error - side).abs().max()) < 1e-5
-
-
 def test_count_fingers():
     """multiFinger count: fingers pressing on the moving half, plus the thumb on the stationary half."""
     multi_finger = SimpleNamespace(on=True, contact_force=0.1, progress_thumb=True)
