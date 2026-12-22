@@ -60,6 +60,18 @@ def allocate_envs(weights, num_envs: int, seed: int) -> np.ndarray:
     return np.random.default_rng(seed).permutation(env_shape)
 
 
+def _reduce_pieces(hinge_angles: torch.Tensor, on_crease: torch.Tensor, pieces: str) -> torch.Tensor:
+    """``(N,)`` from ``hinge_angles`` (N, H) >= 0, over the hinges ``on_crease`` (N, H) bool: the smallest
+    (``lagging``), the largest (``leading``) or the ``mean``."""
+    if pieces == "lagging":
+        return hinge_angles.masked_fill(~on_crease, float("inf")).amin(dim=1)
+    if pieces == "leading":
+        return hinge_angles.masked_fill(~on_crease, 0.0).amax(dim=1)
+    if pieces == "mean":
+        return (hinge_angles * on_crease).sum(dim=1) / on_crease.sum(dim=1).clamp(min=1)
+    raise ValueError(f"crease_angle: pieces must be lagging, leading or mean, got {pieces!r}")
+
+
 class RigidBackend(ClothBackend):
     """The fold-shape pool as the manipuland, on PhysX."""
 
@@ -181,9 +193,9 @@ class RigidBackend(ClothBackend):
         self.plasticity = HingePlasticity(self)
         if self._finger_link_names is not None:
             self.penetration = FingerPenetration(
-                self, self._finger_link_names, self.cfg.termination.max_finger_penetration
+                self, self._finger_link_names, self.cfg.termination.max_finger_penetration,
+                measure_force=self.cfg.multi_finger.on,
             )
-            self.penetration.measure_force = self.cfg.multi_finger.on
         self.shape_weights = self.shape_weights.to(self.device)
         pool_scene.init_start_folds(self)
         if self.goal_tasks is not None:
@@ -341,32 +353,25 @@ class RigidBackend(ClothBackend):
         margin = self.physics_dr.sample["contact_margin"][env_ids]
         return math.pi - torch.asin((2.0 * margin / half_side).clamp(0.0, 1.0))
 
-    def crease_angle(self, mean: bool = False) -> torch.Tensor | None:
-        """The half-fold hinges (``fold_shapes.HALF_FOLD``'s, the pieces of the centre crease) of each env's
-        active shape: the smallest of their angles' magnitudes, so the piece that lags sets it (``mean``:
-        their mean). The magnitude: the simulator's joint frame decides the sign (``checks.calibrate_start_signs``), and the
-        table stops a fold the other way."""
+    def crease_angle(self, pieces: str = "lagging") -> torch.Tensor | None:
+        """Read from the half-fold hinges (``fold_shapes.HALF_FOLD``'s, the pieces of the centre crease) of
+        each env's active shape, as magnitudes: the simulator's joint frame decides the sign
+        (``checks.calibrate_start_signs``), and the table stops a fold the other way."""
         if self.physics_dr is None:
             return None
-        centre = self.physics_dr.centre
-        inf = float("inf")
+        crease_hinges = self.physics_dr.centre                # per shape: which of its hinges are on the crease
         if self.pool.mv is not None:
             if self._crease_mask is None:
-                mask = torch.zeros((self.num_envs, self.pool.mv.max_dofs), dtype=torch.bool, device=self.device)
-                for s, cen in enumerate(centre):
-                    mask[self.pool.members(s), : cen.numel()] = cen
-                self._crease_mask = mask
-            q = self.pool.hinge_angles().abs()
-            if mean:
-                return (q * self._crease_mask).sum(dim=1) / self._crease_mask.sum(dim=1).clamp(min=1)
-            return torch.where(self._crease_mask, q, inf).amin(dim=1)
+                self._crease_mask = torch.zeros((self.num_envs, self.pool.mv.max_dofs), dtype=torch.bool, device=self.device)
+                for shape, on_crease in enumerate(crease_hinges):
+                    self._crease_mask[self.pool.members(shape), : on_crease.numel()] = on_crease
+            return _reduce_pieces(self.pool.hinge_angles().abs(), self._crease_mask, pieces)
         angle = torch.zeros(self.num_envs, device=self.device)
-        for s, (art, cen) in enumerate(zip(self.arts, centre)):
-            members = self.pool.members(s)
-            q = to_torch(art.data.joint_pos).abs()
-            on = self.pool.active[members] == s
-            piece = q[:, cen].mean(dim=1) if mean else torch.where(cen.unsqueeze(0), q, inf).amin(dim=1)
-            angle[members[on]] = piece[on]
+        for shape, (art, on_crease) in enumerate(zip(self.arts, crease_hinges)):
+            members = self.pool.members(shape)
+            active = self.pool.active[members] == shape
+            hinge_angles = to_torch(art.data.joint_pos).abs()
+            angle[members[active]] = _reduce_pieces(hinge_angles, on_crease.expand_as(hinge_angles), pieces)[active]
         return angle
 
     def end_reset(self, env_ids: torch.Tensor) -> None:

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import statistics
 import sys
@@ -305,6 +304,7 @@ def main() -> None:
     import torch
 
     import isaacsimenvs  # noqa: F401  gym.register side effects
+    from isaacsimenvs.scripts.evaluation.finger_stats import FingerStats
     from isaacsimenvs.scripts.evaluation.player import PretrainedPlayer
     from isaacsimenvs.tasks.loader import hydra_task_config_with_yaml
 
@@ -388,30 +388,7 @@ def main() -> None:
         _has_fold = hasattr(inner, "fold_error") and hasattr(inner, "footprint_ratio")
         best_fold_err = torch.full((num_envs,), float("inf"), device=device) if _has_fold else None
         best_footprint = torch.full((num_envs,), float("inf"), device=device) if _has_fold else None
-        # multiFinger: the fold progress made [m] with each finger count, and with each finger pressing.
-        _fingers = _has_fold and task is not None and getattr(inner.cfg, "multi_finger", None) is not None and inner.cfg.multi_finger.on
-        progress_by_count = torch.zeros(6, device=device) if _fingers else None
-        progress_by_finger = torch.zeros(5, 2, device=device) if _fingers else None
-        force_by_finger = torch.zeros(5, 2, device=device) if _fingers else None
-        # The same by the fold angle reached (the largest hinge angle, ratcheted): per bin, the angle
-        # gained [rad] and, weighted by it, each finger's force on the moving half, its vertical part,
-        # its force on the stationary half, and whether it presses on the moving half.
-        ANGLE_BINS_DEG = (0.0, 2.0, 5.0, 10.0, 30.0, 90.0, 181.0)
-        _edges = torch.tensor(ANGLE_BINS_DEG[1:-1], device=device).deg2rad() if _fingers else None
-        best_angle = torch.zeros(num_envs, device=device) if _fingers else None
-        peak_angle = torch.zeros(num_envs, device=device)
-        peak_over_goal = torch.full((num_envs,), -10.0, device=device)
-        angle_gain_by_bin = torch.zeros(len(ANGLE_BINS_DEG) - 1, device=device) if _fingers else None
-        lift_by_bin = torch.zeros(len(ANGLE_BINS_DEG) - 1, 5, 4, device=device) if _fingers else None
-        # While the fold angle is under 30 deg and rising: the histogram of each touching finger's force on
-        # the moving half [N] and of its fingertip height over the plate it presses [mm] (finger_height).
-        FORCE_EDGES = (0.0, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 1e9)
-        HEIGHT_EDGES_MM = (-1e9, -10.0, -5.0, -2.0, 0.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 1e9)
-        _force_edges = torch.tensor(FORCE_EDGES[1:-1], device=device) if _fingers else None
-        _height_edges = torch.tensor(HEIGHT_EDGES_MM[1:-1], device=device) * 1e-3 if _fingers else None
-        lift_force_hist = torch.zeros(5, len(FORCE_EDGES) - 1, device=device) if _fingers else None
-        lift_height_hist = torch.zeros(5, len(HEIGHT_EDGES_MM) - 1, device=device) if _fingers else None
-        start_height_hist = torch.zeros(5, len(HEIGHT_EDGES_MM) - 1, device=device) if _fingers else None
+        finger_stats = FingerStats(inner) if _has_fold and FingerStats.applies_to(inner) else None
         # The surface criterion's distances (``termination.success: surface``), best over the episode.
         surface_success = bool(getattr(task, "surface", False))
         best_aligned_dist = torch.full((num_envs,), float("inf"), device=device) if surface_success else None
@@ -465,55 +442,9 @@ def main() -> None:
               # only while the env is on its first episode, like every other statistic here.
               if best_fold_err is not None:
                   fe = inner.fold_error()
-                  if _fingers:
-                      gain = torch.where(scoring & torch.isfinite(best_fold_err), (best_fold_err - fe).clamp(min=0.0), torch.zeros_like(fe))
-                      progress_by_count.index_add_(0, task.fingers_on_sheet.clamp(max=5), gain)
-                      finger_force = inner.backend.finger_contact_force()
-                      pressing = finger_force >= float(inner.cfg.multi_finger.contact_force)
-                      force_by_finger += (finger_force * gain[:, None, None]).sum(dim=0)
-                      pool = inner.backend.pool
-                      if pool.mv is not None:
-                          angle = pool.hinge_angles().abs().amax(dim=-1)
-                      else:  # one shape per env: each shape's own articulation view
-                          angle = torch.zeros(num_envs, device=device)
-                          for s, art in enumerate(inner.backend.arts):
-                              joint_pos = art.data.joint_pos
-                              joint_pos = joint_pos.torch if hasattr(joint_pos, "torch") else joint_pos
-                              angle[pool.members(s)] = joint_pos.abs().amax(dim=-1).to(device)
-                      angle_gain = torch.where(scoring, (angle - best_angle).clamp(min=0.0), torch.zeros_like(angle))
-                      # The widest fold each first episode reached, with its goal angle (can the sheet close past it?).
-                      peak_angle = torch.where(scoring, torch.maximum(peak_angle, angle), peak_angle)
-                      if task.geometry.goal_angle is not None:
-                          peak_over_goal = torch.where(scoring, torch.maximum(peak_over_goal, angle - task.geometry.goal_angle), peak_over_goal)
-                      # An env that just reset starts its ratchet again (its angle fell back to flat).
-                      best_angle = torch.where(angle < 0.5 * best_angle, angle, torch.maximum(best_angle, angle))
-                      bin_of = torch.bucketize(angle, _edges)
-                      per_finger = torch.stack(
-                          (finger_force[..., 0], inner.backend.penetration.finger_force_z, finger_force[..., 1], pressing[..., 0].float()), dim=-1
-                      )
-                      angle_gain_by_bin.index_add_(0, bin_of, angle_gain)
-                      lift_by_bin.index_add_(0, bin_of, per_finger * angle_gain[:, None, None])
-                      lifting = (scoring & (angle_gain > 0.0) & (angle < 0.5236))[:, None]
-                      touching = finger_force[..., 0] > 0.0
-                      state_now = inner.sim_state()
-                      height = inner.backend.penetration.finger_height(task.fingertip_pads_w(state_now))
-                      # Over the plate's contact shell (the surface a finger meets), not its mid-plane.
-                      height = height - inner.backend.physics_dr.sample["contact_margin"][:, None]
-                      for finger in range(5):
-                          sel = (lifting & touching)[:, finger]
-                          lift_force_hist[finger] += torch.bincount(
-                              torch.bucketize(finger_force[sel, finger, 0], _force_edges), minlength=len(FORCE_EDGES) - 1
-                          )
-                          sel = sel & (finger_force[:, finger, 0] >= 0.1)
-                          lift_height_hist[finger] += torch.bincount(
-                              torch.bucketize(height[sel, finger], _height_edges), minlength=len(HEIGHT_EDGES_MM) - 1
-                          )
-                          # The sheet still flat (under 1 deg): every pressing finger is on top of it.
-                          sel = scoring & (angle < 0.01745) & (finger_force[:, finger, 0] >= 0.1)
-                          start_height_hist[finger] += torch.bincount(
-                              torch.bucketize(height[sel, finger], _height_edges), minlength=len(HEIGHT_EDGES_MM) - 1
-                          )
-                      progress_by_finger += (pressing.float() * gain[:, None, None]).sum(dim=0)
+                  if finger_stats is not None:
+                      drop = (best_fold_err - fe).clamp(min=0.0)
+                      finger_stats.update(scoring, torch.where(scoring & torch.isfinite(best_fold_err), drop, 0.0))
                   best_fold_err = torch.where(
                       scoring, torch.minimum(best_fold_err, fe), best_fold_err
                   )
@@ -649,36 +580,8 @@ def main() -> None:
             # The fold pool's per-env sheet side [m], fixed for the run.
             result["per_env_sheet_size"] = [round(float(v), 4) for v in inner.backend.env_size.cpu()]
 
-        if _fingers:
-            total = float(progress_by_count.sum().clamp(min=1e-9))
-            result["fold_progress_fingers"] = {
-                # The share of all fold progress (the ratcheted drop of the fold error) made with n fingers counted.
-                "share_by_count": [round(float(v) / total, 4) for v in progress_by_count],
-                # ... and with each finger pressing on the moving half / on the stationary half.
-                "fingers": list(inner.backend.robot_spec.fingertip_link_names),
-                "share_pressing_moving": [round(float(v) / total, 4) for v in progress_by_finger[:, 0]],
-                "share_pressing_stationary": [round(float(v) / total, 4) for v in progress_by_finger[:, 1]],
-                # Each finger's contact force [N] on the two halves, averaged over the fold progress.
-                "force_moving": [round(float(v) / total, 3) for v in force_by_finger[:, 0]],
-                "force_stationary": [round(float(v) / total, 3) for v in force_by_finger[:, 1]],
-                "lift_under_30deg": {
-                    "force_edges_N": list(FORCE_EDGES), "force_hist": lift_force_hist.long().tolist(),
-                    "height_edges_mm": list(HEIGHT_EDGES_MM), "height_hist_pressing": lift_height_hist.long().tolist(),
-                    "height_hist_flat_sheet": start_height_hist.long().tolist(),
-                },
-                "peak_hinge_deg": [round(math.degrees(float(v)), 1) for v in peak_angle],
-                "peak_over_goal_deg": [round(math.degrees(float(v)), 1) for v in peak_over_goal],
-                "by_angle": [
-                    {
-                        "deg": [ANGLE_BINS_DEG[k], ANGLE_BINS_DEG[k + 1]],
-                        **{
-                            name: [round(float(v) / float(angle_gain_by_bin[k].clamp(min=1e-9)), 3) for v in lift_by_bin[k, :, j]]
-                            for j, name in enumerate(("force_moving", "force_moving_z", "force_stationary", "pressing_moving"))
-                        },
-                    }
-                    for k in range(len(ANGLE_BINS_DEG) - 1)
-                ],
-            }
+        if finger_stats is not None:
+            result["fold_progress_fingers"] = finger_stats.result()
         if best_fold_err is not None:
             fe = best_fold_err.cpu()
             fp = best_footprint.cpu()

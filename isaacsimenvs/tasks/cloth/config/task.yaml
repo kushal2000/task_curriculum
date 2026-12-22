@@ -138,12 +138,10 @@ common:
       window_episodes: 50000
       start_stage: 0
 
-  multi_finger:                          # multiFinger rewards (rigid only): fingers pressing on the moving half, + the thumb on the stationary one
+  multi_finger:                          # the finger count (rigid only): fingers pressing on the moving half, + the thumb on the stationary one
     progress_weights: []                 # entry n: share of the fold progress paid with n fingers counted; []: always in full
     hold_fingers: 0                      # > 0: the hold counts only with this many fingers counted
     contact_force: 0.1                   # N per finger
-    progress_thumb: true                 # false: progress_weights reads the four other fingers on the moving half only
-
 
 rigid:
   assets:

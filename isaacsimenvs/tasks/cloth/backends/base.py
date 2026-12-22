@@ -126,9 +126,10 @@ class ClothBackend:
         or None when nothing stops it short of 180 deg. Called after :meth:`end_reset`."""
         return None
 
-    def crease_angle(self, mean: bool = False) -> torch.Tensor | None:
-        """(N,) [rad] how far the half fold has turned, read from the simulator: 0 flat, pi closed. None
-        when the backend has no such readout (``reward.fold_progress: angle`` needs it)."""
+    def crease_angle(self, pieces: str = "lagging") -> torch.Tensor | None:
+        """(N,) [rad] how far the half fold has turned, read from the simulator: 0 flat, pi closed. A
+        crease of several hinges (split): the ``lagging`` one's angle, the ``leading`` one's, or their ``mean``.
+        None when the backend has no such readout (``reward.fold_progress: angle`` needs it)."""
         return None
 
     #: Whether :meth:`sheet_off_table` is implemented (``termination.sheet_off_table``).

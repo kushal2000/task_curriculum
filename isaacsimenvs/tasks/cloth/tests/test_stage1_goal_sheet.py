@@ -109,27 +109,6 @@ def test_goal_angle_targets():
     assert float((x_axis - want).abs().max()) < 1e-6
 
 
-def test_count_fingers():
-    """multiFinger count: fingers pressing on the moving half, plus the thumb on the stationary half."""
-    multi_finger = SimpleNamespace(on=True, contact_force=0.1, progress_thumb=True)
-    task = SimpleNamespace(thumb=4, cfg=SimpleNamespace(multi_finger=multi_finger))
-    force = torch.zeros(4, 5, 2)
-    force[0, [0, 1], 0] = 0.5     # two fingers on the moving half, the thumb on the stationary half: 3
-    force[0, 4, 1] = 0.5
-    force[1, [0, 1, 2, 3], 1] = 0.5   # four fingers on the stationary half only: 0
-    force[2, [0, 1, 4], 0] = 0.5      # two fingers and the thumb on the moving half, the thumb on both: 3
-    force[2, 4, 1] = 0.5
-    force[3, [0, 1, 2], 0] = 0.05     # below the contact force: 0
-    ClothTask.count_fingers(task, force)
-    assert task.fingers_on_sheet.tolist() == [3, 0, 3, 0]
-    assert task.progress_fingers.tolist() == [3, 0, 3, 0]
-    # Without the thumb: the other fingers on the moving half.
-    multi_finger.progress_thumb = False
-    ClothTask.count_fingers(task, force)
-    assert task.fingers_on_sheet.tolist() == [3, 0, 3, 0]
-    assert task.progress_fingers.tolist() == [2, 0, 2, 0]
-
-
 def test_draw_goal_angle():
     """Uniform in the range, and not past the angle the sheet can close to."""
     n, lo, hi = 4000, math.radians(30), math.pi

@@ -80,7 +80,7 @@ class FingerPenetration:
     per policy step; ``episode_max``: its running maximum since the env's last reset;
     ``deep_steps``: how many reads in a row, up to the latest, were deeper than ``threshold``."""
 
-    def __init__(self, b, link_names: list[str], threshold: float) -> None:
+    def __init__(self, b, link_names: list[str], threshold: float, *, measure_force: bool = False) -> None:
         self.b = b
         self.link_names = link_names
         self.threshold = float(threshold)
@@ -92,7 +92,7 @@ class FingerPenetration:
         #: ``measure_force`` (``multi_finger``): also read ``finger_force`` (N, 5, 2) [N], each finger's
         #: contact force this step on the moving half's plates [..., 0] and on the other plates [..., 1],
         #: summed over its links and those plates, the fingers in ``RobotSpec.fingertip_link_names`` order.
-        self.measure_force = False
+        self.measure_force = bool(measure_force)
         self.finger_prefixes = [name.rsplit("_", 1)[0] + "_" for name in b.robot_spec.fingertip_link_names]
         self.finger_force = torch.zeros(b.num_envs, len(self.finger_prefixes), 2, device=b.device)
         #: (N, 5) [N] the vertical part of the moving half's force on each finger: > 0 the plate pushes the
@@ -136,7 +136,7 @@ class FingerPenetration:
                 env_plate_moving[shape_envs] = torch.tensor(
                     self._plates_on_moving_half(shape, plate_bodies), device=b.device
                 )
-                for env in [int(env) for env in b.pool.members(shape).tolist()]:
+                for env in shape_envs.tolist():
                     plate_paths = [f"/World/envs/env_{env}/{asset_name}/{body}" for body in plate_bodies]
                     for link in self.link_names:
                         sensor_paths.append(f"/World/envs/env_{env}/{robot_name}/{link}")
@@ -169,44 +169,49 @@ class FingerPenetration:
         )
 
     def read(self) -> torch.Tensor:
-        b = self.b
         if self.views is None:
             self._build_views()
-        depth = torch.zeros(b.num_envs, device=b.device)
         if self.measure_force:
-            self.finger_force = torch.zeros_like(self.finger_force)
-            self.finger_force_z = torch.zeros_like(self.finger_force_z)
+            self._read_forces()
+        depth = self._read_depth()
+        self.episode_max = torch.maximum(self.episode_max, depth)
+        self.deep_steps = torch.where(depth > self.threshold, self.deep_steps + 1, torch.zeros_like(self.deep_steps))
+        return depth
+
+    def _read_forces(self) -> None:
+        """``finger_force`` and ``finger_force_z`` of this physics step."""
+        force = torch.zeros_like(self.finger_force)
+        force_z = torch.zeros_like(self.finger_force_z)
         for view, sensor_env, sensor_finger, plate_moving in self.views:
-            if self.measure_force:
-                # (sensors, plates): each finger link's net force against each plate this physics step.
-                force_matrix = view.get_contact_force_matrix(dt=self.physics_dt).to(b.device)
-                link_force = force_matrix.norm(dim=-1)
-                self.finger_force_z.index_put_(
-                    (sensor_env, sensor_finger), (force_matrix[..., 2] * plate_moving).sum(dim=-1), accumulate=True
-                )
-                on_moving = (link_force * plate_moving).sum(dim=-1)
-                on_stationary = link_force.sum(dim=-1) - on_moving
-                self.finger_force.index_put_(
-                    (sensor_env, sensor_finger), torch.stack((on_moving, on_stationary), dim=-1), accumulate=True
-                )
+            # (sensors, plates, 3): each finger link's net force against each plate.
+            link_force = view.get_contact_force_matrix(dt=self.physics_dt).to(self.b.device)
+            magnitude = link_force.norm(dim=-1)
+            on_moving = (magnitude * plate_moving).sum(dim=-1)
+            on_stationary = (magnitude * ~plate_moving).sum(dim=-1)
+            rows = (sensor_env, sensor_finger)
+            force.index_put_(rows, torch.stack((on_moving, on_stationary), dim=-1), accumulate=True)
+            force_z.index_put_(rows, (link_force[..., 2] * plate_moving).sum(dim=-1), accumulate=True)
+        self.finger_force = torch.nan_to_num(force, nan=0.0, posinf=0.0)
+        self.finger_force_z = torch.nan_to_num(force_z, nan=0.0, posinf=0.0, neginf=0.0)
+
+    def _read_depth(self) -> torch.Tensor:
+        """``(N,)`` [m] the deepest finger-in-plate penetration of this physics step."""
+        device = self.b.device
+        depth = torch.zeros(self.b.num_envs, device=device)
+        for view, sensor_env, _finger, _plate_moving in self.views:
             _force, _point, _normal, separation, pair_counts, pair_starts = view.get_contact_data(dt=self.physics_dt)
-            pair_counts = pair_counts.to(b.device).long()             # (sensors, plates)
+            pair_counts = pair_counts.to(device).long()             # (sensors, plates)
             num_contacts = int(pair_counts.sum())
             if num_contacts == 0:
                 continue
             # Contact k of pair p sits at pair_starts[p] + k in the data buffers.
             counts = pair_counts.flatten()
-            pair_of_contact = torch.repeat_interleave(torch.arange(counts.numel(), device=b.device), counts)
-            rank_in_pair = torch.arange(num_contacts, device=b.device) - (torch.cumsum(counts, 0) - counts)[pair_of_contact]
-            contact_index = pair_starts.to(b.device).long().flatten()[pair_of_contact] + rank_in_pair
-            contact_depth = (-separation.to(b.device).reshape(-1)[contact_index]).clamp(min=0.0)
+            pair_of_contact = torch.repeat_interleave(torch.arange(counts.numel(), device=device), counts)
+            rank_in_pair = torch.arange(num_contacts, device=device) - (torch.cumsum(counts, 0) - counts)[pair_of_contact]
+            contact_index = pair_starts.to(device).long().flatten()[pair_of_contact] + rank_in_pair
+            contact_depth = (-separation.to(device).reshape(-1)[contact_index]).clamp(min=0.0)
             contact_env = sensor_env[pair_of_contact // pair_counts.shape[1]]
             depth.scatter_reduce_(0, contact_env, contact_depth, "amax")
-        if self.measure_force:
-            self.finger_force = torch.nan_to_num(self.finger_force, nan=0.0, posinf=0.0)
-            self.finger_force_z = torch.nan_to_num(self.finger_force_z, nan=0.0, posinf=0.0, neginf=0.0)
-        self.episode_max = torch.maximum(self.episode_max, depth)
-        self.deep_steps = torch.where(depth > self.threshold, self.deep_steps + 1, torch.zeros_like(self.deep_steps))
         return depth
 
     def reset(self, env_ids: torch.Tensor) -> None:

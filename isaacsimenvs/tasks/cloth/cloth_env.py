@@ -175,7 +175,7 @@ class ClothEnv(DirectRLEnv):
         dones = self.task.compute_dones(
             state, view, self.episode_length_buf, self.max_episode_length, failures=self._backend_failures(),
             finger_force=self.backend.finger_contact_force(),
-            crease_angle=self.backend.crease_angle(mean=self.cfg.reward.angle_pieces == "mean"),
+            crease_angle=self.backend.crease_angle(self.cfg.reward.angle_pieces),
         )
         self.backend.add_termination_reasons(self.task.termination_reasons)
         return dones
@@ -250,7 +250,7 @@ class ClothEnv(DirectRLEnv):
                 final[f"fold_goal_{name}"] = fold * (third == k).float() * 3.0
         if self.cfg.multi_finger.on:
             # At the episode's last step.
-            final["fingers_on_sheet"] = task.fingers_on_sheet.float()
+            final["fingers_on_sheet"] = task.finger_count.fingers_on_sheet.float()
             final["fold_in_tolerance"] = task.fold_in_tolerance.float()
             final["longest_fold_hold"] = task.longest_fold_hold.float()
         if task.crease_angle is not None:

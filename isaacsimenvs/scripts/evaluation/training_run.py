@@ -26,6 +26,7 @@ _NOT_CARRIED = ("env.scene.num_envs",)
 _REMOVED_FIELDS = (
     "cloth.fold_error_points",
     "reward.progress_goal",
+    "multi_finger.progress_thumb",
     "multi_finger.lift_weights", "multi_finger.lift_angle_deg", "multi_finger.lift_rew", "multi_finger.lift_max_height",
 )
 

@@ -369,10 +369,10 @@ class TerminationCfg:
 
 @configclass
 class MultiFingerCfg:
-    """multiFinger rewards: the fold done with several fingers (``ClothTask`` module doc). Rigid backend
-    only; it reads the contact forces with the finger penetration readout, so it needs
-    ``termination.max_finger_penetration`` > 0. One count per step: the fingers pressing on the moving
-    half, plus the thumb when it presses on the stationary half."""
+    """The fold done with several fingers (``mdp/multi_finger.py``). One count per step: the fingers pressing
+    on the moving half, plus the thumb when it presses on the stationary half. Rigid backend only; the
+    contact forces come with the finger penetration readout, so it needs
+    ``termination.max_finger_penetration`` > 0."""
 
     progress_weights: list[float] = []
     """Entry ``n``: the share of a step's fold progress reward paid with ``n`` fingers counted (the
@@ -383,9 +383,7 @@ class MultiFingerCfg:
     contact_force: float = 0.1
     """A finger presses on a half when its contact force on it [N] (its links summed, the half's
     plates summed) is at least this."""
-    progress_thumb: bool = True
-    """False: ``progress_weights`` reads the four other fingers pressing on the moving half only (0 .. 4),
-    the thumb not counted on either half. ``hold_fingers`` keeps the full count."""
+
     @property
     def on(self) -> bool:
         return len(self.progress_weights) > 0 or int(self.hold_fingers) > 0
