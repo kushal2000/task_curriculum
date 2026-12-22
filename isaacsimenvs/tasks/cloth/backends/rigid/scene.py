@@ -435,16 +435,9 @@ def draw_goal_tasks(b, env_ids: torch.Tensor, draw: torch.Tensor) -> None:
 
 def goal_task_yaw(b, env_ids: torch.Tensor, yaw: torch.Tensor) -> torch.Tensor:
     """The reset yaw of ``env_ids``: the sheet's own, or (``goal_task.sector_deg`` < 360) one that
-    puts the designated fold's travel direction in the sector. With the goal tasks off that fold is the
-    stage-1 half fold, which travels along -x (180 deg) at yaw 0."""
+    puts the designated fold's travel direction in the sector."""
     gt, g = b.goal_tasks, b.cfg.fold_pool.goal_task
-    if float(g.sector_deg) >= 360.0:
-        return yaw
-    if gt is None:
-        half = max(0.5 * float(g.sector_deg) - float(g.sector_margin_deg), 0.0)
-        yaw = torch.deg2rad(float(g.sector_centre_deg) - 180.0 + (2.0 * torch.rand_like(yaw) - 1.0) * half)
-        return torch.atan2(torch.sin(yaw), torch.cos(yaw))
-    if gt.task is None:
+    if gt is None or gt.task is None or float(g.sector_deg) >= 360.0:
         return yaw
     return gt.sector_yaw(gt.task[env_ids], g.sector_deg, g.sector_centre_deg, g.sector_margin_deg).to(yaw.dtype)
 

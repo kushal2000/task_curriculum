@@ -89,17 +89,3 @@ def test_config_checks(cfg):  # noqa: F811
         setattr(bad.reward, field, value)
         with pytest.raises(ValueError, match="progress_"):
             bad.reward.check()
-
-
-def test_sector_without_goal_tasks():
-    from types import SimpleNamespace
-
-    from isaacsimenvs.tasks.cloth.backends.rigid.scene import goal_task_yaw
-
-    drawn, ids = torch.zeros(4096), torch.arange(4096)
-    b = lambda width: SimpleNamespace(goal_tasks=None, cfg=SimpleNamespace(fold_pool=SimpleNamespace(  # noqa: E731
-        goal_task=SimpleNamespace(sector_deg=width, sector_centre_deg=50.0, sector_margin_deg=0.0))))
-    assert goal_task_yaw(b(360.0), ids, drawn) is drawn
-    travel = torch.rad2deg(goal_task_yaw(b(180.0), ids, drawn)) + 180.0                 # -x at yaw 0
-    off = (travel - 50.0 + 180.0) % 360.0 - 180.0
-    assert off.abs().max() <= 90.0 + 1e-3 and off.min() < -85.0 and off.max() > 85.0

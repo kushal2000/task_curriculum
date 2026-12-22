@@ -237,7 +237,7 @@ class GoalTaskCfg:
 
     sector_deg: float = MISSING
     """Width of the sector the designated fold's travel direction (env frame, the way the moving
-    piece goes) is drawn in at reset; 360 = the sheet's own uniform yaw. Also with ``mode: off``."""
+    piece goes) is drawn in at reset; 360 = the sheet's own uniform yaw."""
 
     sector_centre_deg: float = MISSING
     """Centre of that sector. 180 = -x, the travel direction of the half fold at yaw 0."""
@@ -252,8 +252,8 @@ class GoalTaskCfg:
             raise ValueError(f"fold_pool.goal_task.sector_deg must be in (0, 360], got {self.sector_deg}")
         if self.mode == "any_fold" and float(init_fold_prob) > 0.0:
             raise ValueError("fold_pool.goal_task.mode=any_fold draws its own folded starts; set init_fold_prob to 0")
-        if self.mode == "off" and self.accept_lookalike:
-            raise ValueError("fold_pool.goal_task.accept_lookalike needs mode half_fold or any_fold")
+        if self.mode == "off" and (self.accept_lookalike or float(self.sector_deg) < 360.0):
+            raise ValueError("fold_pool.goal_task.accept_lookalike / sector_deg need mode half_fold or any_fold")
 
 
 @configclass
