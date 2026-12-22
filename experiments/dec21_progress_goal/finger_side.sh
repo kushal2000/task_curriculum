@@ -1,4 +1,5 @@
 #!/bin/bash
+# Never launched. Needs the travel sector without goal tasks, which only the git branch yiboc/2026-12-22_snapshot_before_cleanup has.
 # The folds away from the thumb (README, round 10): goal180_angle seed 2 (dec21_angle_progress, keypoint policy, split d0 / d1), which turns the
 # plates with the index, middle and little finger, continued from its epoch 6000 on goals within SECTOR / 2 of 50 deg only (the opposite of round 5's 230 deg).
 #   experiments/dec21_progress_goal/finger_side.sh        [SECTOR=180] [EPOCHS=9000] [TIME=16:00:00] [STAGE=2]   -- 1 x RTX PRO 6000

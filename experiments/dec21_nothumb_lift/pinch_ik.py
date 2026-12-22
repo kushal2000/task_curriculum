@@ -60,6 +60,7 @@ import torch  # noqa: E402
 from isaaclab.utils import math as lm  # noqa: E402
 
 import isaacsimenvs  # noqa: E402,F401  gym.register side effects
+from fold_angle import fold_angle_deg  # noqa: E402
 from isaacsimenvs.scripts.evaluation.protocol import disable_randomization  # noqa: E402
 from isaacsimenvs.tasks.cloth.perception import robot_surface  # noqa: E402
 from isaacsimenvs.tasks.loader import hydra_task_config_with_yaml  # noqa: E402
@@ -369,7 +370,7 @@ def main(env_cfg, _agent_cfg) -> None:
     robot.write_joint_state_to_sim(qb, torch.zeros_like(qb))
     for _ in range(5):
         step_env(qb)
-    angle = torch.rad2deg(task.fold_angle(inner._step_state[1].fold_error))
+    angle = fold_angle_deg(inner)
     bw, qw = robot.data.body_pos_w - origin[:, None], robot.data.body_quat_w
     sim_b = [body_names.index(b_) for b_ in pt_body_names]
     Pw = bw[:, sim_b][:, pt_body] + lm.quat_apply(qw[:, sim_b][:, pt_body], pt_off.expand(n, -1, -1))

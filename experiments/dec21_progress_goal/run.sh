@@ -1,5 +1,5 @@
 #!/bin/bash
-# One rank of a dec21_progress_goal training (an array of 4, submitted by launch.sh). RUN: tilt30 | upright | angle_tilt30 | angle_tilt30_from_dec19.
+# One rank of a dec21_progress_goal training (an array of 4, submitted by launch.sh). RUN: angle_tilt30 | angle_tilt30_from_dec19.
 # dec20_pc_6families' recipe on box2 + split, from the Play prior; only the fold progress reward differs
 # (angle_tilt30: also the off-table limit, 10 cm from the start).
 # HW=pro6000: one RTX PRO 6000 with all 24576 envs (1 node, about 2 x slower per epoch) instead of 4 ranks x 6144.
@@ -10,8 +10,6 @@ PRIOR=outputs/intersect_start/rlDagger/play_pc_real_rl_from_dagger_ep55000_fp16.
 ANGLE=(env.reward.fold_progress=angle env.reward.progress_max_tilt_deg=30.0
        "env.termination.off_table_curriculum.overhang=[0.10,0.05,0.03,0.01,0.0]")
 case "${RUN:?RUN=...}" in
-    tilt30)  NAME=pc_box2split_progress_follow_tilt30; GOAL=(env.reward.progress_goal=follow env.reward.progress_max_tilt_deg=30.0) ;;
-    upright) NAME=pc_box2split_progress_follow_upright; GOAL=(env.reward.progress_goal=follow_upright) ;;
     angle_tilt30) NAME=pc_box2split_angle_tilt30_offtable10cm; GOAL=("${ANGLE[@]}") ;;
     # warm start: dec19's box2split at its last epoch (actor, critic, normalisers); the reward changes, so the critic warms up first
     angle_tilt30_from_dec19) NAME=pc_box2split_angle_tilt30_offtable10cm_from_dec19; GOAL=("${ANGLE[@]}")

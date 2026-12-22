@@ -15,6 +15,8 @@ OUT = os.environ["PROBE_OUT"]
 def patch(env_mod):
     from isaacsimenvs.tasks.cloth.backends.rigid import penetration as pen
 
+    BODY_PREFIX = pen.fsa.BODY_PREFIX
+
     cls = next(c for c in vars(pen).values() if isinstance(c, type) and "read" in vars(c) and "_build_views" in vars(c))
     read0 = cls.read
 
@@ -39,10 +41,11 @@ def patch(env_mod):
         P = F.shape[2]
         pos, normal = torch.zeros(n, P, 3, device=dev), torch.zeros(n, P, 3, device=dev)
         normal[..., 2] = 1.0
-        for shape, (art, idx, _m) in p.shape_plates.items():
+        for shape, art in enumerate(self.backend.arts):
             envs = self.backend.pool.members(shape)
             if len(envs) == 0:
                 continue
+            idx = torch.tensor([i for i, name in enumerate(art.body_names) if name.startswith(BODY_PREFIX)])   # the contact view's plate order
             x, q = self.backend.pool._pose(art)
             x, q = x[:, idx].to(dev), q[:, idx].to(dev)
             w, a, b_, c = q.unbind(-1)

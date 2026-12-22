@@ -50,7 +50,7 @@ def patch(env_mod):
         a, run, live = self.pd, self.pd_run, self.pd_left
         yaw, shift = signed_yaw(task, view)
         angle_ok = view.fold_error < task.goal_angle_tolerance()
-        fingers_ok = task.fingers_on_sheet >= int(self.cfg.multi_finger.hold_fingers)
+        fingers_ok = task.finger_count.fingers_on_sheet >= int(self.cfg.multi_finger.hold_fingers)
         run["nofinger"] = torch.where(angle_ok, run["nofinger"] + 1, 0.0)
         run["nogate"] = torch.where(angle_ok & fingers_ok, run["nogate"] + 1, 0.0)
         a["hold_nogate"] = torch.maximum(a["hold_nogate"], torch.where(live, run["nogate"], 0.0))
@@ -64,7 +64,7 @@ def patch(env_mod):
             angle_end = torch.rad2deg(torch.nan_to_num(task.crease_angle))
             cols = {"env": torch.arange(n, device=dev), "side": task.sheet_size(), "len": self.episode_length_buf,
                     "angle_end": angle_end, "angle_end_ok": angle_ok, "drift": task.drift, "drift_max": task.drift_max,
-                    "yaw": yaw, "shift": shift, "fingers": task.fingers_on_sheet, **a, **task.termination_reasons,
+                    "yaw": yaw, "shift": shift, "fingers": task.finger_count.fingers_on_sheet, **a, **task.termination_reasons,
                     # The ratchet is updated in the reward, after the dones: this step's angle belongs to it.
                     "angle_best": torch.maximum(torch.rad2deg(task.best_crease_angle), angle_end)}
             cols = {k: v[ids].float().cpu().tolist() for k, v in cols.items()}

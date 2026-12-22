@@ -36,7 +36,7 @@ with the plate up or under it: no link through or inside the moving half; under 
 the thumb at least 3 mm from the moving half, and (C inside the outline) a non-thumb finger within 3 mm
 of the underside.
 
-Physics success: the moving half reaches 30 deg (``ClothTask.fold_angle``) after the release, with no
+Physics success: the moving half reaches 30 deg (``fold_angle.py``) after the release, with no
 failure termination up to then, at least one non-thumb finger pressing it (>= 0.1 N) at that step, and
 the thumb never pressing it (>= 0.1 N) before. The thumb may touch the stationary half.
 
@@ -74,6 +74,7 @@ import torch  # noqa: E402
 from isaaclab.utils import math as lm  # noqa: E402
 
 import isaacsimenvs  # noqa: E402,F401  gym.register side effects
+from fold_angle import fold_angle_deg  # noqa: E402
 from isaacsimenvs.scripts.evaluation.protocol import disable_randomization  # noqa: E402
 from isaacsimenvs.tasks.cloth.perception import robot_surface  # noqa: E402
 from isaacsimenvs.tasks.loader import hydra_task_config_with_yaml  # noqa: E402
@@ -309,14 +310,14 @@ def main(env_cfg, _agent_cfg) -> None:
             if args.mode == "raised":
                 pin["hinge"] = torch.full((n, plate_view.max_dofs), raised, device=dev)
         if k == 40 and args.mode == "raised":
-            got = float(torch.rad2deg(task.fold_angle(inner._step_state[1].fold_error)).median())
+            got = float(fold_angle_deg(inner).median())
             if got < 0.5 * args.raised_deg:
                 hinge_sign = -1.0
                 pin["hinge"][:] = -raised
             print(f"[probe] hinge at +{args.raised_deg:g} deg read {got:.1f} deg: sign {hinge_sign:+g}", flush=True)
         step_env(q_home)
         record()
-    angle0 = torch.rad2deg(task.fold_angle(inner._step_state[1].fold_error))
+    angle0 = fold_angle_deg(inner)
     print(f"[probe] after the settle: fold angle {float(angle0.min()):.1f} .. {float(angle0.max()):.1f} deg", flush=True)
 
     # --- the plan
@@ -513,14 +514,14 @@ def main(env_cfg, _agent_cfg) -> None:
             q_from, current = plan[current]["q"], i
         if i == RELEASE and not released:
             pin["hinge"], released = None, True
-            rec["angle_release"] = torch.rad2deg(task.fold_angle(inner._step_state[1].fold_error))
+            rec["angle_release"] = fold_angle_deg(inner)
         s = 1.0 if k is None else (k + 1) / WAYPOINTS[i][1]
         s = s * s * (3.0 - 2.0 * s)
         _, _, terminated, truncated, _ = step_env(torch.lerp(q_from, plan[i]["q"], s))
         record()
 
         state, view = inner._step_state
-        angle = torch.rad2deg(task.fold_angle(view.fold_error))
+        angle = fold_angle_deg(inner)
         force = backend.finger_contact_force()                         # (N, 5, 2): moving, stationary
         pressing = force[..., 0] >= FORCE_N
         live = alive.clone()

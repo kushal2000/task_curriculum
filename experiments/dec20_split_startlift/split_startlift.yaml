@@ -12,9 +12,8 @@
 #                 with >= 3 fingers counted (hold_fingers; 0 in the holdnofinger run), the stationary half within
 #                 the in-place gate (12 -> 2 cm by stages)
 #   multiFinger   hold count = fingers pressing (>= 0.1 N) on the moving half, + the thumb on the stationary half.
-#                 graded4f_nothumb: fold progress paid x progress_weights[the four other fingers on the moving half].
-#                 lift3f: + the start lift reward, 300 over the first 30 deg x lift_weights[lifting fingers]
-#                 (not the thumb, pressing the moving half, fingertip point at most 3 mm above the plate's shell)
+#                 graded4f_nothumb: fold progress paid by the four other fingers on the moving half; lift3f: + the
+#                 start lift reward. Both rewards are removed since (README.md)
 #   failures      any point of the sheet off the table top; the whole sheet more than 1 cm off the table;
 #                 a finger more than 5 mm inside a plate for 10 steps
 base: rigid_cloth_right_wuji

@@ -24,7 +24,7 @@ reach 40 deg start from the smallest angle any of them could.
 
 Physics: per direction up to `--paths` paths, the smallest start first, each started at one of
 `PHYS_STARTS` in turn (t0: the edge already that high). Plate pinned to the table, its hinge held at t0, the robot put at the path's t0 configuration; the hinge let go; the joints driven along
-the path to 40 deg. Success: the fold angle (``ClothTask.fold_angle``)
+the path to 40 deg. Success: the fold angle (``fold_angle.py``)
 reaches 30 deg with a non-thumb finger pressing the moving half (>= 0.1 N), the thumb never pressing it,
 no failure termination.
 
@@ -62,6 +62,7 @@ import torch  # noqa: E402
 from isaaclab.utils import math as lm  # noqa: E402
 
 import isaacsimenvs  # noqa: E402,F401  gym.register side effects
+from fold_angle import fold_angle_deg  # noqa: E402
 from isaacsimenvs.scripts.evaluation.protocol import disable_randomization  # noqa: E402
 from isaacsimenvs.tasks.cloth.perception import robot_surface  # noqa: E402
 from isaacsimenvs.tasks.loader import hydra_task_config_with_yaml  # noqa: E402
@@ -408,7 +409,7 @@ def main(env_cfg, _agent_cfg) -> None:
         robot.write_joint_state_to_sim(q_start, torch.zeros_like(q_start))
         for _ in range(30):
             step_env(q_start)
-        phys["angle_release"] = torch.rad2deg(task.fold_angle(inner._step_state[1].fold_error))
+        phys["angle_release"] = fold_angle_deg(inner)
         # the plate model against the sim: the moving half's points at the held angle, in its (a, b, c) frame
         mov = inner.cloth_points_w()[:, task.geometry.moving_idx] - origin[:, None] - hinge_dir[dir_of_env][:, None]
         m3 = torch.cat((m_all[dir_of_env], torch.zeros(n, 1, device=dev)), -1)
@@ -459,7 +460,7 @@ def main(env_cfg, _agent_cfg) -> None:
                 q = torch.lerp(Q[rowq, prev], Q[rowq, kk], w)
                 q = torch.where(active[:, None], q, q_home.expand(n, J))
                 _, _, terminated, truncated, _ = step_env(q)
-                angle = torch.rad2deg(task.fold_angle(inner._step_state[1].fold_error))
+                angle = fold_angle_deg(inner)
                 force = backend.finger_contact_force()
                 pressing = force[..., 0] >= FORCE_N
                 trace_angle.append(angle)

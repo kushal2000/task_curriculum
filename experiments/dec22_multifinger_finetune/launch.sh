@@ -1,4 +1,5 @@
 #!/bin/bash
+# Runs only from the git branch yiboc/2026-12-22_snapshot_before_cleanup (progress_thumb, lift_weights: removed since).
 # Submit the dec22_multifinger_finetune runs on bos14, two seeds each (array index k trains seed k + 1).
 # README.md has the table. Every run continues from the same folding policy (FROM) for 3000 epochs (about 10 h).
 #
