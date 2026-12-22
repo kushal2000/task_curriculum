@@ -98,37 +98,6 @@ class FingerPenetration:
         #: (N, 5) [N] the vertical part of the moving half's force on each finger: > 0 the plate pushes the
         #: finger up (the finger presses down on it), < 0 the finger carries it from below. Evaluation only.
         self.finger_force_z = torch.zeros(b.num_envs, len(self.finger_prefixes), device=b.device)
-        #: (N, 5, max plates) [N] each finger's force on each plate, and per shape (its articulation, the
-        #: plates' body indices, which are on the moving half): for :meth:`finger_height`.
-        self.finger_plate_force: torch.Tensor | None = None
-        self.shape_plates: dict[int, tuple[object, torch.Tensor, torch.Tensor]] = {}
-
-    def finger_height(self, fingertip_pos_w: torch.Tensor) -> torch.Tensor:
-        """``(N, 5)`` [m] each fingertip point's height over the moving plate that finger presses hardest
-        on, in that plate's own frame: along the plate's normal, positive on the face that starts up.
-        A finger on top of the plate is a finger radius (and the contact shell) above it; one against
-        its edge or under it is near or below 0. ``inf`` for a finger that touches no moving plate.
-        After :meth:`read` of the same step."""
-        b = self.b
-        height = torch.full(fingertip_pos_w.shape[:2], float("inf"), device=b.device)
-        if self.finger_plate_force is None:
-            return height
-        for shape, (art, body_idx, moving) in self.shape_plates.items():
-            envs = b.pool.members(shape)
-            if len(envs) == 0:
-                continue
-            pos, quat = b.pool._pose(art)
-            pos, quat = pos[:, body_idx, :].to(b.device), quat[:, body_idx, :].to(b.device)   # (n, P, 3 / 4)
-            force = self.finger_plate_force[envs][:, :, : body_idx.numel()] * moving          # (n, 5, P)
-            best = force.argmax(dim=-1)                                                       # (n, 5)
-            plate_pos = torch.gather(pos, 1, best[..., None].expand(-1, -1, 3))
-            plate_quat = torch.gather(quat, 1, best[..., None].expand(-1, -1, 4))
-            inverse = plate_quat * torch.tensor([1.0, -1.0, -1.0, -1.0], device=b.device)
-            w, xyz, v = inverse[..., 0:1], inverse[..., 1:4], fingertip_pos_w[envs] - plate_pos
-            t = 2.0 * torch.cross(xyz, v, dim=-1)
-            local = v + w * t + torch.cross(xyz, t, dim=-1)
-            height[envs] = torch.where(force.amax(dim=-1) > 0.0, local[..., 2], torch.full_like(local[..., 2], float("inf")))
-        return height
 
     def _finger_of(self, link_name: str) -> int:
         """The finger a finger link belongs to: the fingertip whose name prefix it shares."""
@@ -166,11 +135,6 @@ class FingerPenetration:
                 env_has_shape[shape_envs] = True
                 env_plate_moving[shape_envs] = torch.tensor(
                     self._plates_on_moving_half(shape, plate_bodies), device=b.device
-                )
-                self.shape_plates[shape] = (
-                    art,
-                    torch.tensor([art.body_names.index(body) for body in plate_bodies], device=b.device, dtype=torch.long),
-                    env_plate_moving[shape_envs[:1]].reshape(-1).clone() if len(shape_envs) else torch.zeros(n_plates, dtype=torch.bool, device=b.device),
                 )
                 for env in [int(env) for env in b.pool.members(shape).tolist()]:
                     plate_paths = [f"/World/envs/env_{env}/{asset_name}/{body}" for body in plate_bodies]
@@ -212,17 +176,11 @@ class FingerPenetration:
         if self.measure_force:
             self.finger_force = torch.zeros_like(self.finger_force)
             self.finger_force_z = torch.zeros_like(self.finger_force_z)
-            max_plates = max(view.filter_count for view, *_ in self.views)
-            self.finger_plate_force = torch.zeros(b.num_envs, len(self.finger_prefixes), max_plates, device=b.device)
         for view, sensor_env, sensor_finger, plate_moving in self.views:
             if self.measure_force:
                 # (sensors, plates): each finger link's net force against each plate this physics step.
                 force_matrix = view.get_contact_force_matrix(dt=self.physics_dt).to(b.device)
                 link_force = force_matrix.norm(dim=-1)
-                plates = torch.arange(link_force.shape[1], device=b.device)
-                self.finger_plate_force.index_put_(
-                    (sensor_env[:, None], sensor_finger[:, None], plates[None, :]), torch.nan_to_num(link_force), accumulate=True
-                )
                 self.finger_force_z.index_put_(
                     (sensor_env, sensor_finger), (force_matrix[..., 2] * plate_moving).sum(dim=-1), accumulate=True
                 )

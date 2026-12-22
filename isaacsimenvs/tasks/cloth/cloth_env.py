@@ -175,7 +175,6 @@ class ClothEnv(DirectRLEnv):
         dones = self.task.compute_dones(
             state, view, self.episode_length_buf, self.max_episode_length, failures=self._backend_failures(),
             finger_force=self.backend.finger_contact_force(),
-            finger_height=self.backend.finger_height(self.task.fingertip_pads_w(state)) if self.cfg.multi_finger.on else None,
             crease_angle=self.backend.crease_angle(mean=self.cfg.reward.angle_pieces == "mean"),
         )
         self.backend.add_termination_reasons(self.task.termination_reasons)
@@ -254,10 +253,6 @@ class ClothEnv(DirectRLEnv):
             final["fingers_on_sheet"] = task.fingers_on_sheet.float()
             final["fold_in_tolerance"] = task.fold_in_tolerance.float()
             final["longest_fold_hold"] = task.longest_fold_hold.float()
-            # The start lift (flat to multi_finger.lift_angle_deg): the angle reached [deg], and the
-            # lifting fingers while it rose (the mean over the angle gained).
-            final["lift_angle_deg"] = torch.rad2deg(task.best_lift_angle)
-            final["lift_fingers"] = task.lift_count_sum / task.best_lift_angle.clamp(min=1e-6)
         if task.crease_angle is not None:
             final["fold_angle_deg"] = torch.rad2deg(task.best_crease_angle.clamp(min=0.0))  # the episode's largest
         if task.surface:

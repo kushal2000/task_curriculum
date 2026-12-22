@@ -386,30 +386,13 @@ class MultiFingerCfg:
     progress_thumb: bool = True
     """False: ``progress_weights`` reads the four other fingers pressing on the moving half only (0 .. 4),
     the thumb not counted on either half. ``hold_fingers`` keeps the full count."""
-    lift_weights: list[float] = []
-    """The start lift reward: raising the moving half from flat to ``lift_angle_deg`` pays ``lift_rew`` in
-    all, evenly per degree (ratcheted on the best angle), times entry ``n`` of this list, ``n`` the
-    LIFTING fingers of the step (the last entry for more): the four fingers other than the thumb that press
-    on the moving half with the fingertip point under ``lift_max_height``, i.e. against the plate's edge or
-    under it, not on top of it. Paid on top of the fold progress. Empty: off."""
-    lift_angle_deg: float = 30.0
-    lift_rew: float = 300.0
-    lift_max_height: float = 0.003
-    """A lifting finger's fingertip point is at most this far [m] above the surface of the plate it
-    presses (the plate's contact shell, on the face that starts up). A finger on top of the plate sits a
-    fingertip radius above it (measured 2026-12-20: 0-5 % of them under 3 mm, half of the prying fingers)."""
-
     @property
     def on(self) -> bool:
-        return len(self.progress_weights) > 0 or int(self.hold_fingers) > 0 or len(self.lift_weights) > 0
+        return len(self.progress_weights) > 0 or int(self.hold_fingers) > 0
 
     def check(self) -> None:
         if any(float(w) < 0.0 for w in self.progress_weights):
             raise ValueError(f"multi_finger.progress_weights must be >= 0, got {list(self.progress_weights)}")
-        if any(float(w) < 0.0 for w in self.lift_weights):
-            raise ValueError(f"multi_finger.lift_weights must be >= 0, got {list(self.lift_weights)}")
-        if not 0.0 < float(self.lift_angle_deg) < 180.0:
-            raise ValueError(f"multi_finger.lift_angle_deg must be in (0, 180), got {self.lift_angle_deg}")
         if int(self.hold_fingers) < 0:
             raise ValueError(f"multi_finger.hold_fingers must be >= 0, got {self.hold_fingers}")
 

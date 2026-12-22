@@ -325,14 +325,6 @@ class RigidBackend(ClothBackend):
             return None
         return self.penetration.finger_force
 
-    def finger_height(self, fingertip_pos_w: torch.Tensor) -> torch.Tensor | None:
-        if self.penetration is None or not self.penetration.measure_force:
-            return None
-        height = self.penetration.finger_height(fingertip_pos_w)
-        if self.physics_dr is not None and "contact_margin" in self.physics_dr.sample:
-            return height - self.physics_dr.sample["contact_margin"][:, None]
-        return height - float(self.cfg.rigid_cloth.contact_margin)
-
     def closable_fold_angle(self, env_ids: torch.Tensor) -> torch.Tensor | None:
         """The two plates' contact shells (``contact_margin`` each, the rest offset this episode drew)
         keep the folded far edges ``2 x margin`` apart, half a side from the crease: the fold stops

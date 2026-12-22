@@ -169,34 +169,3 @@ def test_far_edge_approach_target(cfg):
     tips[..., 0], tips[..., 2] = r * math.cos(math.radians(60.0)), Z + r * math.sin(math.radians(60.0))
     _step(far, 60.0, tips)
     assert float(far.curr_fingertip_distances[0].abs().max()) < 1e-6
-
-
-def test_angle_progress_pays_the_start_lift_on_the_crease_angle(cfg):
-    """With ``fold_progress: angle`` the start lift reward reads the crease hinges too: 300 over the first
-    30 deg, to the envs with a lifting finger."""
-    c = copy.deepcopy(cfg)
-    c.reward.fold_progress = "angle"
-    c.multi_finger.progress_weights = [1.0]
-    c.multi_finger.lift_weights = [0.0, 1.0]
-    c.termination.max_finger_penetration = 0.005
-    task = _task(c)
-    force = torch.zeros(N, NUM_FINGERTIPS, 2)
-    force[0, 0, 0] = 1.0                                             # env 0: one finger on the moving half,
-    height = torch.zeros(N, NUM_FINGERTIPS)                          # at the plate (a lifting finger)
-
-    def step(deg):
-        points = _sheet(deg)
-        body = torch.zeros(N, NUM_FINGERTIPS, 13)
-        body[..., 3] = 1.0
-        state = SimpleNamespace(points_w=points, points_vel_w=torch.zeros_like(points), body_state_w=body,
-                                joint_vel=torch.zeros(N, 2))
-        view = task.derive(state)
-        task.update_goal(view)
-        task.compute_dones(state, view, torch.zeros(N, dtype=torch.long), 600, finger_force=force,
-                           finger_height=height, crease_angle=torch.full((N,), math.radians(deg)))
-        task.compute_reward(state, view)
-        return task.reward_terms["start_lift_rew"].tolist()
-
-    assert step(0.0) == [0.0, 0.0]
-    assert step(3.0) == pytest.approx([30.0, 0.0], abs=1e-3)         # 3 of 30 deg: a tenth of 300
-    assert step(60.0) == pytest.approx([270.0, 0.0], abs=1e-3)       # the rest, capped at 30 deg

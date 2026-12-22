@@ -144,10 +144,6 @@ common:
     hold_fingers: 0                      # > 0: the hold counts only with this many fingers counted
     contact_force: 0.1                   # N per finger
     progress_thumb: true                 # false: progress_weights reads the four other fingers on the moving half only
-    lift_weights: []                     # start lift reward by lifting fingers (not the thumb, at the edge or under the plate); []: off
-    lift_angle_deg: 30.0                 # ... paid from flat to this fold angle,
-    lift_rew: 300.0                      # ... this much in all
-    lift_max_height: 0.003               # a lifting finger's fingertip point: at most this far above the plate's contact shell
 
 
 rigid:

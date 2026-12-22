@@ -129,7 +129,7 @@ def test_moving_half_fold_error():
 
 def test_count_fingers():
     """multiFinger count: fingers pressing on the moving half, plus the thumb on the stationary half."""
-    multi_finger = SimpleNamespace(on=True, contact_force=0.1, progress_thumb=True, lift_max_height=0.003)
+    multi_finger = SimpleNamespace(on=True, contact_force=0.1, progress_thumb=True)
     task = SimpleNamespace(thumb=4, cfg=SimpleNamespace(multi_finger=multi_finger))
     force = torch.zeros(4, 5, 2)
     force[0, [0, 1], 0] = 0.5     # two fingers on the moving half, the thumb on the stationary half: 3
@@ -140,23 +140,12 @@ def test_count_fingers():
     force[3, [0, 1, 2], 0] = 0.05     # below the contact force: 0
     ClothTask.count_fingers(task, force)
     assert task.fingers_on_sheet.tolist() == [3, 0, 3, 0]
-    assert task.progress_fingers.tolist() == [3, 0, 3, 0] and task.lift_fingers.tolist() == [0, 0, 0, 0]
-    # Without the thumb: the other fingers on the moving half. Lifting: those not on top of the plate.
+    assert task.progress_fingers.tolist() == [3, 0, 3, 0]
+    # Without the thumb: the other fingers on the moving half.
     multi_finger.progress_thumb = False
-    height = torch.full((4, 5), 0.010)
-    height[0, 0], height[2, [0, 1, 4]] = 0.001, -0.004    # env 0: the index at the edge; env 2: three under the plate
-    ClothTask.count_fingers(task, force, height)
+    ClothTask.count_fingers(task, force)
     assert task.fingers_on_sheet.tolist() == [3, 0, 3, 0]
-    assert task.progress_fingers.tolist() == [2, 0, 2, 0] and task.lift_fingers.tolist() == [1, 0, 2, 0]
-
-
-def test_fold_angle():
-    """The fold angle read back from the fold error of a keypoint at radius r, goal angle G."""
-    r, goal = 0.08, torch.tensor([math.pi, math.radians(160.0), math.pi])
-    angle = torch.tensor([math.radians(20.0), math.radians(90.0), 0.0])
-    task = SimpleNamespace(geometry=SimpleNamespace(goal_angle=goal), start_fold_err=2 * r * torch.sin(0.5 * goal))
-    got = ClothTask.fold_angle(task, 2 * r * torch.sin(0.5 * (goal - angle)))
-    assert torch.allclose(got, angle, atol=1e-5)
+    assert task.progress_fingers.tolist() == [2, 0, 2, 0]
 
 
 def test_draw_goal_angle():

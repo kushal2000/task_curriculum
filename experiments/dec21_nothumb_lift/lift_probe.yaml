@@ -6,7 +6,7 @@
 #   hinge      the stiff end of dec20's range: 5e-2 N m/rad, damping 2e-4 x 10, plate mass x 10
 #   failures   dec20's: a finger more than 5 mm inside a plate for 10 steps; any point of the sheet off the
 #              table; the whole sheet more than 1 cm off the table
-#   readout    multi_finger on (lift_weights) only so the backend measures each finger's force on each half
+#   readout    multi_finger on (progress_weights) only so the backend measures each finger's force on each half
 base: rigid_cloth_right_wuji
 
 env:
@@ -15,7 +15,7 @@ env:
     start_height: 0.17                 # 2 cm above the table's surface (0.1498 above its root)
     goal_angle_deg: [180.0, 180.0]
   multi_finger:
-    lift_weights: [0.0, 1.0]
+    progress_weights: [1.0]
   rigid_cloth:
     density: 1.0
     joint_damping: 2.0e-4
