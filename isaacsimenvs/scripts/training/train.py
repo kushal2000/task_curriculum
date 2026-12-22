@@ -205,6 +205,12 @@ def main() -> None:
     # --- Per-shape outcome counts (scripts/training/segment_observer.py) ---
     parser.add_argument("--shape_stats_every", type=int, default=0,
                         help="Append the fold pool's per-shape outcome counts to <run>/shape_stats.jsonl every N epochs (0 = off)")
+    parser.add_argument("--stop_family_fold_rate", type=float, default=0.0,
+                        help="With --shape_stats_every and fold_pool.families: stop once every family's fold rate over "
+                        "the last --stop_window_epochs epochs is at least this (0 = off)")
+    parser.add_argument("--stop_window_epochs", type=int, default=200)
+    parser.add_argument("--stop_at_last_stage", action="store_true",
+                        help="--stop_family_fold_rate stops only once the gate and off-table curricula are at their last stage")
     # --- Video ---
     parser.add_argument("--capture_video", action="store_true", help="Attach recording camera; implies --enable_cameras")
     parser.add_argument("--video_interval", type=int, default=10)
@@ -470,7 +476,10 @@ def main() -> None:
         if args_cli.shape_stats_every > 0 and is_main_rank and not args_cli.test:
             from isaacsimenvs.scripts.training.segment_observer import ShapeStatsObserver
 
-            observers.append(ShapeStatsObserver(env.unwrapped, every=args_cli.shape_stats_every))
+            observers.append(ShapeStatsObserver(env.unwrapped, every=args_cli.shape_stats_every,
+                                                stop_fold_rate=args_cli.stop_family_fold_rate,
+                                                stop_window=args_cli.stop_window_epochs,
+                                                stop_at_last_stage=args_cli.stop_at_last_stage))
         if args_cli.wandb_activate and is_main_rank:
             from isaacsimenvs.scripts.training.wandb_observer import WandbAlgoObserver
 
@@ -507,6 +516,21 @@ def main() -> None:
             }
             observers.append(WandbAlgoObserver(wandb_cfg, run_config=run_config))
 
+        # A PC_PARAM_AVERAGE multi-node checkpoint holds only rank 0's state (pc_rl.patch_epoch_summary); the
+        # other ranks' entries are empty. rl_games' resume already falls back to rank 0's state; its weights-only
+        # load (and --critic_checkpoint) would take the empty entry: every rank takes rank 0's here too.
+        import rl_games.torch_runner as _tr
+
+        _load_weights = _tr._load_checkpoint_weights
+
+        def _load_weights_or_rank0(agent, checkpoint_path):
+            weights = _load_weights(agent, checkpoint_path)
+            if isinstance(weights, dict) and not weights:
+                weights = _tr.torch_ext.load_checkpoint(checkpoint_path)[0]
+            return weights
+
+        _tr._load_checkpoint_weights = _load_weights_or_rank0
+
         if args_cli.critic_checkpoint:
             # Start the central value network (and its normalisers) from another run's FULL checkpoint,
             # after rl_games' own restore. Patched in here rather than in rl_games.
@@ -524,6 +548,14 @@ def main() -> None:
 
             _tr._restore = _restore_with_critic
 
+        # Also a keypoint policy on several nodes with PC_PARAM_AVERAGE=1: rl_games' own gradient all-reduce at
+        # every minibatch makes an epoch 25-60x slower over ethernet; the patches themselves are not
+        # point-cloud specific (the ranks' networks are averaged once per epoch instead).
+        if not pointcloud_actor and args_cli.distributed and os.environ.get("PC_PARAM_AVERAGE", "0") == "1":
+            from isaacsimenvs.scripts.distillation import pc_rl
+
+            pc_rl.patch_gradient_step()
+            pc_rl.patch_epoch_summary()
         if pointcloud_actor:
             pc_rl.patch_gradient_step()
             pc_rl.patch_actor_freeze(args_cli.pc_actor_freeze_epochs)

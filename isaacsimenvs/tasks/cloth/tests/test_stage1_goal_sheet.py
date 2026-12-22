@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import torch
 
 from isaacsimenvs.tasks.cloth.mdp.fold import FoldGeometry
-from isaacsimenvs.tasks.cloth.mdp.task import ClothTask, distance_to_rectangle
+from isaacsimenvs.tasks.cloth.mdp.task import ClothTask
 from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
 from isaacsimenvs.tasks.cloth.mdp.geometry.grid import corner_indices, grid_mesh
 from isaacsimenvs.tasks.cloth.mdp.state import SheetLayout
@@ -109,16 +109,54 @@ def test_goal_angle_targets():
     assert float((x_axis - want).abs().max()) < 1e-6
 
 
-def test_grip_helpers():
-    """The thumb-and-k-others condition, and the pad distance to a rectangle (inside it, past an edge, past a corner)."""
-    task = SimpleNamespace(thumb=4)
-    fingers = torch.tensor([[1, 1, 0, 0, 1], [1, 1, 1, 1, 0], [0, 0, 0, 1, 1], [1, 0, 1, 0, 1]], dtype=torch.bool)
-    assert ClothTask._thumb_and_others(task, fingers, 2).tolist() == [True, False, False, True]
+def test_moving_half_fold_error():
+    """``score_moving_half``: a folded half with its middle rows (no keypoint on them) left flat has no
+    error on the four keypoints, and the chord of the fold at its far edge on the moving half."""
+    num_envs = 4
+    xy_scale = torch.rand(num_envs) * 0.8 + 0.7
+    corners, moving_half = _stage1_geometry(num_envs, xy_scale), _stage1_geometry(num_envs, xy_scale)
+    moving_half.score_moving_half()
+    rest = corners.rest_local.unsqueeze(0) * corners.scale3
+    zero = torch.zeros(num_envs, rest.shape[1], 3)
+    folded = corners.sheet_folded_rest.clone()
+    assert float(moving_half.derive(folded, zero).fold_error.max()) < 1e-6
+    middle = corners.moving_idx[rest[0, corners.moving_idx, 1].abs() < 0.5 * rest[0, :, 1].max()]
+    folded[:, middle] = rest[:, middle]
+    assert float(corners.derive(folded, zero).fold_error.max()) < 1e-6
+    side = xy_scale * corners.layout.size
+    assert float((moving_half.derive(folded, zero).fold_error - side).abs().max()) < 1e-5
 
-    origin, corner_u, corner_v = torch.tensor([[0.0, 0.0, 0.0]]), torch.tensor([[0.1, 0.0, 0.0]]), torch.tensor([[0.0, 0.2, 0.0]])
-    points = torch.tensor([[[0.05, 0.1, 0.01], [0.13, 0.1, 0.0], [0.13, 0.24, 0.0]]])
-    dist = distance_to_rectangle(points, origin, corner_u, corner_v)
-    assert torch.allclose(dist, torch.tensor([[0.01, 0.03, 0.05]]), atol=1e-6)
+
+def test_count_fingers():
+    """multiFinger count: fingers pressing on the moving half, plus the thumb on the stationary half."""
+    multi_finger = SimpleNamespace(on=True, contact_force=0.1, progress_thumb=True, lift_max_height=0.003)
+    task = SimpleNamespace(thumb=4, cfg=SimpleNamespace(multi_finger=multi_finger))
+    force = torch.zeros(4, 5, 2)
+    force[0, [0, 1], 0] = 0.5     # two fingers on the moving half, the thumb on the stationary half: 3
+    force[0, 4, 1] = 0.5
+    force[1, [0, 1, 2, 3], 1] = 0.5   # four fingers on the stationary half only: 0
+    force[2, [0, 1, 4], 0] = 0.5      # two fingers and the thumb on the moving half, the thumb on both: 3
+    force[2, 4, 1] = 0.5
+    force[3, [0, 1, 2], 0] = 0.05     # below the contact force: 0
+    ClothTask.count_fingers(task, force)
+    assert task.fingers_on_sheet.tolist() == [3, 0, 3, 0]
+    assert task.progress_fingers.tolist() == [3, 0, 3, 0] and task.lift_fingers.tolist() == [0, 0, 0, 0]
+    # Without the thumb: the other fingers on the moving half. Lifting: those not on top of the plate.
+    multi_finger.progress_thumb = False
+    height = torch.full((4, 5), 0.010)
+    height[0, 0], height[2, [0, 1, 4]] = 0.001, -0.004    # env 0: the index at the edge; env 2: three under the plate
+    ClothTask.count_fingers(task, force, height)
+    assert task.fingers_on_sheet.tolist() == [3, 0, 3, 0]
+    assert task.progress_fingers.tolist() == [2, 0, 2, 0] and task.lift_fingers.tolist() == [1, 0, 2, 0]
+
+
+def test_fold_angle():
+    """The fold angle read back from the fold error of a keypoint at radius r, goal angle G."""
+    r, goal = 0.08, torch.tensor([math.pi, math.radians(160.0), math.pi])
+    angle = torch.tensor([math.radians(20.0), math.radians(90.0), 0.0])
+    task = SimpleNamespace(geometry=SimpleNamespace(goal_angle=goal), start_fold_err=2 * r * torch.sin(0.5 * goal))
+    got = ClothTask.fold_angle(task, 2 * r * torch.sin(0.5 * (goal - angle)))
+    assert torch.allclose(got, angle, atol=1e-5)
 
 
 def test_draw_goal_angle():
@@ -131,3 +169,7 @@ def test_draw_goal_angle():
     closable = torch.full((n,), math.radians(160))
     ClothTask.draw_goal_angle(task, torch.arange(n), closable)
     assert lo <= float(task.geometry.goal_angle.min()) and float(task.geometry.goal_angle.max()) <= math.radians(160)
+    # A range the sheet cannot reach: the angle it closes to (the full fold).
+    task.goal_angle_range = (math.pi, math.pi)
+    ClothTask.draw_goal_angle(task, torch.arange(n), closable)
+    assert torch.allclose(task.geometry.goal_angle, closable)

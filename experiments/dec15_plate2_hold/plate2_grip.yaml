@@ -1,5 +1,5 @@
 # plate2_grip (2026-12-16): the goal-angle hold on plate2_stiff's stiff elastic plate, flat start, no finger
-# condition (plate2_grip_F1.yaml adds them). One file on rigid_cloth_right_wuji (was plate2_grip -> plate2_stiff ->
+# condition (plate2_grip_F1.yaml, in commit 87f8ca87, added them). One file on rigid_cloth_right_wuji (was plate2_grip -> plate2_stiff ->
 # nov25 plate2 -> the run; composes to the same recipe).
 #
 #   sheet       plate2_stiff.yaml's: no plasticity, hinge 5e-3 .. 5e-2 N m/rad, damping 2e-4 .. 2e-3

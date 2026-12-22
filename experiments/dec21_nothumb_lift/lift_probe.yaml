@@ -1,0 +1,43 @@
+# lift_probe (2026-12-21): the world of lift_probe.py, the scripted no-thumb lift test. dec20_split_startlift's
+# plates and physics on the one-hinge plate2 sheet, one fixed sheet, every DR off:
+#
+#   sheet      plate2 (one hinge, the +x half moves), 15 cm square, 1 mm plate, at the table centre (no reach
+#              shift), no contact shell (dec20's; lift_probe.py --contact_margin sets one)
+#   hinge      the stiff end of dec20's range: 5e-2 N m/rad, damping 2e-4 x 10, plate mass x 10
+#   failures   dec20's: a finger more than 5 mm inside a plate for 10 steps; any point of the sheet off the
+#              table; the whole sheet more than 1 cm off the table
+#   readout    multi_finger on (lift_weights) only so the backend measures each finger's force on each half
+base: rigid_cloth_right_wuji
+
+env:
+  episode_length_s: 20.0
+  cloth:
+    start_height: 0.17                 # 2 cm above the table's surface (0.1498 above its root)
+    goal_angle_deg: [180.0, 180.0]
+  multi_finger:
+    lift_weights: [0.0, 1.0]
+  rigid_cloth:
+    density: 1.0
+    joint_damping: 2.0e-4
+    contact_margin: 0.0
+  physx_chain:
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+  fold_pool:
+    shapes: [plate2]
+    one_shape_per_env: true
+    size_range: [0.15, 0.15]
+    reach_shift: [0.0, 0.0]
+    park_spacing: 0.5
+    thickness_range: [0.001, 0.001]
+  termination:
+    max_finger_penetration: 0.005
+    finger_penetration_steps: 10
+    sheet_airborne_height: 0.01
+  domain_randomization:
+    cloth:
+      mass_scale: [10.0, 10.0]
+      hinge_stiffness: [5.0e-2, 5.0e-2]
+      hinge_damping_scale: [10.0, 10.0]
+      hinge_yield_deg: [0.0, 0.0]
+      contact_margin_offset: [0.0, 0.0]

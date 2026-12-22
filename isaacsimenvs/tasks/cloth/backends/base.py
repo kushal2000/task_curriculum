@@ -116,13 +116,25 @@ class ClothBackend:
         raise NotImplementedError
 
     def finger_contact_force(self) -> torch.Tensor | None:
-        """(N, 5) each finger's contact force on the sheet this step [N], in ``RobotSpec.fingertip_link_names``
-        order (read by :meth:`finger_penetration_steps`), or None when not measured."""
+        """(N, 5, 2) each finger's contact force this step [N] on the sheet's moving half [..., 0] and on
+        its stationary half [..., 1], in ``RobotSpec.fingertip_link_names`` order (read by
+        :meth:`finger_penetration_steps`), or None when not measured."""
+        return None
+
+    def finger_height(self, fingertip_pos_w: torch.Tensor) -> torch.Tensor | None:
+        """(N, 5) [m] each fingertip point's height above the surface (the contact shell) of the moving
+        plate that finger presses hardest on, along the plate's normal, positive on the face that starts
+        up; ``inf`` for a finger on no moving plate. None when not measured."""
         return None
 
     def closable_fold_angle(self, env_ids: torch.Tensor) -> torch.Tensor | None:
         """(n,) the largest fold angle [rad] the sheet of each of ``env_ids`` can close to this episode,
         or None when nothing stops it short of 180 deg. Called after :meth:`end_reset`."""
+        return None
+
+    def crease_angle(self, mean: bool = False) -> torch.Tensor | None:
+        """(N,) [rad] how far the half fold has turned, read from the simulator: 0 flat, pi closed. None
+        when the backend has no such readout (``reward.fold_progress: angle`` needs it)."""
         return None
 
     #: Whether :meth:`sheet_off_table` is implemented (``termination.sheet_off_table``).

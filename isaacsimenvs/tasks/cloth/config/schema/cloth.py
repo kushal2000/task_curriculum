@@ -128,8 +128,17 @@ class ClothCfg:
     """``[lo, hi]`` [deg]: the goal is the moving half turned about the crease by an angle drawn
     uniformly from this range per episode, instead of the full fold (rigid pool, keypoint criterion:
     ``termination.success: fold_error``). The draw stops at the angle the plates can close to
-    (``ClothBackend.closable_fold_angle``). The criterion is then the keypoints within tolerance alone,
+    (``ClothBackend.closable_fold_angle``; a sheet that cannot reach ``lo`` gets that angle). The plates
+    of a sheet with a contact shell (``rigid_cloth.contact_margin`` > 0) do not collide with each other
+    and close to 180 deg, so ``[180, 180]`` is the full fold. The criterion is then the keypoints within tolerance alone,
     held for ``termination.success_steps``. ``None``: the full fold (180 deg)."""
+
+    fold_error_points: str = "keypoints"
+    """The half fold's error is the farthest from its goal place of: ``keypoints``, the moving half's
+    four corners; ``moving_half``, every particle of the moving half (21 of the 7 x 7 grid's 49: the
+    three columns past the crease). The corners sit on the two outer pieces of a slit half, so with
+    three or more pieces only ``moving_half`` asks the middle ones to fold. It is the fold progress
+    reward's error and, with ``termination.success: fold_error``, the criterion's."""
 
     keypoint_tolerance_deg: float = 0.0
     """With ``goal_angle_deg``: the keypoint tolerance is at least the chord the moving half's far
@@ -152,6 +161,8 @@ class ClothCfg:
         """Reject a goal angle range outside (0, 180] deg, and a sheet that would spawn inside the
         table: that presents as violent instability rather than as a configuration error, which is
         exactly how it was first diagnosed here -- as a solver problem."""
+        if self.fold_error_points not in ("keypoints", "moving_half"):
+            raise ValueError(f"cloth.fold_error_points must be keypoints or moving_half, got {self.fold_error_points!r}")
         if self.goal_angle_deg is not None:
             lo, hi = (float(v) for v in self.goal_angle_deg)
             if not 0.0 < lo <= hi <= 180.0:

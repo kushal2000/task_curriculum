@@ -29,6 +29,7 @@ from isaacsimenvs.tasks.cloth.backends.rigid import scene as pool_scene
 from isaacsimenvs.tasks.cloth.backends.rigid.physx import DEFAULT_MU, size_gpu_buffers
 from isaacsimenvs.tasks.cloth.backends.rigid.penetration import FingerPenetration, author_contact_report, finger_link_names
 from isaacsimenvs.tasks.cloth.backends.rigid.plasticity import HingePlasticity
+from isaacsimenvs.tasks.cloth.backends.rigid.pool import to_torch
 from isaacsimenvs.tasks.cloth.backends.rigid.randomization import PlateRandomization
 from isaacsimenvs.tasks.cloth.config.schema.rigid_cloth import CLOTH_FOLD_LIFT, RigidClothEnvCfg
 from isaacsimenvs.tasks.cloth.mdp.geometry import fold_families
@@ -73,7 +74,9 @@ class RigidBackend(ClothBackend):
         self.family_assignment = None
         if p.families:
             fw = [1.0] * len(p.families) if p.family_weights is None else [float(x) for x in p.family_weights]
-            self.family_assignment = fold_families.assign(dict(zip(p.families, fw)), n, int(p.size_seed) + 1)
+            self.family_assignment = fold_families.assign(
+                dict(zip(p.families, fw)), n, int(p.size_seed) + 1, designs=p.family_designs
+            )
             p.shapes = list(self.family_assignment.shape_names)
             print(
                 f"[fold_pool] families: {len(p.shapes)} shapes in use; envs "
@@ -142,6 +145,8 @@ class RigidBackend(ClothBackend):
         self.physics_dr: PlateRandomization | None = None
         self.plasticity: HingePlasticity | None = None
         self.penetration: FingerPenetration | None = None
+        #: (N, max hinges) each env's half-fold hinges in the pool's merged view (:meth:`crease_angle`).
+        self._crease_mask: torch.Tensor | None = None
         self._finger_link_names: list[str] | None = None
         #: The table top's half extents (x, y) [m], centred on the env origin.
         self.table_half = table_half_xy(cfg.assets.table_urdf)
@@ -178,7 +183,7 @@ class RigidBackend(ClothBackend):
             self.penetration = FingerPenetration(
                 self, self._finger_link_names, self.cfg.termination.max_finger_penetration
             )
-            self.penetration.measure_force = int(self.cfg.termination.hold_contact_fingers) > 0
+            self.penetration.measure_force = self.cfg.multi_finger.on
         self.shape_weights = self.shape_weights.to(self.device)
         pool_scene.init_start_folds(self)
         if self.goal_tasks is not None:
@@ -320,15 +325,57 @@ class RigidBackend(ClothBackend):
             return None
         return self.penetration.finger_force
 
+    def finger_height(self, fingertip_pos_w: torch.Tensor) -> torch.Tensor | None:
+        if self.penetration is None or not self.penetration.measure_force:
+            return None
+        height = self.penetration.finger_height(fingertip_pos_w)
+        if self.physics_dr is not None and "contact_margin" in self.physics_dr.sample:
+            return height - self.physics_dr.sample["contact_margin"][:, None]
+        return height - float(self.cfg.rigid_cloth.contact_margin)
+
     def closable_fold_angle(self, env_ids: torch.Tensor) -> torch.Tensor | None:
         """The two plates' contact shells (``contact_margin`` each, the rest offset this episode drew)
         keep the folded far edges ``2 x margin`` apart, half a side from the crease: the fold stops
-        ``asin(2 margin / half side)`` short of 180 deg. None without that DR draw."""
+        ``asin(2 margin / half side)`` short of 180 deg. None without that DR draw, and None with
+        ``rigid_cloth.contact_margin`` > 0: plate-plate contact is then off (``scene._spawn_shape``), so no
+        shell stops the fold. Measured 2026-12-21 (experiments/dec21_angle_progress/closure_probe.py, split
+        d0 / d1, shells 0 - 10 mm): the sheet rests at 180.0 deg at every shell, where this formula's goal
+        (157 - 180 deg) put the closed sheet out of tolerance in 60 % of the episodes."""
         if self.physics_dr is None or "contact_margin" not in self.physics_dr.sample:
+            return None
+        if float(self.cfg.rigid_cloth.contact_margin) > 0.0:
             return None
         half_side = 0.5 * torch.as_tensor(self.env_size_np, device=self.device, dtype=torch.float32)[env_ids]
         margin = self.physics_dr.sample["contact_margin"][env_ids]
         return math.pi - torch.asin((2.0 * margin / half_side).clamp(0.0, 1.0))
+
+    def crease_angle(self, mean: bool = False) -> torch.Tensor | None:
+        """The half-fold hinges (``fold_shapes.HALF_FOLD``'s, the pieces of the centre crease) of each env's
+        active shape: the smallest of their angles' magnitudes, so the piece that lags sets it (``mean``:
+        their mean). The magnitude: the simulator's joint frame decides the sign (``checks.calibrate_start_signs``), and the
+        table stops a fold the other way."""
+        if self.physics_dr is None:
+            return None
+        centre = self.physics_dr.centre
+        inf = float("inf")
+        if self.pool.mv is not None:
+            if self._crease_mask is None:
+                mask = torch.zeros((self.num_envs, self.pool.mv.max_dofs), dtype=torch.bool, device=self.device)
+                for s, cen in enumerate(centre):
+                    mask[self.pool.members(s), : cen.numel()] = cen
+                self._crease_mask = mask
+            q = self.pool.hinge_angles().abs()
+            if mean:
+                return (q * self._crease_mask).sum(dim=1) / self._crease_mask.sum(dim=1).clamp(min=1)
+            return torch.where(self._crease_mask, q, inf).amin(dim=1)
+        angle = torch.zeros(self.num_envs, device=self.device)
+        for s, (art, cen) in enumerate(zip(self.arts, centre)):
+            members = self.pool.members(s)
+            q = to_torch(art.data.joint_pos).abs()
+            on = self.pool.active[members] == s
+            piece = q[:, cen].mean(dim=1) if mean else torch.where(cen.unsqueeze(0), q, inf).amin(dim=1)
+            angle[members[on]] = piece[on]
+        return angle
 
     def end_reset(self, env_ids: torch.Tensor) -> None:
         if self.physics_dr is not None:

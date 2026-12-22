@@ -315,3 +315,33 @@ def test_surface_ordered_counts_only_the_designated_fold(cfg):
     assert bool(gated.is_folded(_view(goal)).all())
     gated._update_surface(_view(moved), _steps(ref + 1))
     assert not bool(gated.is_folded(_view(moved)).any())
+
+
+def test_ordered_progress_is_measured_on_the_frozen_goal(cfg):
+    """``surface_ordered``: the fold progress error is measured on the frozen goal without alignment, the
+    farthest moving-half particle from its own place plus the farthest other one -- the wrong side's fold
+    and any rigid move of the flat sheet (the half-length slide towards the goal included) stay at least
+    as far as the flat sheet."""
+    c = copy.deepcopy(cfg)
+    c.termination.success = "surface_ordered"
+    flat = _flat()
+    goal = _fold(flat, -1)
+    task = _task(c, goal)
+    ref = int(c.termination.surface.ref_step)
+    task._update_surface(_view(flat), _steps(ref - 1))
+    assert torch.all(task.progress_error(_view(flat)) == task.closest_fold_err)     # nothing before the freeze
+    task._update_surface(_view(flat), _steps(ref))
+    flat_error = task.progress_error(_view(flat))
+    assert torch.allclose(flat_error, torch.full((N,), SIZE), atol=1e-4)            # the far edge crosses the sheet
+    centre = flat.mean(dim=1, keepdim=True)
+    for name, sheet, expected in (("designated", goal, 0.0),
+                                  ("slid 2 cm", goal + torch.tensor([0.02, 0.0, 0.0]), 0.04),
+                                  ("wrong side", _fold(flat, +1), 2 * SIZE),
+                                  ("flat slid half its length to the goal", flat - torch.tensor([SIZE / 2, 0.0, 0.0]), SIZE)):
+        task._update_surface(_view(sheet), _steps(ref + 1))
+        assert torch.allclose(task.progress_error(_view(sheet)), torch.full((N,), expected), atol=1e-4), name
+    for deg in (30, 90, 180):
+        for shift in (-SIZE / 2, 0.0, SIZE / 2):
+            sheet = _rotz(flat - centre, deg) + centre + torch.tensor([shift, 0.0, 0.0])
+            task._update_surface(_view(sheet), _steps(ref + 1))
+            assert torch.all(task.progress_error(_view(sheet)) >= SIZE - 1e-4), (deg, shift)

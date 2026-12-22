@@ -33,6 +33,7 @@ __all__ = [
     "ProprioDRCfg",
     "ResetCfg",
     "RobotDRCfg",
+    "MultiFingerCfg",
     "RewardCfg",
     "SurfaceSuccessCfg",
     "TerminationCfg",
@@ -168,19 +169,54 @@ class RewardCfg:
     slide_step_cap: float = MISSING
     """At most this travel [m] is paid per policy step: a sheet thrown off the table would otherwise
     cost more than a fold pays."""
-    progress_near_fingers: int = 0
-    """> 0: the fold progress is paid only on a step where the thumb and at least this many other
-    fingertip pads are within ``progress_near_dist`` of the sheet. The best fold error still ratchets,
-    so progress made without them is lost, not deferred. 0: always paid."""
-    progress_near_dist: float = 0.03
-    """That distance [m], from the pad to the nearer plate's mid-plane rectangle."""
-    grip_rew: float = 0.0
-    """Paid on every step the hand grips the sheet (``termination.hold_contact_fingers``), folded or
-    not; 0: off. Keep it x the episode's steps well under what a fold pays, or gripping without
-    folding becomes the better policy."""
     hold_rew: float = 0.0
     """Paid on every step that makes the unbroken hold of the fold criterion longer than any before
     it this episode, so leaving the goal and coming back pays nothing; 0: off."""
+    fold_progress: str = "keypoint_error"
+    """What the fold progress reward ratchets on. ``keypoint_error``: the fold error [m]
+    (``keypoint_rew_scale`` per metre); a keypoint at radius r from the crease is ``2 r sin((G - angle) /
+    2)`` from its target at goal angle G, so a degree pays ``sin(angle / 2)`` of the last one at G = 180:
+    nothing at the start. ``angle``: the half-fold hinges' angle, read from the simulator
+    (``ClothBackend.crease_angle``, rigid backend): every degree pays the same, ``angle_rew`` in all from
+    flat to 180 deg, at every sheet size."""
+    angle_rew: float = 250.0
+    """``fold_progress: angle``: paid in all for turning the moving half from flat to 180 deg (the
+    keypoint error pays 1500 x the sheet side: 150 - 375 for 10 - 25 cm)."""
+    angle_pieces: str = "lagging"
+    """The crease angle of a sheet whose crease is several hinges (split): ``lagging``, the smallest, so a
+    fold of some of the pieces earns nothing; ``mean``, so every piece pays its share."""
+    progress_goal: str = "frozen"
+    """With ``termination.success: surface_ordered`` and ``fold_progress: keypoint_error``: the goal the
+    progress is measured on. ``frozen``: the criterion's frozen goal, both halves (the farthest particle of
+    each, added). ``follow``: the goal carried on the stationary half's live pose, the moving piece's
+    particles only (the farthest); pushing the sheet costs nothing, but the goal turns over with the
+    stationary half (see ``progress_max_tilt_deg``). ``follow_upright``: the same, but the goal follows only
+    the stationary half's position and heading and stays horizontal, the moving piece on top."""
+    progress_max_tilt_deg: float = 0.0
+    """With ``progress_goal: follow`` or ``fold_progress: angle``: fold progress is paid only while the
+    stationary half's plane is within this angle of its flat start (progress made past it is not counted, nor
+    lost). With ``angle`` also only for a fold upwards: a moving half that droops over the table's edge opens
+    the same hinge. 0: off."""
+    approach_target: str = "moving_centre"
+    """Where the fingertip approach reward leads the fingertips. ``moving_centre``: all five to the
+    centre of the moving half's four corners. ``far_edge``: the four fingers to the middle of the moving
+    half's far edge (where it is lifted from); the thumb gets no approach reward."""
+
+    def check(self) -> None:
+        if self.fold_progress not in ("keypoint_error", "angle"):
+            raise ValueError(f"reward.fold_progress must be keypoint_error or angle, got {self.fold_progress!r}")
+        if self.approach_target not in ("moving_centre", "far_edge"):
+            raise ValueError(f"reward.approach_target must be moving_centre or far_edge, got {self.approach_target!r}")
+        if self.angle_pieces not in ("lagging", "mean"):
+            raise ValueError(f"reward.angle_pieces must be lagging or mean, got {self.angle_pieces!r}")
+        if self.progress_goal not in ("frozen", "follow", "follow_upright"):
+            raise ValueError(f"reward.progress_goal must be frozen, follow or follow_upright, got {self.progress_goal!r}")
+        if not 0.0 <= float(self.progress_max_tilt_deg) <= 180.0:
+            raise ValueError(f"reward.progress_max_tilt_deg must be in [0, 180], got {self.progress_max_tilt_deg}")
+        if float(self.progress_max_tilt_deg) > 0.0 and self.progress_goal != "follow" and self.fold_progress != "angle":
+            raise ValueError("reward.progress_max_tilt_deg needs reward.progress_goal: follow or fold_progress: angle")
+        if float(self.angle_rew) < 0.0:
+            raise ValueError(f"reward.angle_rew must be >= 0, got {self.angle_rew}")
 
 
 @configclass
@@ -312,13 +348,10 @@ class TerminationCfg:
     slab itself (``backends/rigid/penetration.py``). Rigid backend only."""
     finger_penetration_steps: int = MISSING
     """Policy steps in a row deeper than ``max_finger_penetration`` that end the episode (>= 1)."""
-    hold_contact_fingers: int = 0
-    """> 0: the hand grips the sheet when the thumb and at least this many other fingers each press
-    on it with ``hold_contact_force`` or more, and a step counts towards the fold only while it
-    does. Rigid backend only; it reads the contact forces with the finger penetration readout, so
-    it needs ``max_finger_penetration`` > 0. 0: off."""
-    hold_contact_force: float = 0.1
-    """That force [N], per finger (its links summed, against all plates)."""
+    sheet_airborne_height: float = 0.0
+    """> 0: end the episode as a failure once the sheet's lowest point is more than this [m] above
+    where it lay when it landed (``drift_settle_steps``): the whole sheet picked up off the table
+    (reason ``airborne``; a fold entered on that step does not count). 0: off."""
     sheet_off_table: bool = MISSING
     """End the episode as a failure once any point of the sheet is outside the table top in xy, at
     any height (reason ``off_table``; a fold entered on that step does not count). Tested on every
@@ -337,13 +370,58 @@ class TerminationCfg:
         gc = self.gate_curriculum
         if len(gc.max_in_place_dist) != len(gc.slide_penalty_scale):
             raise ValueError("termination.gate_curriculum: max_in_place_dist and slide_penalty_scale need one length")
-        if int(self.hold_contact_fingers) > 0 and float(self.max_finger_penetration) <= 0.0:
-            raise ValueError("termination.hold_contact_fingers needs max_finger_penetration > 0 (the contact readout)")
         overhang = [float(v) for v in self.off_table_curriculum.overhang]
         if overhang and not self.sheet_off_table:
             raise ValueError("termination.off_table_curriculum needs sheet_off_table: true")
         if any(v < 0.0 for v in overhang) or any(b > a for a, b in zip(overhang, overhang[1:])):
             raise ValueError(f"termination.off_table_curriculum.overhang must be >= 0 and non-increasing, got {overhang}")
+
+
+@configclass
+class MultiFingerCfg:
+    """multiFinger rewards: the fold done with several fingers (``ClothTask`` module doc). Rigid backend
+    only; it reads the contact forces with the finger penetration readout, so it needs
+    ``termination.max_finger_penetration`` > 0. One count per step: the fingers pressing on the moving
+    half, plus the thumb when it presses on the stationary half."""
+
+    progress_weights: list[float] = []
+    """Entry ``n``: the share of a step's fold progress reward paid with ``n`` fingers counted (the
+    last entry for more fingers than entries), e.g. ``[0, 0.05, 0.3, 1]``. Empty: always paid in full."""
+    hold_fingers: int = 0
+    """> 0: a step counts towards the fold (``termination.success_steps``) only with at least this
+    many fingers counted. 0: off."""
+    contact_force: float = 0.1
+    """A finger presses on a half when its contact force on it [N] (its links summed, the half's
+    plates summed) is at least this."""
+    progress_thumb: bool = True
+    """False: ``progress_weights`` reads the four other fingers pressing on the moving half only (0 .. 4),
+    the thumb not counted on either half. ``hold_fingers`` keeps the full count."""
+    lift_weights: list[float] = []
+    """The start lift reward: raising the moving half from flat to ``lift_angle_deg`` pays ``lift_rew`` in
+    all, evenly per degree (ratcheted on the best angle), times entry ``n`` of this list, ``n`` the
+    LIFTING fingers of the step (the last entry for more): the four fingers other than the thumb that press
+    on the moving half with the fingertip point under ``lift_max_height``, i.e. against the plate's edge or
+    under it, not on top of it. Paid on top of the fold progress. Empty: off."""
+    lift_angle_deg: float = 30.0
+    lift_rew: float = 300.0
+    lift_max_height: float = 0.003
+    """A lifting finger's fingertip point is at most this far [m] above the surface of the plate it
+    presses (the plate's contact shell, on the face that starts up). A finger on top of the plate sits a
+    fingertip radius above it (measured 2026-12-20: 0-5 % of them under 3 mm, half of the prying fingers)."""
+
+    @property
+    def on(self) -> bool:
+        return len(self.progress_weights) > 0 or int(self.hold_fingers) > 0 or len(self.lift_weights) > 0
+
+    def check(self) -> None:
+        if any(float(w) < 0.0 for w in self.progress_weights):
+            raise ValueError(f"multi_finger.progress_weights must be >= 0, got {list(self.progress_weights)}")
+        if any(float(w) < 0.0 for w in self.lift_weights):
+            raise ValueError(f"multi_finger.lift_weights must be >= 0, got {list(self.lift_weights)}")
+        if not 0.0 < float(self.lift_angle_deg) < 180.0:
+            raise ValueError(f"multi_finger.lift_angle_deg must be in (0, 180), got {self.lift_angle_deg}")
+        if int(self.hold_fingers) < 0:
+            raise ValueError(f"multi_finger.hold_fingers must be >= 0, got {self.hold_fingers}")
 
 
 @configclass
@@ -554,6 +632,7 @@ class ClothEnvCfg(DirectRLEnvCfg):
     reward: RewardCfg = RewardCfg()
     reset: ResetCfg = ResetCfg()
     termination: TerminationCfg = TerminationCfg()
+    multi_finger: MultiFingerCfg = MultiFingerCfg()
     domain_randomization: DomainRandomizationCfg = DomainRandomizationCfg()
     cloth: ClothCfg = ClothCfg()
 
@@ -562,14 +641,18 @@ class ClothEnvCfg(DirectRLEnvCfg):
         defaults, before task.yaml, recipes or the command line). ``ClothEnv`` calls it."""
         self.cloth.check()
         self.reset.check()
+        self.reward.check()
         self.termination.check()
         term, goal_angle = self.termination, self.cloth.goal_angle_deg is not None
+        if self.reward.progress_goal != "frozen" and term.success != "surface_ordered":
+            raise ValueError("reward.progress_goal needs termination.success: surface_ordered")
         if goal_angle and term.success != "fold_error":
             raise ValueError("cloth.goal_angle_deg needs termination.success: fold_error (the keypoint criterion)")
         in_place_gate = len(term.gate_curriculum.max_in_place_dist) or float(term.max_in_place_dist) < float("inf")
         if in_place_gate and term.success == "fold_error" and not goal_angle:
             raise ValueError("termination.max_in_place_dist / gate_curriculum need success: surface / surface_ordered or cloth.goal_angle_deg")
-        if float(self.reward.grip_rew) != 0.0 and int(term.hold_contact_fingers) <= 0:
-            raise ValueError("reward.grip_rew needs termination.hold_contact_fingers > 0")
+        self.multi_finger.check()
+        if self.multi_finger.on and float(term.max_finger_penetration) <= 0.0:
+            raise ValueError("multi_finger needs termination.max_finger_penetration > 0 (the contact readout)")
         if self.termination.success == "surface" and self.termination.surface.layered and self.cloth.resolution % 2 != 1:
             raise ValueError(f"termination.surface.layered needs an odd cloth.resolution (a crease row), got {self.cloth.resolution}")

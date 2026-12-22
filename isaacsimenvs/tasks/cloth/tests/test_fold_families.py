@@ -99,3 +99,16 @@ def test_every_family_shape_has_its_half_fold_task(folder):
 
     for name in ff.load_family(folder).shapes.values():
         assert len(ft.task_arrays(ft.enumerate_tasks(fs.shape(name), half_only=True), 9, only_half=True)) == 1, name
+
+
+def test_assign_keeps_only_the_designs_asked_for():
+    """``fold_pool.family_designs``: only those designs get envs; a family with none of them is an error."""
+    import pytest
+
+    from isaacsimenvs.tasks.cloth.mdp.geometry import fold_families
+
+    a = fold_families.assign({"split": 1.0}, 64, seed=0, designs=["d0", "d1"])
+    assert set(a.env_design) == {"d0", "d1"}
+    assert all(name.startswith(("split_d0_", "split_d1_")) for name in a.shape_names)
+    with pytest.raises(ValueError):
+        fold_families.assign({"split": 1.0}, 64, seed=0, designs=["nope"])

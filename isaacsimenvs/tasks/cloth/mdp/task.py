@@ -4,16 +4,21 @@ back tensors; the backend writes what it draws.
 
 Reward::
 
-    reward = fingertip_approach + fold_progress + fold_bonus + hold + grip - arm_joint_speed - hand_joint_speed - slide
+    reward = fingertip_approach + fold_progress + fold_bonus + hold - arm_joint_speed - hand_joint_speed - slide
 
-* ``fingertip_approach``: pay for every fingertip getting closer to the sheet than it has been
-  this episode (``distance_delta_rew_scale``), until the sheet is lifted;
-* ``fold_progress``: pay for every new best fold error this episode (``keypoint_rew_scale``), only
-  while the hand is near the sheet when ``progress_near_fingers`` > 0 (see the grip below);
+* ``fingertip_approach``: pay for every fingertip getting closer to its target than it has been
+  this episode (``distance_delta_rew_scale``), until the sheet is lifted. The target
+  (``approach_target``): the moving half's centre for all five, or with ``far_edge`` the middle of the
+  moving half's far edge for the four fingers, the thumb unpaid;
+* ``fold_progress``: pay for every new best fold error this episode (``keypoint_rew_scale``), times
+  the multiFinger weight (below). With ``surface_ordered`` the error is the criterion's own goal
+  instead (:meth:`ClothTask.progress_error`). With ``reward.fold_progress: angle`` it pays for every
+  new best angle of the crease hinges instead (``ClothBackend.crease_angle``, up to the goal angle):
+  ``angle_rew`` in all from flat to 180 deg, the same for every degree. The fold error's first 10 deg
+  are 0.4 % of it, the angle's 5.6 %;
 * ``fold_bonus``: ``reach_goal_bonus`` on the step the fold criterion is met;
 * ``hold``: ``hold_rew`` on every step that makes the unbroken hold of the fold criterion longer
   than any before it this episode (0 by default);
-* ``grip``: ``grip_rew`` on every step the hand grips the sheet (0 by default);
 * the joint-speed penalties: L1 joint velocity, arm and hand (``*_actions_penalty_scale``);
 * ``slide``: the stationary half's in-plane travel this step, past a deadband and capped per step
   (``slide_penalty_scale`` per metre, ``slide_deadband`` m/s, ``slide_step_cap`` m; 0 by default).
@@ -31,7 +36,17 @@ also requires the two-sided max distance to the frozen goal WITHOUT alignment be
 gate. ``surface_ordered``: as ``surface`` (frozen goal, tolerance, placement, gate), but every
 particle against its OWN place in the goal sheet (``surface_match.ordered_distance``): only the
 designated fold counts, left over right is not right over left. With either the old criterion is still
-reported (``fold_designated``), not acted on; the fold progress reward stays the designated fold error.
+reported (``fold_designated``), not acted on. The fold progress reward stays the designated fold error
+with ``surface``; with ``surface_ordered`` it is measured on the frozen goal without alignment (every
+particle from its own place there): the farthest particle of the moving piece plus the farthest of the
+rest. The designated error follows the stationary half even when it is turned over, so the fold made from
+the wrong side paid in full; and the farthest particle of the whole sheet alone paid half the fold for
+sliding the flat sheet half its length towards the goal (2026-12-20, dec20). The sum does not drop
+for any rigid move of the flat sheet: the farthest moving particle's distance plus the drift of the
+particle under its goal place is at least its full travel (the triangle inequality). But any push of the
+sheet raises it, and the runs that used it stopped folding (2026-12-21, dec20). ``reward.progress_goal``
+carries the goal on the stationary half instead (moving piece only): ``follow`` on its live pose, unpaid past
+``progress_max_tilt_deg`` of tilt; ``follow_upright`` on its position and heading, always horizontal.
 
 **A goal angle** (``cloth.goal_angle_deg: [lo, hi]``, rigid pool). The goal is the moving half turned
 about the crease by an angle drawn per episode, instead of the full fold (``FoldGeometry.
@@ -39,11 +54,26 @@ enable_goal_angle``): the keypoint targets, the goal pose and the goal sheet all
 criterion is then the keypoints alone, within :meth:`ClothTask.goal_angle_tolerance`, and with the
 in-place gate the stationary half's ``drift`` under ``max_in_place_dist``.
 
-**The grip** (rigid pool). The hand grips the sheet when the thumb and at least
-``termination.hold_contact_fingers`` other fingers press on it with ``hold_contact_force`` (the
-backend's contact readout); a step then counts towards the fold only while it grips. The hand is
-near the sheet when the thumb and at least ``reward.progress_near_fingers`` other fingertip pads are
-within ``progress_near_dist`` of it; the fold progress is then paid only while it is near.
+**multiFinger rewards** (``multi_finger``, rigid pool): the fold done with several fingers. One count
+per step, ``fingers_on_sheet``: the fingers pressing on the sheet with ``contact_force`` or more (the
+backend's contact readout). A finger counts when it presses on the moving half; the thumb also counts
+when it presses on the stationary half (holding the sheet in place). Two uses of the count:
+
+* ``progress_weights``: the fold progress of a step is paid times entry ``n`` of this list, ``n`` the
+  count (the last entry for more fingers than entries). The best fold error still ratchets, so progress
+  made with too few fingers is lost, not deferred. Empty: always paid in full.
+  ``progress_thumb: false``: this use reads the four other fingers on the moving half only.
+* ``hold_fingers``: a step counts towards the fold only with at least this many fingers. 0: off.
+
+The start lift (``lift_weights``): raising the moving half from flat to ``lift_angle_deg`` pays ``lift_rew``
+in all, evenly per degree and ratcheted, times ``lift_weights[n]``, ``n`` the LIFTING fingers: the four
+other than the thumb that press on the moving half with the fingertip point no more than
+``lift_max_height`` above the plate's surface (against its edge or under it, not on top). The fold angle
+is read from the fold error against the episode's first one (:meth:`ClothTask.fold_angle`).
+
+**Airborne** (``termination.sheet_airborne_height`` > 0). The sheet's lowest point is latched once it
+has landed (``drift_settle_steps``); the episode ends as a failure (``airborne``) when the lowest point
+is more than that height above the latch: the whole sheet picked up off the table.
 
 **Drift** (logged). Once the sheet has landed (``termination.drift_settle_steps`` into the episode)
 the stationary half's grid points are latched as its anchor; ``drift`` is their mean in-plane (xy)
@@ -97,6 +127,10 @@ HELD_FOLD_STEPS = 10
 #: this much [m] (float rounding is ~1e-6 m; the margin costs nothing).
 SKIP_FAR_MARGIN = 1.0e-3
 
+#: The angle progress with a tilt limit: a moving half this far [m] below the stationary half's plane droops
+#: (over the table's edge) and is not paid; 1.4 - 3.4 deg at the far edge of a 25 - 10 cm sheet.
+DROOP_DEPTH = 3.0e-3
+
 
 def apply_local_offset(pos_w, rot_wxyz, offset, batch_shape: tuple[int, ...]) -> torch.Tensor:
     """Shift batched world positions by one offset given in each pose's own frame."""
@@ -117,27 +151,6 @@ def ratchet_unset(best: torch.Tensor, current: torch.Tensor) -> torch.Tensor:
     return torch.where(best < 0.0, current, best)
 
 
-def rectangle_corners(rest_local, idx: torch.Tensor) -> torch.Tensor:
-    """``(3,)`` grid indices of three corners of the rectangle the rest points ``idx`` cover: the
-    (min x, min y) one, then the far ends of its two edges, (max x, min y) and (min x, max y)."""
-    xy = torch.as_tensor(rest_local, dtype=torch.float32)[idx.cpu(), :2]
-    x, y = xy[:, 0], xy[:, 1]
-    picks = torch.stack((torch.argmin(x + y), torch.argmax(x - y), torch.argmin(x - y)))
-    return idx[picks.to(idx.device)]
-
-
-def distance_to_rectangle(points: torch.Tensor, origin: torch.Tensor, corner_u: torch.Tensor, corner_v: torch.Tensor):
-    """``(N, K)`` distance from ``points`` (N, K, 3) to the rectangle with corner ``origin`` and edges to
-    ``corner_u`` and ``corner_v`` (N, 3 each): the point is projected on each edge, clamped to it."""
-    rel = points - origin.unsqueeze(1)
-    nearest = origin.unsqueeze(1)
-    for corner in (corner_u, corner_v):
-        edge = (corner - origin).unsqueeze(1)
-        along = ((rel * edge).sum(-1, keepdim=True) / (edge * edge).sum(-1, keepdim=True).clamp(min=1e-12)).clamp(0.0, 1.0)
-        nearest = nearest + along * edge
-    return (points - nearest).norm(dim=-1)
-
-
 class ClothTask:
     def __init__(
         self, cfg, layout: SheetLayout, robot: RobotLayout, *, num_envs: int, device, env_origins, extras: dict,
@@ -148,19 +161,22 @@ class ClothTask:
         self.env_origins = env_origins
         self.extras = extras
         self.geometry = FoldGeometry(layout, num_envs=num_envs, device=device, observed_goal_quat=observed_goal_quat)
+        if cfg.cloth.fold_error_points == "moving_half":
+            self.geometry.score_moving_half()
         self.object_scale = layout.object_scale
         #: ``cloth.goal_angle_deg`` [rad]: the range each episode's goal angle is drawn from; None: the full fold.
         self.goal_angle_range = None
         if cfg.cloth.goal_angle_deg is not None:
             self.goal_angle_range = tuple(math.radians(float(deg)) for deg in cfg.cloth.goal_angle_deg)
             self.geometry.enable_goal_angle()
-        # The grip (module doc): the thumb's index among the fingertips, and each half of the sheet as
-        # a rectangle, three of its corners as grid indices (``rectangle_corners``).
+        # multiFinger rewards (module doc): the thumb's index among the fingertips, the progress weights.
         fingertip_names = getattr(getattr(robot, "spec", None), "fingertip_link_names", ())
         self.thumb = next((i for i, name in enumerate(fingertip_names) if "thumb" in name), NUM_FINGERTIPS - 1)
-        self.half_rectangles = [
-            rectangle_corners(layout.rest_local, idx) for idx in (self.geometry.moving_idx, self.geometry.stationary_idx)
-        ]
+        self.progress_weights = torch.tensor([float(w) for w in cfg.multi_finger.progress_weights], device=device)
+        self.lift_weights = torch.tensor([float(w) for w in cfg.multi_finger.lift_weights], device=device)
+        #: ``reward.fold_progress: angle``: the fold progress reward ratchets on the crease hinges' angle.
+        self.angle_progress = cfg.reward.fold_progress == "angle"
+        self.approach_far_edge = cfg.reward.approach_target == "far_edge"
         self._allocate()
 
     def _allocate(self) -> None:
@@ -174,14 +190,21 @@ class ClothTask:
         self.longest_fold_hold = torch.zeros(n, dtype=torch.long, device=dev)   # this episode (``hold_rew``)
         self.fold_bonus_mask = torch.zeros(n, dtype=torch.bool, device=dev)
         self.closest_fold_err = torch.full((n,), -1.0, device=dev)
-        # The grip (module doc), this step: how many fingers press on the sheet and how many pads are
-        # near it, whether the hand grips / is near (always true when off), and the fold criterion
-        # before the grip is asked.
-        self.fingers_pressing = torch.zeros(n, dtype=torch.long, device=dev)
-        self.fingers_near = torch.zeros(n, dtype=torch.long, device=dev)
-        self.gripping = torch.ones(n, dtype=torch.bool, device=dev)
-        self.hand_near = torch.ones(n, dtype=torch.bool, device=dev)
+        # multiFinger rewards (module doc), this step: the finger count, and the fold criterion before
+        # the count is asked.
+        self.fingers_on_sheet = torch.zeros(n, dtype=torch.long, device=dev)
         self.fold_in_tolerance = torch.zeros(n, dtype=torch.bool, device=dev)
+        # ... the count the progress weights read, the lifting fingers; the episode's first fold error
+        # (-1 = unset), the best start-lift angle [rad] and the lifting fingers summed over its gains.
+        self.progress_fingers = torch.zeros(n, dtype=torch.long, device=dev)
+        self.lift_fingers = torch.zeros(n, dtype=torch.long, device=dev)
+        self.start_fold_err = torch.full((n,), -1.0, device=dev)
+        self.best_lift_angle = torch.zeros(n, device=dev)
+        self.lift_count_sum = torch.zeros(n, device=dev)
+        # The crease hinges' angle this step [rad] (``ClothBackend.crease_angle``; None: not read) and
+        # the episode's best (-1 = unset).
+        self.crease_angle: torch.Tensor | None = None
+        self.best_crease_angle = torch.full((n,), -1.0, device=dev)
         # The hand and goal measurements, with their best-so-far values (-1 = unset).
         self.curr_fingertip_distances = torch.zeros(n, NUM_FINGERTIPS, device=dev)
         self.closest_fingertip_dist = torch.full((n, NUM_FINGERTIPS), -1.0, device=dev)
@@ -210,6 +233,8 @@ class ClothTask:
         self.slide_step = torch.zeros(n, device=dev)
         self.drift = torch.zeros(n, device=dev)
         self.drift_max = torch.zeros(n, device=dev)
+        # Airborne (module doc): the sheet's lowest point when it landed.
+        self.landed_z = torch.zeros(n, device=dev)
         self.yaw = torch.zeros(n, device=dev)
         self.yaw_max = torch.zeros(n, device=dev)
         # The surface criterion (module doc): the frozen goal sheet (world frame, particle grid) and
@@ -226,6 +251,8 @@ class ClothTask:
         self.aligned_dist = torch.full((n,), float("inf"), device=dev)
         self.layered_dist = torch.full((n,), float("inf"), device=dev)
         self.in_place_dist = torch.full((n,), float("inf"), device=dev)
+        #: ``surface_ordered``: the fold progress reward's distance (:meth:`progress_error`).
+        self.progress_dist = torch.full((n,), float("inf"), device=dev)
         self.aligned_yaw = torch.zeros(n, device=dev)
         #: The old criterion (``fold_error``), reported for comparison when ``surface`` decides.
         self.designated_folded = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -410,6 +437,10 @@ class ClothTask:
         self.fold_hold[env_ids] = 0
         self.longest_fold_hold[env_ids] = 0
         self.closest_fold_err[env_ids] = -1.0
+        self.start_fold_err[env_ids] = -1.0
+        self.best_lift_angle[env_ids] = 0.0
+        self.lift_count_sum[env_ids] = 0.0
+        self.best_crease_angle[env_ids] = -1.0
         self.fold_bonus_mask[env_ids] = False
         self.drift_anchored[env_ids] = False
         self.slide_step[env_ids] = 0.0
@@ -420,44 +451,101 @@ class ClothTask:
         self.goal_is_frozen[env_ids] = False
         self.aligned_dist[env_ids] = float("inf")
         self.in_place_dist[env_ids] = float("inf")
+        self.progress_dist[env_ids] = float("inf")
 
     def draw_goal_angle(self, env_ids: torch.Tensor, closable_angle: torch.Tensor | None) -> None:
         """This episode's goal angle for ``env_ids``: uniform in ``cloth.goal_angle_deg``, but not past
-        ``closable_angle`` (n,) [rad], the angle the sheet can close to (None: no such limit)."""
+        ``closable_angle`` (n,) [rad], the angle the sheet can close to (None: no such limit). A sheet
+        that cannot reach ``lo`` gets the angle it closes to, so ``[180, 180]`` is the full fold: closed
+        until the plates' contact shells meet."""
         lo, hi = self.goal_angle_range
         n = env_ids.numel()
         top = torch.full((n,), hi, device=self.device)
         if closable_angle is not None:
-            top = torch.minimum(top, closable_angle).clamp(min=lo)
-        self.geometry.goal_angle[env_ids] = lo + (top - lo) * torch.rand(n, device=self.device)
+            top = torch.minimum(top, closable_angle)
+        low = top.clamp(max=lo)
+        self.geometry.goal_angle[env_ids] = low + (top - low) * torch.rand(n, device=self.device)
 
     # ------------------------------------------------------------------ the grip
 
-    def _update_grip(self, state: SimState, view: FoldView, finger_force: torch.Tensor | None) -> None:
-        """This step's grip (module doc). ``finger_force``: the backend's contact force of each finger
-        on the sheet (N, 5) [N], fingertip order; None when it does not measure them."""
-        term, reward_cfg = self.cfg.termination, self.cfg.reward
-        grip_fingers = int(term.hold_contact_fingers)
-        if grip_fingers > 0:
-            if finger_force is None:
-                raise RuntimeError("termination.hold_contact_fingers: the backend measures no finger contact force")
-            pressing = finger_force >= float(term.hold_contact_force)
-            self.fingers_pressing = pressing.sum(dim=-1)
-            self.gripping = self._thumb_and_others(pressing, grip_fingers)
-        near_fingers = int(reward_cfg.progress_near_fingers)
-        if near_fingers > 0:
-            pads = self.fingertip_pads_w(state)
-            pad_to_sheet = torch.stack([
-                distance_to_rectangle(pads, *(view.points_w[:, i] for i in corners)) for corners in self.half_rectangles
-            ]).amin(dim=0)
-            near = pad_to_sheet < float(reward_cfg.progress_near_dist)
-            self.fingers_near = near.sum(dim=-1)
-            self.hand_near = self._thumb_and_others(near, near_fingers)
+    def count_fingers(self, finger_force: torch.Tensor | None, finger_height: torch.Tensor | None = None) -> None:
+        """``fingers_on_sheet``, ``progress_fingers`` and ``lift_fingers`` this step (module doc).
+        ``finger_force``: the backend's contact force of each finger (N, 5, 2) [N], fingertip order, on the
+        moving half [..., 0] and on the stationary half [..., 1]; None when it does not measure them.
+        ``finger_height``: (N, 5) [m] ``ClothBackend.finger_height`` (None: no lifting finger)."""
+        multi_finger = self.cfg.multi_finger
+        if not multi_finger.on:
+            return
+        if finger_force is None:
+            raise RuntimeError("multi_finger: the backend measures no finger contact force")
+        pressing = finger_force >= float(multi_finger.contact_force)
+        counted = pressing[..., 0].clone()
+        counted[:, self.thumb] |= pressing[:, self.thumb, 1]
+        self.fingers_on_sheet = counted.sum(dim=-1)
+        others = pressing[..., 0].clone()
+        others[:, self.thumb] = False
+        self.progress_fingers = self.fingers_on_sheet if multi_finger.progress_thumb else others.sum(dim=-1)
+        if finger_height is None:
+            self.lift_fingers = torch.zeros_like(self.fingers_on_sheet)
+        else:
+            self.lift_fingers = (others & (finger_height < float(multi_finger.lift_max_height))).sum(dim=-1)
 
-    def _thumb_and_others(self, fingers: torch.Tensor, others: int) -> torch.Tensor:
-        """``(N,)`` bool: the thumb and at least ``others`` other fingers are among ``fingers`` (N, 5) bool."""
-        thumb = fingers[:, self.thumb]
-        return thumb & (fingers.sum(dim=-1) - thumb.long() >= others)
+    def progress_error(self, view: FoldView) -> torch.Tensor:
+        """``(N,)`` [m] the error the fold progress reward ratchets on: the designated fold error; with
+        ``surface_ordered`` the distance to the frozen goal without alignment (``_update_surface``, this
+        step): the farthest moving-piece particle from its own place there plus the farthest of the other
+        particles, from the step the goal is frozen (``reward.progress_goal``: other goals). Before that,
+        and for a sheet with no distance, the ratchet's own value: nothing is paid."""
+        if not self.surface_ordered:
+            return view.fold_error
+        measured = self.goal_is_frozen & torch.isfinite(self.progress_dist)
+        return torch.where(measured, self.progress_dist, self.closest_fold_err)
+
+    def _followed_goal_distance(self, view: FoldView, sheet: torch.Tensor, moving: torch.Tensor) -> torch.Tensor:
+        """``(N,)`` [m] ``reward.progress_goal: follow | follow_upright``: the farthest moving-piece particle
+        from its place in the goal sheet carried on the stationary half now; ``inf`` (nothing paid) while
+        the stationary half tilts more than ``progress_max_tilt_deg``."""
+        reward_cfg = self.cfg.reward
+        goal_now, goal_rest = self.geometry.goal_sheet(sheet)
+        if reward_cfg.progress_goal == "follow_upright":
+            goal_now = surface_match.carry_upright(goal_rest, sheet, ~moving)
+        dist = torch.where(moving, (sheet - goal_now).norm(dim=-1), 0.0).amax(dim=1)
+        if float(reward_cfg.progress_max_tilt_deg) > 0.0:
+            dist = torch.where(self._stationary_level(view), dist, torch.full_like(dist, float("inf")))
+        return dist
+
+    def _stationary_level(self, view: FoldView) -> torch.Tensor:
+        """``(N,)`` bool: the stationary half's plane is within ``reward.progress_max_tilt_deg`` of flat."""
+        return view.frame_r[:, 2, 2] >= math.cos(math.radians(float(self.cfg.reward.progress_max_tilt_deg)))
+
+    def _moving_half_droops(self, view: FoldView) -> torch.Tensor:
+        """``(N,)`` bool: part of the moving half, still on its own side of the crease, is more than
+        ``DROOP_DEPTH`` below the stationary half's plane (it hangs over the table's edge)."""
+        g = self.geometry
+        local = torch.einsum("nji,npj->npi", view.frame_r, view.points_w[:, g.moving_idx] - view.frame_c.unsqueeze(1))
+        beyond_crease = local[..., g.axis] + g.st_rest_centroid[..., g.axis].reshape(-1, 1) > -DROOP_DEPTH   # 90 deg down included
+        return (beyond_crease & (local[..., 2] < -DROOP_DEPTH)).any(dim=1)
+
+    def moving_mask(self) -> torch.Tensor:
+        """``(N, P)`` bool: the particles of each env's moving piece -- its goal task's, else the
+        stage-1 half's (``FoldGeometry.moving_idx``)."""
+        g = self.geometry
+        if g.goal_tasks is not None and g.goal_tasks.task is not None:
+            return g.goal_tasks.moving[g.goal_tasks.task]
+        mask = torch.zeros(g.rest_local.shape[-2], dtype=torch.bool, device=self.device)
+        mask[g.moving_idx] = True
+        return mask.unsqueeze(0).expand(self.num_envs, -1)
+
+    def fold_angle(self, fold_error: torch.Tensor) -> torch.Tensor:
+        """``(N,)`` [rad] how far the moving half has turned, from the fold error ``e``: a keypoint at
+        radius r from the crease is ``2 r sin((G - angle) / 2)`` from its target at goal angle ``G``, so
+        against the episode's first error ``e0`` (the flat sheet) ``sin((G - angle) / 2) = e / e0 x
+        sin(G / 2)``. Pieces at different angles: the fold error is the furthest keypoint's, so the
+        angle is the piece's that lags."""
+        goal = self.geometry.goal_angle
+        goal = torch.full_like(fold_error, math.pi) if goal is None else goal
+        ratio = (fold_error / self.start_fold_err.clamp(min=1e-6)).clamp(0.0, 1.0)
+        return goal - 2.0 * torch.asin((ratio * torch.sin(0.5 * goal)).clamp(0.0, 1.0))
 
     def episode_start(self, episode_length_buf: torch.Tensor) -> torch.Tensor:
         """``(N,)`` bool: the episode's first step (delay lines flush on it)."""
@@ -474,6 +562,13 @@ class ClothTask:
             pos = apply_local_offset(pos, fingertips[:, :, 3:7], self.robot.spec.fingertip_offset, (self.num_envs, NUM_FINGERTIPS))
         return pos
 
+    def approach_targets(self, view: FoldView) -> torch.Tensor:
+        """``(N, 1, 3)`` env frame: where the fingertip approach reward leads the fingertips
+        (``reward.approach_target``, module doc). The keypoints are the moving half's corners, crease-near
+        then crease-far (``grid.corner_indices``)."""
+        target = view.keypoints_w[:, 2:4].mean(dim=1) if self.approach_far_edge else view.object_pos_w
+        return (target - self.env_origins).unsqueeze(1)
+
     def _update_hand_and_goal_metrics(self, state: SimState, view: FoldView) -> None:
         """Fingertip-to-sheet distances and the goal keypoint distance, with their best-so-far values."""
         origins = self.env_origins
@@ -481,7 +576,7 @@ class ClothTask:
         sheet_rot = view.object_quat_w
         goal_pos = self.goal_pos_w - origins
         fingertip_pos = self.fingertip_pads_w(state) - origins.unsqueeze(1)
-        self.curr_fingertip_distances = torch.norm(fingertip_pos - sheet_pos.unsqueeze(1), dim=-1)
+        self.curr_fingertip_distances = torch.norm(fingertip_pos - self.approach_targets(view), dim=-1)
 
         sheet_kp = keypoints_world(sheet_pos, sheet_rot, self.keypoint_offsets)
         goal_kp = keypoints_world(goal_pos, self.goal_quat, self.keypoint_offsets)
@@ -495,6 +590,7 @@ class ClothTask:
         latch = ~self.drift_anchored & (episode_length_buf >= int(self.cfg.termination.drift_settle_steps))
         self.drift_anchor_xy = torch.where(latch.view(-1, 1, 1), stationary_xy, self.drift_anchor_xy)
         self.drift_prev_xy = torch.where(latch.view(-1, 1, 1), stationary_xy, self.drift_prev_xy)
+        self.landed_z = torch.where(latch, view.points_w[:, :, 2].amin(dim=1), self.landed_z)
         self.drift_anchored |= latch
         anchored = self.drift_anchored.float()
         travel = (stationary_xy - self.drift_prev_xy).norm(dim=-1).mean(dim=-1) * anchored
@@ -549,6 +645,13 @@ class ClothTask:
             self.aligned_dist = torch.where(no_distance, inf, ordered["max"])
             self.in_place_dist = torch.where(no_distance, inf, ordered["in_place"])
             self.aligned_yaw = ordered["yaw"]
+            d = (sheet - self.frozen_goal_w).norm(dim=-1)  # (N, P) every particle from its own place
+            moving = self.moving_mask()
+            if self.cfg.reward.progress_goal == "frozen":
+                progress = torch.where(moving, d, 0.0).amax(dim=1) + torch.where(moving, 0.0, d).amax(dim=1)
+            else:
+                progress = self._followed_goal_distance(view, sheet, moving)
+            self.progress_dist = torch.where(no_distance, inf, progress)
             return
 
         # ``surface.skip_far``: the alignment (most of this function's time) only where the sheet can
@@ -599,12 +702,16 @@ class ClothTask:
     def compute_dones(
         self, state: SimState, view: FoldView, episode_length_buf, max_episode_length,
         failures: dict[str, torch.Tensor] | None = None, finger_force: torch.Tensor | None = None,
+        finger_height: torch.Tensor | None = None, crease_angle: torch.Tensor | None = None,
     ):
         """``(terminated, truncated)``; sets ``termination_reasons``, ``fold_bonus_mask`` and ``successes``.
         ``failures``: the backend's own failure checks this step, reason -> (N,) bool
         (``finger_penetration``, ``off_table``). A flagged env ends this step as a failure, and no
-        fold counts for it, even one entered on this step. ``finger_force``: see :meth:`_update_grip`."""
+        fold counts for it, even one entered on this step. ``finger_force``: see :meth:`count_fingers`."""
         failures = failures or {}
+        if self.angle_progress and crease_angle is None:
+            raise RuntimeError("reward.fold_progress: angle -- the backend reads no crease angle (rigid backend only)")
+        self.crease_angle = crease_angle
         self._update_hand_and_goal_metrics(state, view)
         self._update_drift(view, episode_length_buf)
         if self.surface:
@@ -613,13 +720,17 @@ class ClothTask:
         sheet_z = view.object_pos_w[:, 2] - self.env_origins[:, 2]
         fall = sheet_z < 0.1
         hand_far = self.curr_fingertip_distances.max(dim=-1).values > 1.5
+        airborne_height = float(self.cfg.termination.sheet_airborne_height)
+        if airborne_height > 0.0:
+            lowest_z = view.points_w[:, :, 2].amin(dim=1)
+            failures = {**failures, "airborne": self.drift_anchored & (lowest_z - self.landed_z > airborne_height)}
         flagged = torch.zeros_like(fall)
         for hit in failures.values():
             flagged = flagged | hit
 
-        self._update_grip(state, view, finger_force)
+        self.count_fingers(finger_force, finger_height)
         self.fold_in_tolerance = self.is_folded(view)
-        folded = self.fold_in_tolerance & self.gripping
+        folded = self.fold_in_tolerance & (self.fingers_on_sheet >= int(self.cfg.multi_finger.hold_fingers))
         self.fold_hold = torch.where(folded, self.fold_hold + 1, torch.zeros_like(self.fold_hold))
         fold = self.fold_hold >= int(self.cfg.termination.success_steps)
         fold_held = self.fold_hold >= HELD_FOLD_STEPS
@@ -664,6 +775,10 @@ class ClothTask:
         not_lifted = (~self.lifted_object).float()
 
         approach = torch.clamp(self.closest_fingertip_dist - self.curr_fingertip_distances, 0.0, 10.0)
+        if self.approach_far_edge:
+            # The thumb is not led to the far edge: on a sheet over ~17 cm the hand cannot span from there
+            # to the stationary half, where the thumb holds the sheet (2026-12-21, FK over the joint limits).
+            approach[:, self.thumb] = 0.0
         fingertip_approach = approach.sum(dim=-1) * not_lifted * reward_cfg.distance_delta_rew_scale
         self.closest_fingertip_dist = torch.minimum(self.closest_fingertip_dist, self.curr_fingertip_distances)
         self.closest_keypoint_max_dist = torch.minimum(self.closest_keypoint_max_dist, self.keypoints_max_dist)
@@ -675,12 +790,43 @@ class ClothTask:
         # Fold progress, ratcheted on the best fold error this episode: regression is free, and
         # oscillating cannot farm it. A non-finite error (a diverged sheet, reset this step anyway)
         # counts as a flat sheet, so it can neither pay nor poison the ratchet.
-        fold_error = view.fold_error
+        fold_error = self.progress_error(view)
         fold_error = torch.where(torch.isfinite(fold_error), fold_error, torch.full_like(fold_error, self.flat_fold_err))
         self.closest_fold_err = ratchet_unset(self.closest_fold_err, fold_error)
         fold_progress = torch.clamp(self.closest_fold_err - fold_error, 0.0, 100.0) * float(reward_cfg.keypoint_rew_scale)
         self.closest_fold_err = torch.minimum(self.closest_fold_err, fold_error)
-        fold_progress = fold_progress * self.hand_near.float()
+        if self.crease_angle is not None:
+            # The crease hinges' angle, up to the goal angle, ratcheted the same way; a non-finite one
+            # (a diverged sheet) counts as flat. Tracked (the logs) in either mode.
+            goal = self.geometry.goal_angle
+            top = torch.full_like(fold_error, math.pi) if goal is None else goal
+            angle = torch.minimum(torch.nan_to_num(self.crease_angle, nan=0.0, posinf=0.0, neginf=0.0), top)
+            if self.angle_progress and float(reward_cfg.progress_max_tilt_deg) > 0.0:
+                angle = torch.where(self._stationary_level(view) & ~self._moving_half_droops(view), angle, 0.0)
+            self.best_crease_angle = ratchet_unset(self.best_crease_angle, angle)
+            gain = (angle - self.best_crease_angle).clamp(min=0.0)
+            self.best_crease_angle = torch.maximum(self.best_crease_angle, angle)
+            if self.angle_progress:
+                fold_progress = gain / math.pi * float(reward_cfg.angle_rew)
+        if self.progress_weights.numel() > 0:
+            fold_progress = fold_progress * self.progress_weights[self.progress_fingers.clamp(max=self.progress_weights.numel() - 1)]
+
+        # The start lift (module doc): ratcheted on the best angle, so an angle raised with too few
+        # lifting fingers is lost. Tracked (the logs) with the reward off too.
+        start_lift = torch.zeros_like(fold_progress)
+        if self.cfg.multi_finger.on:
+            self.start_fold_err = ratchet_unset(self.start_fold_err, fold_error)
+            top = math.radians(float(self.cfg.multi_finger.lift_angle_deg))
+            # reward.fold_progress angle: the crease hinges' own angle; else the angle inferred from the fold
+            # error, which is ill-conditioned near flat (1 mm of error on a 15 cm sheet reads about 13 deg).
+            lift_angle = self.best_crease_angle if self.angle_progress else self.fold_angle(fold_error)
+            lift_angle = lift_angle.clamp(0.0, top)
+            gain = (lift_angle - self.best_lift_angle).clamp(min=0.0)
+            self.best_lift_angle = torch.maximum(self.best_lift_angle, lift_angle)
+            self.lift_count_sum = self.lift_count_sum + gain * self.lift_fingers.float()
+            if self.lift_weights.numel() > 0:
+                weight = self.lift_weights[self.lift_fingers.clamp(max=self.lift_weights.numel() - 1)]
+                start_lift = gain / top * float(self.cfg.multi_finger.lift_rew) * weight
 
         fold_bonus = self.fold_bonus_mask.float() * float(reward_cfg.reach_goal_bonus)
 
@@ -690,24 +836,23 @@ class ClothTask:
         _, slide_scale = self.gate()
         slide_penalty = -slide_scale * slide
 
-        reward = fingertip_approach + fold_progress + fold_bonus + arm_penalty + hand_penalty
+        reward = fingertip_approach + fold_progress + start_lift + fold_bonus + arm_penalty + hand_penalty
         if slide_scale != 0.0:
             reward = reward + slide_penalty
         # ``fold_hold`` was counted by this step's dones.
         hold = (self.fold_hold > self.longest_fold_hold).float() * float(reward_cfg.hold_rew)
         self.longest_fold_hold = torch.maximum(self.longest_fold_hold, self.fold_hold)
-        grip = self.gripping.float() * float(reward_cfg.grip_rew)
-        reward = reward + hold + grip
+        reward = reward + hold
         reward = self._guard_reward(reward)
         self.reward_terms = {
             "fingertip_delta_rew": fingertip_approach,
             "keypoint_rew": fold_progress,
+            "start_lift_rew": start_lift,
             "bonus_rew": fold_bonus,
             "kuka_actions_penalty": arm_penalty,
             "hand_actions_penalty": hand_penalty,
             "slide_penalty": slide_penalty,
             "hold_rew": hold,
-            "grip_rew": grip,
             "total_reward": reward,
         }
         self.extras["fold_err_mean"] = float(fold_error.mean())

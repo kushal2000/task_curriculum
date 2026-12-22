@@ -1,0 +1,25 @@
+# cluster/submit.sh --time=06:00:00 --job-name=viewer experiments/viewer.sh rigidbody_flat --policies experiments/dec21_angle_progress/viewer/policies.yml env.fold_pool.one_shape_per_env=true env.fold_pool.shapes=[] env.fold_pool.goal_task.mode=off env.cloth.keypoint_tolerance=0.004 env.termination.success_steps=120
+"goal180_angle seed 2 ep7200 (continued 6000 -> 7225, latest)":
+  checkpoint: outputs/2026-12-22/11-47-01/0_pxpool_split_d0d1_goal180_angle_continue_s2_460509/nn/snap_0_pxpool_split_d0d1_goal180_angle_continue_s2_460509_ep_7200.pth
+  recipe: experiments/dec21_angle_progress/split_angle.yaml
+"goal180_angle seed 1 ep5700 (angle progress; index + thumb pinch)":
+  checkpoint: outputs/2026-12-21/15-39-02/0_pxpool_split_d0d1_goal180_angle_s1_457745/nn/snap_0_pxpool_split_d0d1_goal180_angle_s1_457745_ep_5700.pth
+  recipe: experiments/dec21_angle_progress/split_angle.yaml
+"goal180_angle seed 2 ep5500 (angle progress)":
+  checkpoint: outputs/2026-12-21/15-46-12/0_pxpool_split_d0d1_goal180_angle_s2_457745/nn/snap_0_pxpool_split_d0d1_goal180_angle_s2_457745_ep_5500.pth
+  recipe: experiments/dec21_angle_progress/split_angle.yaml
+"goal180_angle_faredge seed 1 ep5600 (fingers drawn to the far edge)":
+  checkpoint: outputs/2026-12-21/15-56-34/0_pxpool_split_d0d1_goal180_angle_faredge_s1_457746/nn/snap_0_pxpool_split_d0d1_goal180_angle_faredge_s1_457746_ep_5600.pth
+  recipe: experiments/dec21_angle_progress/split_angle.yaml
+"goal180_angle_faredge seed 2 ep5600 (slow: 61 deg, no success yet)":
+  checkpoint: outputs/2026-12-21/16-01-13/0_pxpool_split_d0d1_goal180_angle_faredge_s2_457746/nn/snap_0_pxpool_split_d0d1_goal180_angle_faredge_s2_457746_ep_5600.pth
+  recipe: experiments/dec21_angle_progress/split_angle.yaml
+"goal180_angle_graded3f_nothumb seed 1 ep5400 (progress paid by non-thumb fingers)":
+  checkpoint: outputs/2026-12-21/16-09-42/0_pxpool_split_d0d1_goal180_angle_graded3f_nothumb_s1_457747/nn/snap_0_pxpool_split_d0d1_goal180_angle_graded3f_nothumb_s1_457747_ep_5400.pth
+  recipe: experiments/dec21_angle_progress/split_angle.yaml
+"goal150to180_keypointerr seed 2 ep5500 (keypoint error, goal 150-180 deg)":
+  checkpoint: outputs/2026-12-21/15-40-41/0_pxpool_split_d0d1_goal150to180_keypointerr_s2_457743/nn/snap_0_pxpool_split_d0d1_goal150to180_keypointerr_s2_457743_ep_5500.pth
+  recipe: experiments/dec21_angle_progress/split_angle.yaml
+"goal180_keypointerr seed 1 ep3000 (never started, stopped)":
+  checkpoint: outputs/2026-12-21/15-38-57/0_pxpool_split_d0d1_goal180_keypointerr_s1_457744/nn/snap_0_pxpool_split_d0d1_goal180_keypointerr_s1_457744_ep_3000.pth
+  recipe: experiments/dec21_angle_progress/split_angle.yaml

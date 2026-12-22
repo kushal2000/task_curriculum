@@ -1,0 +1,106 @@
+# split_all_pc (2026-12-20): fold every split design (d0-d4, two or three moving pieces) all the way, from a flat
+# start, in place, with a point-cloud actor from the Play prior. dec20_split_startlift's ungated task with
+# dec19_pc_6families' observation and trainer:
+#
+#   sheet         the split family, all five designs, 3 aspects, side 10-25 cm, 1 mm plates, contact shell 0-10 mm
+#   hinges        stiff and elastic, every hinge: 5e-3 .. 5e-2 N m/rad (log), no plasticity: a piece springs back
+#   goal          the full fold only (180 deg): the half_fold goal task, no goal angle
+#   success       surface_ordered: each of the 49 particles within 1 cm of its own place in the goal sheet (frozen
+#                 at step 12), for 120 steps (2 s) in a row with >= 3 fingers counted, and within the in-place
+#                 gate as the sheet lies (12 -> 2 cm by stages)
+#   reward        fold progress on the in-place distance to that frozen goal (the farthest of the 49 particles
+#                 from its own place, no alignment; task.py progress_error, 12-20), paid in full with any finger
+#                 count (ungated); hold_rew 5 on every step that makes the hold longer than any before it
+#   fold error    logged only (fold_designated, the lift angle): the farthest of the moving half's 21 particles
+#                 from its goal place (fold_error_points: moving_half), not of its four corners
+#   failures      any point of the sheet off the table top; the whole sheet more than 1 cm off the table;
+#                 a finger more than 5 mm inside a plate for 10 steps
+#   observation   64 live + 64 goal points (the folded goal sheet, frozen at step 12), camera DR without
+#                 extrinsic errors, cloud 0-6 steps late, proprio 0-3, action 0-2
+#   trainer       4 ranks x 6144 envs, lr 8.8e-6, weights-only snap_* every 500 epochs
+base: rigid_cloth_right_wuji
+dr: [pointcloud]
+
+env:
+  scene:
+    num_envs: 6144                  # per rank
+  cloth:
+    fold_error_points: moving_half
+  reward:
+    hold_rew: 5.0
+  multi_finger:
+    progress_weights: [1.0]         # ungated
+    hold_fingers: 3
+  rigid_cloth:
+    density: 1.0
+    joint_damping: 2.0e-4
+    contact_margin: 0.005
+  physx_chain:
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+  fold_pool:
+    families: [split]               # d0-d4
+    shapes: []                      # filled by the family
+    weights: null
+    one_shape_per_env: true
+    size_range: [0.10, 0.25]
+    park_spacing: 0.5
+    thickness_range: [0.001, 0.001]
+    merged_view: true
+    per_shape_reasons: false        # per-shape counts go to <run>/shape_stats.jsonl (train.py --shape_stats_every)
+    goal_task: {mode: half_fold}
+
+  obs:
+    object: pointcloud
+    state_list: [joint_pos, joint_vel, prev_action_targets, palm_pos, palm_rot, palm_vel,
+                 fingertip_pos_rel_palm, lifted_object, progress, successes, reward]
+    pointcloud:
+      n_points: 64
+      n_cloth_cand: 768
+      manipuland_only: true
+      use_warp: true
+      goal: goal_fixed
+      ref_step: 12
+      n_ref: 64
+      labels: false
+      split_goal: true
+      pointnet_widths: [32, 64, 128]
+      compile_pointnet: true
+      critic_grid_side: 7
+
+  termination:
+    success: surface_ordered
+    surface: {tolerance_m: 0.01}    # 1 cm at every sheet size
+    max_finger_penetration: 0.005
+    finger_penetration_steps: 10
+    sheet_airborne_height: 0.01
+    success_steps: 120
+    gate_curriculum:
+      max_in_place_dist:   [0.12, 0.09, 0.06, 0.04, 0.03, 0.02]
+      slide_penalty_scale: [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0]
+      advance_rate: 0.5
+      window_episodes: 12500        # per rank
+
+  domain_randomization:
+    pointcloud: {delay_max: 6}
+    proprio: {delay_max: 3}
+    action: {delay_max: 2}
+    cloth:
+      mass_scale: [1.0, 10.0]
+      hinge_stiffness: [5.0e-3, 5.0e-2]
+      hinge_stiffness_log: true
+      hinge_damping_scale: [1.0, 10.0]
+      hinge_yield_deg: [0.0, 0.0]
+      contact_margin_offset: [-0.005, 0.005]
+
+agent:
+  params:
+    config:
+      learning_rate: 8.8e-6
+      max_epochs: 6000
+      minibatch_size: 6144          # per rank
+      central_value_config:
+        minibatch_size: 6144
+      expl_coef_block_size: 1024    # 6 SAPG blocks per rank
+      snapshot_every: 500
+      best_save_min_interval_s: 1800

@@ -1,0 +1,13 @@
+# experiments/viewer.sh rigidbody_flat --policies experiments/dec19_split_multifinger/viewer/policies.yml
+"ungated ep6000 (progress reward not gated; 6 cm gate, 31%)":
+  checkpoint: outputs/2026-12-19/15-09-04/0_pxpool_split_d0d1_hold3f_progress_ungated_s1_454336/nn/snap_0_pxpool_split_d0d1_hold3f_progress_ungated_s1_454336_ep_6000.pth
+  recipe: experiments/dec19_split_multifinger/split_multifinger.yaml
+"graded5f ep6000 (progress reward graded up to 5 fingers; 9 cm gate, 45%)":
+  checkpoint: outputs/2026-12-19/15-09-05/0_pxpool_split_d0d1_hold3f_progress_graded5f_s1_454335/nn/snap_0_pxpool_split_d0d1_hold3f_progress_graded5f_s1_454335_ep_6000.pth
+  recipe: experiments/dec19_split_multifinger/split_multifinger.yaml
+"graded3f ep6000 (full progress reward at 3 fingers; never folded)":
+  checkpoint: outputs/2026-12-19/15-09-13/0_pxpool_split_d0d1_hold3f_progress_graded3f_s1_454333/nn/snap_0_pxpool_split_d0d1_hold3f_progress_graded3f_s1_454333_ep_6000.pth
+  recipe: experiments/dec19_split_multifinger/split_multifinger.yaml
+"hardgate3f ep6000 (no progress reward under 3 fingers; never folded)":
+  checkpoint: outputs/2026-12-19/15-09-25/0_pxpool_split_d0d1_hold3f_progress_hardgate3f_s1_454334/nn/snap_0_pxpool_split_d0d1_hold3f_progress_hardgate3f_s1_454334_ep_6000.pth
+  recipe: experiments/dec19_split_multifinger/split_multifinger.yaml

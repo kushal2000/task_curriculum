@@ -1,0 +1,64 @@
+# split_angle (2026-12-21): fold a split sheet (two moving pieces) all the way from a flat start, in place,
+# from the nov8 prior. dec20_split_startlift's world AS IT RAN (jobs 456661-456665: contact shell 5 +- 5 mm;
+# that folder's recipe was edited afterwards). The runs differ in the goal angle range and in how the fold
+# progress is paid, given on the command line (README.md); this file holds the [180] keypoint_error run's.
+#
+#   sheet         the split family, designs d0 and d1 (1 left + 1 right slit), 3 aspects, side 10-25 cm, 1 mm plates
+#   hinges        stiff and elastic: no plasticity, 5e-3 .. 5e-2 N m/rad (log), damping 2e-4 .. 2e-3
+#   goal          the full fold (goal_angle_deg [180, 180])
+#   success       keypoints within the chord of 5 deg at the far corners (floor 4 mm) for 120 steps (2 s) in a row
+#                 with >= 3 fingers counted, the stationary half within the in-place gate (12 -> 2 cm by stages)
+#   progress      reward.fold_progress keypoint_error (per metre of fold error) | angle (per degree of the crease
+#                 hinges, 250 in all), x multi_finger.progress_weights[fingers counted]
+#   failures      any point of the sheet off the table top; the whole sheet more than 1 cm off the table;
+#                 a finger more than 5 mm inside a plate for 10 steps
+base: rigid_cloth_right_wuji
+
+env:
+  cloth:
+    goal_angle_deg: [180.0, 180.0]
+    keypoint_tolerance: 0.004
+    keypoint_tolerance_deg: 5.0
+  reward:
+    hold_rew: 5.0
+  multi_finger:
+    progress_weights: [1.0]                    # paid in full with any finger count
+    hold_fingers: 3
+  rigid_cloth:
+    density: 1.0
+    joint_damping: 2.0e-4
+    contact_margin: 0.005
+  physx_chain:
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+  fold_pool:
+    families: [split]
+    family_designs: [d0, d1]
+    shapes: []                         # filled by the family
+    weights: null
+    size_range: [0.10, 0.25]
+    park_spacing: 0.5
+    thickness_range: [0.001, 0.001]
+  termination:
+    max_finger_penetration: 0.005
+    finger_penetration_steps: 10
+    sheet_airborne_height: 0.01
+    success_steps: 120
+    gate_curriculum:
+      max_in_place_dist:   [0.12, 0.09, 0.06, 0.04, 0.03, 0.02]
+      slide_penalty_scale: [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0]
+      advance_rate: 0.5
+      window_episodes: 50000
+  domain_randomization:
+    cloth:
+      mass_scale: [1.0, 10.0]
+      hinge_stiffness: [5.0e-3, 5.0e-2]
+      hinge_stiffness_log: true
+      hinge_damping_scale: [1.0, 10.0]
+      hinge_yield_deg: [0.0, 0.0]
+      contact_margin_offset: [-0.005, 0.005]
+
+agent:
+  params:
+    config:
+      max_epochs: 6000

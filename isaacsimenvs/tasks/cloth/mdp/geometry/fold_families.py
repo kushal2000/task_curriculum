@@ -113,14 +113,18 @@ def _largest_remainder(weights, n: int) -> np.ndarray:
     return cnt
 
 
-def assign(families: dict[str, float], num_envs: int, seed: int) -> FamilyAssignment:
-    """Every env's family, (design, geometry) pair, pool shape and sheet side."""
+def assign(families: dict[str, float], num_envs: int, seed: int, designs: list[str] | None = None) -> FamilyAssignment:
+    """Every env's family, (design, geometry) pair, pool shape and sheet side. ``designs``: only these
+    designs of each family (``fold_pool.family_designs``); None: all of them."""
     fams = [load_family(f) for f in families]
     counts = _largest_remainder(list(families.values()), num_envs)
     rng = np.random.default_rng(seed)
     rows = []  # (family index, design, geometry, shape name)
     for i, (fam, n_f) in enumerate(zip(fams, counts)):
-        pairs = [(d, g) for d in fam.designs for g in range(len(fam.geometries))]
+        kept = [d for d in fam.designs if designs is None or d in designs]
+        if not kept:
+            raise ValueError(f"fold_pool.family_designs {designs}: family {fam.name} has none of them ({list(fam.designs)})")
+        pairs = [(d, g) for d in kept for g in range(len(fam.geometries))]
         perm = rng.permutation(len(pairs))
         for j in range(int(n_f)):
             d, g = pairs[perm[j % len(pairs)]]

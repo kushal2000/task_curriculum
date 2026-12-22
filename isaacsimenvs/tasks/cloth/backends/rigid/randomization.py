@@ -29,6 +29,12 @@ class PlateRandomization:
         n = b.num_envs
         self.mass_base = [a.root_physx_view.get_masses().clone() for a in b.arts]
         self.inertia_base = [a.root_physx_view.get_inertias().clone() for a in b.arts]
+        # The full host tensors the mass draw hands the views: it changes the reset rows here instead of
+        # reading every instance back from PhysX at each reset. ``set_masses`` / ``set_inertias`` apply
+        # only the rows named by their indices, so the other rows' values do not matter (what PhysX
+        # reads back differs from what was written by float round-off, up to ~1e-8 kg).
+        self.mass_now = [m.clone() for m in self.mass_base]
+        self.inertia_now = [i.clone() for i in self.inertia_base]
         self.contact_margin = contacts.contact_margin(b)
         self.sample = {
             k: torch.ones(n, device=b.device) for k in ("slat_friction", "robot_friction", "hinge_damping", "mass")
@@ -133,6 +139,8 @@ class PlateRandomization:
         centre = [self.centre[k] for k in todo]
         mass_base = [self.mass_base[k] for k in todo]
         inertia_base = [self.inertia_base[k] for k in todo]
+        mass_now = [self.mass_now[k] for k in todo]
+        inertia_now = [self.inertia_now[k] for k in todo]
         rows = []
         for k in todo:
             keep, local = b.pool_rows(k, ids)
@@ -217,12 +225,12 @@ class PlateRandomization:
         if varies(rd.mass_scale):
             scale = uni(rd.mass_scale)
             s_cpu = scale.cpu()
-            for art, m0, i0, (keep, local, l_cpu) in zip(arts, mass_base, inertia_base, rows):
+            for art, m0, i0, masses, inertias, (keep, local, l_cpu) in zip(
+                arts, mass_base, inertia_base, mass_now, inertia_now, rows
+            ):
                 if local.numel() == 0:
                     continue
                 view = art.root_physx_view
-                masses = view.get_masses()
-                inertias = view.get_inertias()
                 sc = sel(s_cpu, keep)
                 masses[l_cpu.long()] = m0[l_cpu.long()] * sc.unsqueeze(1)
                 inertias[l_cpu.long()] = i0[l_cpu.long()] * sc.view(-1, 1, 1)

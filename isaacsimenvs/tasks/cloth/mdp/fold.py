@@ -29,7 +29,7 @@ import torch
 from .geometry.grid import half_indices, half_mesh
 from .state import FoldView, SheetLayout
 
-__all__ = ["FoldGeometry", "kabsch_quat_wxyz"]
+__all__ = ["FoldGeometry", "ReusedSvd", "kabsch_quat_wxyz"]
 
 
 def _mat_to_wxyz(r: torch.Tensor) -> torch.Tensor:
@@ -94,7 +94,38 @@ def _rotation_to_wxyz(r: torch.Tensor) -> torch.Tensor:
     return torch.nn.functional.normalize(q, dim=-1, eps=1e-12)
 
 
-def kabsch_quat_wxyz(rest: torch.Tensor, cur: torch.Tensor) -> torch.Tensor:
+class ReusedSvd:
+    """``torch.linalg.svd`` of an ``(N, 3, 3)`` batch, ``(u, vh)``, that recomputes only the rows whose
+    matrix changed since the last call and reuses the others. A step derives the fold more than once
+    from the same sheet (the dones, a reset, the observations): between those reads only the reset
+    envs move. The result is the same to the bit: a batched SVD of 3 x 3 matrices treats each one on
+    its own (measured 2026-12-21, subsets of 1 .. N - 1 rows of 1536-24576 random and flat-sheet
+    matrices: max difference 0)."""
+
+    def __init__(self) -> None:
+        self._last: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+
+    def __call__(self, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        last = self._last
+        if last is None or last[0].shape != h.shape or last[0].device != h.device or last[0].dtype != h.dtype:
+            u, _, vh = torch.linalg.svd(h)
+        else:
+            h0, u, vh = last
+            rows = (h != h0).flatten(1).any(dim=1).nonzero(as_tuple=True)[0]   # NaN rows count as changed
+            if rows.numel():
+                u, vh = u.clone(), vh.clone()
+                u_rows, _, vh_rows = torch.linalg.svd(h[rows])
+                u[rows], vh[rows] = u_rows, vh_rows
+        self._last = (h.clone(), u, vh)
+        return u, vh
+
+
+def _svd_uv(h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    u, _, vh = torch.linalg.svd(h)
+    return u, vh
+
+
+def kabsch_quat_wxyz(rest: torch.Tensor, cur: torch.Tensor, svd=_svd_uv) -> torch.Tensor:
     """Least-squares rotation taking ``rest`` (K, 3), or per env (N, K, 3), to ``cur`` (N, K, 3),
     both centred here, as wxyz.
 
@@ -112,7 +143,7 @@ def kabsch_quat_wxyz(rest: torch.Tensor, cur: torch.Tensor) -> torch.Tensor:
         p = rest - rest.mean(dim=1, keepdim=True)
         h = torch.einsum("nki,nkj->nij", p, q)
     h = h + 1e-8 * torch.eye(3, device=h.device, dtype=h.dtype).unsqueeze(0)
-    u, _, vh = torch.linalg.svd(h)
+    u, vh = svd(h)
     v = vh.transpose(-2, -1)
     det = torch.linalg.det(v @ u.transpose(-2, -1))
     d = torch.ones((cur.shape[0], 3), device=cur.device)
@@ -158,6 +189,12 @@ class FoldGeometry:
         self._crease_local = float(crease_local)
         #: ``(N,)`` each env's goal fold angle [rad] (``enable_goal_angle``); None: the full fold (180 deg).
         self.goal_angle = None
+        #: The stationary half's fit and the keypoints' fit, each reusing its rows that did not move.
+        self._frame_svd = ReusedSvd()
+        self._kabsch_svd = ReusedSvd()
+        #: The half fold's error is the farthest of every moving-half particle from its goal place, not
+        #: of the four keypoints alone (``score_moving_half``).
+        self.moving_half_scored = False
         self.moving_idx = torch.tensor(
             sorted(set(half_indices(layout.resolution, layout.fold_axis, positive=True))), device=device, dtype=torch.long
         )
@@ -234,6 +271,13 @@ class FoldGeometry:
         self._is_moving = torch.zeros(self.rest_local.shape[0], dtype=torch.bool, device=self.device)
         self._is_moving[self.moving_idx] = True
 
+    def score_moving_half(self) -> None:
+        """The half fold's error becomes the farthest any particle of the moving half is from its goal
+        place (``cloth.fold_error_points: moving_half``). The four keypoints are the half's corners, at
+        y = +-1: a piece of a slit half that carries none of them (the middle of three) would otherwise
+        not be asked to fold."""
+        self.moving_half_scored = True
+
     def _goal_rest(self, full_fold_rest: torch.Tensor, idx: torch.Tensor | None = None) -> torch.Tensor:
         """Rest-frame goal positions of the sheet's points ``idx`` (all of them when None): the full
         fold's ``full_fold_rest``, or with a goal angle the sheet turned to it (:meth:`_sheet_at_goal_angle`)."""
@@ -307,7 +351,7 @@ class FoldGeometry:
         else:
             h = torch.einsum("ki,nkj->nij", self.st_rest_centred, q)
         h = h + 1e-8 * torch.eye(3, device=h.device, dtype=h.dtype).unsqueeze(0)
-        u, _, vh = torch.linalg.svd(h)
+        u, vh = self._frame_svd(h)
         v = vh.transpose(-2, -1)
         d = torch.ones((cur.shape[0], 3), device=cur.device, dtype=cur.dtype)
         d[:, 2] = torch.linalg.det(v @ u.transpose(-2, -1))
@@ -348,7 +392,10 @@ class FoldGeometry:
         keypoints = points_w[:, self.keypoint_idx, :]
         targets = self.folded_w(r, c, self._goal_rest(self.kp_folded_rest, self.keypoint_idx))
         # The max, not the mean: a fold with one corner still flat on the table is not a fold.
-        fold_error = (keypoints - targets).norm(dim=-1).amax(dim=-1)
+        if self.moving_half_scored:
+            fold_error = (points_w[:, self.moving_idx, :] - self.folded_half_w_from(r, c)).norm(dim=-1).amax(dim=-1)
+        else:
+            fold_error = (keypoints - targets).norm(dim=-1).amax(dim=-1)
         return FoldView(
             points_w=points_w,
             points_vel_w=points_vel_w,
@@ -359,7 +406,7 @@ class FoldGeometry:
             fold_error=fold_error,
             footprint=self.footprint(points_w, r),
             object_pos_w=keypoints.mean(dim=1),
-            object_quat_w=kabsch_quat_wxyz(self.corner_rest, keypoints),
+            object_quat_w=kabsch_quat_wxyz(self.corner_rest, keypoints, svd=self._kabsch_svd),
             object_lin_vel_w=points_vel_w[:, self.keypoint_idx, :].mean(dim=1),
             object_ang_vel_w=torch.zeros((self.num_envs, 3), device=self.device),
         )
@@ -384,7 +431,7 @@ class FoldGeometry:
             fold_error=g.error(task, s3, points_w),
             footprint=self.footprint(points_w, r),
             object_pos_w=keypoints.mean(dim=1),
-            object_quat_w=kabsch_quat_wxyz(g.keypoint_rest(), keypoints),
+            object_quat_w=kabsch_quat_wxyz(g.keypoint_rest(), keypoints, svd=self._kabsch_svd),
             object_lin_vel_w=torch.gather(points_vel_w, 1, idx).mean(dim=1),
             object_ang_vel_w=torch.zeros((self.num_envs, 3), device=self.device),
         )
@@ -485,7 +532,11 @@ class FoldGeometry:
     def folded_half_w(self, view: FoldView) -> torch.Tensor:
         """``(N, M, 3)``: where every point of the moving half belongs when folded -- the goal drawn
         as a copy of the sheet, from the same construction as the scored targets."""
-        return self.folded_w(view.frame_r, view.frame_c, self._goal_rest(self.mv_folded_rest, self.moving_idx))
+        return self.folded_half_w_from(view.frame_r, view.frame_c)
+
+    def folded_half_w_from(self, frame_r: torch.Tensor, frame_c: torch.Tensor) -> torch.Tensor:
+        """:meth:`folded_half_w` on the stationary half's frame ``(frame_r, frame_c)``."""
+        return self.folded_w(frame_r, frame_c, self._goal_rest(self.mv_folded_rest, self.moving_idx))
 
     def folded_half_topology(self) -> list[int]:
         """Triangle indices for :meth:`folded_half_w`. Winding reversed: a fold is a reflection, and

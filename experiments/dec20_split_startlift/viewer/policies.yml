@@ -1,0 +1,7 @@
+# experiments/viewer.sh rigidbody_flat --policies experiments/dec20_split_startlift/viewer/policies.yml
+"ungated_continue ep4700 (dec19 ungated trained on at the full fold; 6 cm gate, 21%)":
+  checkpoint: outputs/2026-12-20/16-53-30/0_pxpool_split_d0d1_hold3f_ungated_continue_s1_456661/nn/snap_0_pxpool_split_d0d1_hold3f_ungated_continue_s1_456661_ep_4700.pth
+  recipe: experiments/dec20_split_startlift/split_startlift.yaml
+"graded4f_nothumb_lift3f ep4800 (from the prior, start lift reward; never folded)":
+  checkpoint: outputs/2026-12-20/16-37-25/0_pxpool_split_d0d1_hold3f_graded4f_nothumb_lift3f_s1_456665/nn/snap_0_pxpool_split_d0d1_hold3f_graded4f_nothumb_lift3f_s1_456665_ep_4800.pth
+  recipe: experiments/dec20_split_startlift/split_startlift.yaml
