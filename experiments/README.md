@@ -45,5 +45,34 @@ Keep a cluster's own settings (partition, GPU type, nodes to avoid, chained subm
 
 ## Studies
 
-`<date>_<study>/` holds the run recipes of one study (base recipe + DR blocks, see
-`isaacsimenvs/tasks/cloth/config/README.md`); pass one with `--experiment <path>`.
+`<date>_<study>/` holds the recipes and scripts of one study. Its README has the results. Pass a recipe with
+`--experiment <path>` (format: `isaacsimenvs/tasks/cloth/config/README.md`).
+
+| Study | Question | Outcome | Main result |
+| --- | --- | --- | --- |
+| [nov10_right_wuji_obs_dr](nov10_right_wuji_obs_dr/README.md) | base fold on the real setup's values | no result left | |
+| [nov11_right_wuji_dr_ablation](nov11_right_wuji_dr_ablation/README.md) | which DR hurts training? | worked | each alone 96-99 %, observation DR 79 %, all together 40-60 % |
+| [nov15_dr_delay](nov15_dr_delay/README.md) | delays and noise | worked | 78-99 % |
+| [nov16_pointcloud_dagger](nov16_pointcloud_dagger/README.md) | point-cloud student by DAgger | used | start of the nov17 finetunes |
+| [nov17_goal_pointcloud](nov17_goal_pointcloud/README.md) | goal as a point cloud | mixed | keypoint teacher 95 %, point-cloud RL from scratch at most 39 % |
+| [nov17_pointcloud_rl](nov17_pointcloud_rl/README.md) | point-cloud RL | worked from a student | finetuned 96 %, from scratch at most 26 % |
+| [nov21_pointcloud_real_dr](nov21_pointcloud_real_dr/README.md) | one real camera, DAgger | not evaluated | |
+| [nov24_play_pc_rl](nov24_play_pc_rl/README.md) | RL straight from the Play student | worked | 97 % in place, 7 shapes |
+| [nov25_better_rigidcloth](nov25_better_rigidcloth/README.md) | thin plastic plates, more creases | worked | 76-81 % after 18000-24000 epochs |
+| [dec2_fold_families](dec2_fold_families/README.md) | six fold families, one policy | partly | 63 % overall, some families 2-4 % |
+| [dec15_plate2_hold](dec15_plate2_hold/README.md) | hold a stiff plate with many fingers | failed | more fingers, fewer folds |
+| [dec19_split_multifinger](dec19_split_multifinger/README.md) | pay progress by finger count | failed | no extra fingers |
+| [dec19_pc_6families](dec19_pc_6families/README.md) | six families, the asked fold only | failed | 9-15 %, many folds from the wrong side |
+| [dec20_pc_6families](dec20_pc_6families/README.md) | progress to a goal frozen on the table | failed | 0 % |
+| [dec20_split_all_pc](dec20_split_all_pc/README.md) | all split designs, point cloud | failed | 0 % |
+| [dec20_split_startlift](dec20_split_startlift/README.md) | extra reward for the first 30 deg | failed | 0 % from the prior |
+| [dec21_angle_progress](dec21_angle_progress/README.md) | pay progress by crease angle | **worked** | split full fold 29-40 %, not every seed |
+| [dec21_nothumb_lift](dec21_nothumb_lift/README.md) | scripted lift without the thumb | failed | reachable, but 0 lifts |
+| [dec21_progress_goal](dec21_progress_goal/README.md) | box2 + split in place | **worked, part of the directions** | split 87 % at 2 cm within +- 60 deg |
+| [dec22_multifinger_finetune](dec22_multifinger_finetune/README.md) | more fingers by finetuning | not finished | |
+
+Fold rates are training rates unless a README says otherwise: `episode_final/done_fold`, mean of the last 20 logged
+points. Studies differ in success criterion and gate, so rates compare only within one table.
+
+Some failed features were removed from the code on 2026-12-22. The code as it was then is on the local branch
+`yiboc/2026-12-22_snapshot_before_cleanup`.

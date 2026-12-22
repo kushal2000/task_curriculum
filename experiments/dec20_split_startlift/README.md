@@ -1,52 +1,19 @@
 # dec20_split_startlift
 
-Fold a split sheet (designs d0, d1) all the way from a flat start, in place. Follows
-`dec19_split_multifinger`: there the policies pried the moving half up with one finger (graded5f the
-thumb, ungated the index) and only later pressed with 3-4 fingers. Five runs, one seed each, 6000 epochs,
-24576 envs, about 21 h. Recipe: `split_startlift.yaml` (the settings every run shares are in its header).
+Fold a split sheet (d0, d1) all the way (180 deg) from flat. Does an extra reward for the first 30 deg make several fingers start the fold?
 
-| run (wandb name) | job | starts from | fold progress reward | hold | start lift reward |
-|---|---|---|---|---|---|
-| `split_d0d1_hold3f_ungated_continue` | 456661 | dec19 ungated, epoch 6000 (weights only) | any finger count | >= 3 fingers | no |
-| `split_d0d1_hold3f_ungated` | 456662 | prior | any finger count | >= 3 fingers | no |
-| `split_d0d1_holdnofinger_ungated` | 456663 | prior | any finger count | no finger asked | no |
-| `split_d0d1_hold3f_graded4f_nothumb` | 456664 | prior | x [0, 0.05, 0.3, 0.8, 1] by the four other fingers on the moving half | >= 3 fingers | no |
-| `split_d0d1_hold3f_graded4f_nothumb_lift3f` | 456665 | prior | as above | >= 3 fingers | yes |
+**Outcome: failed.** No run from the prior ever folds. Only the run continued from dec19 does.
 
-Prior: `pretrained_policy/flexiv_right_wuji/nov8_dr_friction_0p5.pth`. The hold count is dec19's (fingers
-pressing >= 0.1 N on the moving half, + the thumb on the stationary half).
+| run | starts from | hold | extra | fold rate |
+|---|---|---|---|---|
+| `hold3f_ungated_continue` | dec19 `ungated`, epoch 6000 | 3 fingers | | 19 % (6 cm gate) |
+| `hold3f_ungated` | prior | 3 fingers | | 0 % |
+| `holdnofinger_ungated` | prior | no finger asked | | 0 % |
+| `hold3f_graded4f_nothumb` | prior | 3 fingers | progress paid by non-thumb fingers | 0 % |
+| `hold3f_graded4f_nothumb_lift3f` | prior | 3 fingers | + start lift reward | 0 % |
 
-Differences from dec19: the goal is the full fold only (`goal_angle_deg: [180, 180]` = the angle the
-contact shells let the sheet close to, 156-180 deg), no goal angle is drawn.
+Keypoint policy, one seed, about 4800 epochs, jobs 456661-456665.
 
-**Start lift reward** (`multi_finger.lift_weights`): raising the moving half from flat to 30 deg pays 300 in
-all, evenly per degree, ratcheted, x [0, 0.1, 0.5, 1] by the lifting fingers of the step. A lifting finger
-is not the thumb, presses >= 0.1 N on the moving half, and has its fingertip point at most 3 mm above the
-surface (contact shell) of the plate it presses: against the edge or under the plate, not on top. Why: the
-fold progress reward is the drop of the keypoint distance, and the first 10 deg are 0.4 % of it (30 deg:
-3.4 %), so no weight on the progress reward reaches the start of the fold.
+**Why:** the progress reward is the drop of the keypoint distance. The first 10 deg of a 180 deg fold are 0.4 % of it, so the start is almost unpaid. The start lift reward did not fix it; paying by angle did (`dec21_angle_progress`).
 
-Thresholds, measured on dec19's two policies (448 episodes each, `eval_fullfold/` there): of the fingers
-touching the moving half under 30 deg, over 95 % press with more than 0.2 N, so 0.1 N separates touching
-from not touching. Fingers on top of the flat sheet have the fingertip point under 3 mm above the shell in
-0-5 % of the steps; the prying fingers in about half of theirs.
-
-```bash
-cluster/submit.sh --time=28:00:00 env RUN_TAG=split_d0d1_hold3f_graded4f_nothumb_lift3f experiments/train.sh \
-    --task Isaacsimenvs-RigidCloth-Direct-v0 --experiment experiments/dec20_split_startlift/split_startlift.yaml \
-    --checkpoint pretrained_policy/flexiv_right_wuji/nov8_dr_friction_0p5.pth \
-    env.multi_finger.progress_thumb=false 'env.multi_finger.progress_weights=[0,0.05,0.3,0.8,1]' \
-    'env.multi_finger.lift_weights=[0,0.1,0.5,1]'
-```
-
-The others: drop `lift_weights` (graded4f_nothumb); drop all three (ungated); add
-`env.multi_finger.hold_fingers=0` (holdnofinger); the dec19 ungated `snap_*_ep_6000.pth` as `--checkpoint`
-(continue).
-
-Logged per episode end, every run: `lift_fingers` (the lifting fingers while the sheet rose to 30 deg),
-`lift_angle_deg`, `fingers_on_sheet`, `done_fold`; reward term `start_lift_rew`. Success rate =
-`episode_final/done_fold` (the scalar `fold_rate` is per step, not a success rate).
-
-## Results
-
-(pending)
+The start lift reward and the non-thumb count are removed from the code. Exact reruns of the last two: branch `yiboc/2026-12-22_snapshot_before_cleanup`. `split_startlift.yaml` is the ungated run.
