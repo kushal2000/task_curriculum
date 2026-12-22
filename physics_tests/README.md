@@ -32,7 +32,7 @@ Results: `outputs/physics_tests/<test>/<setup>.json` or `.npz`, with the full lo
 | rest | `flat`, `folded` | does a sheet left alone lie still and stay shut? | `isaacsimenvs/tasks/cloth/tests/rest_jitter_check.py` |
 | rest | `stack` | does it fold both ways, does the folded ply lie one slab up? | `isaacsimenvs/tasks/cloth/tests/hinge_collision_check.py` |
 | grasp | `pinch` | can the Wuji hand hold an edge pinch, no policy? | `experiments/dec03_physics_stability/pinch_test.py` |
-| policy | `policy` | the same measures, every substep, while a trained policy folds; needs a checkpoint | `experiments/dec03_physics_stability/stability_probe.py` |
+| policy | `policy` | while a trained policy folds: do fingers go through or into the plates, how hard do the fingertips press, how often do hand joints jump (> 5° in a policy step, uncommanded)? needs a checkpoint | `experiments/dec03_physics_stability/stability_probe.py` |
 | vbd | `vbd_press`, `vbd_pinch`, `vbd_fold`, `vbd_foldline`, `vbd_droop` | deformable VBD cloth with scripted pads, no robot | `vbd/` |
 | mujoco | `mujoco3`, `mujoco4` | the contact scenes in plain MuJoCo Warp 3.11 and 4.1 | `mujoco/` ([results so far](mujoco/README.md)) |
 
@@ -76,6 +76,7 @@ settings that do not exist there, and takes flags instead (`--tag hz960 -- --hz 
 
 ## Not here
 
-- Robot + VBD cloth probes (thumb jumps, pierces): they need the VBD backend of branch `cloth-physics`
-  (`isaacsimenvs/tasks/cloth/tools/`). `vbd/` here is copied from there and stands alone.
-- MuJoCo vs PhysX with the robot and a policy, and the engine speed runs.
+- Robot + VBD cloth probes (thumb jumps, finger force, pierces): they need the VBD backend of branch `cloth-physics`
+  (`isaacsimenvs/tasks/cloth/tools/`, sweeps in `experiments/nov24_thumb_drive_swap/`; the newest edits are not pushed yet). `vbd/` here is copied from there and stands alone.
+- MuJoCo with the robot and a policy, including the finger-force test (force on every finger link and its sudden jumps, each
+  solver step; `robot_eval_force.py`, not pushed yet), and the engine speed runs.

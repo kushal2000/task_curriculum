@@ -172,7 +172,7 @@ test("flat", "rest", rest, "ISAACSIM", 10, "sheet lying flat, hand away: residua
 test("folded", "rest", rest, "ISAACSIM", 10, "sheet starting folded shut: residual speed, drift, does it stay shut")
 test("stack", "rest", stack, "ISAACSIM", 10, "hinge range without contact, and does a folded sheet stack one slab up")
 test("pinch", "grasp", pinch, "ISAACSIM", 15, "scripted Wuji hand edge-pinches the sheet, gravity on, arm swing: slip, jitter, through", ".npz")
-test("policy", "policy", policy, "ISAACSIM", 20, "a trained policy's episodes, every substep: through, depth, forces, thumb jumps", ".npz")
+test("policy", "policy", policy, "ISAACSIM", 20, "a trained policy's episodes, through, depth, fingertip forces, hand-joint jumps", ".npz")
 test("vbd_press", "vbd", vbd_press, "NEWTON", 15, "pad pressed into (and dragged over) VBD cloth", setups=False)
 test("vbd_pinch", "vbd", vbd_pinch, "NEWTON", 15, "two pads gather VBD cloth into a ridge and lift it", setups=False)
 test("vbd_fold", "vbd", vbd_scripted, "NEWTON", 15, "VBD cloth: fold, open, press-fold, open", setups=False)
