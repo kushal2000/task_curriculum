@@ -205,12 +205,6 @@ def main() -> None:
     # --- Per-shape outcome counts (scripts/training/segment_observer.py) ---
     parser.add_argument("--shape_stats_every", type=int, default=0,
                         help="Append the fold pool's per-shape outcome counts to <run>/shape_stats.jsonl every N epochs (0 = off)")
-    parser.add_argument("--stop_family_fold_rate", type=float, default=0.0,
-                        help="With --shape_stats_every and fold_pool.families: stop once every family's fold rate over "
-                        "the last --stop_window_epochs epochs is at least this (0 = off)")
-    parser.add_argument("--stop_window_epochs", type=int, default=200)
-    parser.add_argument("--stop_at_last_stage", action="store_true",
-                        help="--stop_family_fold_rate stops only once the gate and off-table curricula are at their last stage")
     # --- Video ---
     parser.add_argument("--capture_video", action="store_true", help="Attach recording camera; implies --enable_cameras")
     parser.add_argument("--video_interval", type=int, default=10)
@@ -476,10 +470,7 @@ def main() -> None:
         if args_cli.shape_stats_every > 0 and is_main_rank and not args_cli.test:
             from isaacsimenvs.scripts.training.segment_observer import ShapeStatsObserver
 
-            observers.append(ShapeStatsObserver(env.unwrapped, every=args_cli.shape_stats_every,
-                                                stop_fold_rate=args_cli.stop_family_fold_rate,
-                                                stop_window=args_cli.stop_window_epochs,
-                                                stop_at_last_stage=args_cli.stop_at_last_stage))
+            observers.append(ShapeStatsObserver(env.unwrapped, every=args_cli.shape_stats_every))
         if args_cli.wandb_activate and is_main_rank:
             from isaacsimenvs.scripts.training.wandb_observer import WandbAlgoObserver
 

@@ -9,7 +9,7 @@
 #
 # From the Play prior: actor only, frozen 50 epochs while the critic warms up. From a stage: its whole last_*
 # checkpoint (actor, critic, normalisers), weights only: the epoch, the optimizer and both curricula start
-# again from 0. box2split and stripflaps stop early once every family of theirs folds at >= 60% over 200 epochs.
+# again from 0. Every stage runs to 3000 epochs.
 # SMOKE=1: 1536 envs per rank, 10 epochs, names with _smoke, no wandb.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -18,12 +18,12 @@ SIX=[box2,split,corner_flaps,strips,center_precise_vert,center_precise_diag]
 SUFFIX=""; [ "${SMOKE:-0}" = 1 ] && SUFFIX=_smoke
 
 case "${STAGE:?STAGE=joint|box2split|stripflaps|centerPrecise}" in
-    joint)         NAME=pc_6families_joint;                FAMILIES=$SIX;                        FROM=""; STOP=0 ;;
-    box2split)     NAME=pc_6families_staged_box2split;     FAMILIES=[box2,split];                FROM=""; STOP=0.6 ;;
+    joint)         NAME=pc_6families_joint;                FAMILIES=$SIX;                        FROM="" ;;
+    box2split)     NAME=pc_6families_staged_box2split;     FAMILIES=[box2,split];                FROM="" ;;
     stripflaps)    NAME=pc_6families_staged_stripflaps;    FAMILIES=[box2,split,strips,corner_flaps]
-                   FROM=pc_6families_staged_box2split;     STOP=0.6 ;;
+                   FROM=pc_6families_staged_box2split ;;
     centerPrecise) NAME=pc_6families_staged_centerPrecise; FAMILIES=$SIX
-                   FROM=pc_6families_staged_stripflaps;    STOP=0 ;;
+                   FROM=pc_6families_staged_stripflaps ;;
     *) echo "[run] unknown STAGE=$STAGE" >&2; exit 2 ;;
 esac
 NAME=$NAME$SUFFIX
@@ -38,7 +38,7 @@ else
     [ -n "$CKPT" ] || { echo "[run] $FROM left no last_* checkpoint: did it finish?" >&2; exit 2; }
     START=(--checkpoint "$CKPT" --checkpoint_load_mode weights)
 fi
-echo "[run] $RUN_NAME: families $FAMILIES, from ${CKPT:-$PRIOR}, stop at ${STOP} per family"
+echo "[run] $RUN_NAME: families $FAMILIES, from ${CKPT:-$PRIOR}"
 
 EXTRA=()
 if [ "${SMOKE:-0}" = 1 ]; then
@@ -52,5 +52,5 @@ fi
 export PC_PARAM_AVERAGE=1
 exec cluster/multinode_train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
     --experiment experiments/dec19_pc_6families/pc_6families.yaml "${START[@]}" \
-    --shape_stats_every 25 --stop_family_fold_rate "$STOP" --stop_window_epochs "${STOP_WINDOW:-200}" \
+    --shape_stats_every 25 \
     "${EXTRA[@]}" "env.fold_pool.families=$FAMILIES" agent.params.seed=1 "agent.params.config.name=$RUN_NAME"

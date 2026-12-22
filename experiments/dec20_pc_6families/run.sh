@@ -6,9 +6,7 @@
 #   box2split      pc_box2split                        box2, split     4 x RTX 5090, 6144 envs per rank (an array task,
 #                                                                      cluster/multinode_train.sh, networks averaged)
 #
-# From the Play prior: actor only, frozen 50 epochs while the critic warms up. No epoch cap: the run ends once every
-# family folds at >= 60% over the last 200 epochs (rank 0's envs) with the gate and off-table curricula at their last
-# stage (train.py --stop_at_last_stage).
+# From the Play prior: actor only, frozen 50 epochs while the critic warms up. No epoch cap.
 # RESUME=<run folder>: continue that run from its newest periodic_* / last_* checkpoint (optimizer and epoch
 # included) at the curriculum stages its shape_stats.jsonl last recorded (a job past its time limit or on a dead node).
 # SMOKE=1: a few epochs at a small size, names with _smoke, no wandb.
@@ -44,7 +42,7 @@ WANDB_ARGS=()
 [ "${SMOKE:-0}" = 1 ] || WANDB_ARGS=(--wandb_activate --wandb_project task_curriculum --wandb_group dec20_pc_6families
                                      --wandb_name "$NAME" --wandb_tags pcrl "tag:$NAME" --wandb_entity "" --capture_viewer)
 COMMON=(--task Isaacsimenvs-RigidCloth-Direct-v0 --experiment "$RECIPE" "${START[@]}"
-        --shape_stats_every 25 --stop_family_fold_rate 0.6 --stop_window_epochs 200 --stop_at_last_stage
+        --shape_stats_every 25
         "${WANDB_ARGS[@]}" "env.fold_pool.families=$FAMILIES" agent.params.seed=1 "agent.params.config.name=0_$NAME")
 
 if [ "$RUN" = joint ]; then
