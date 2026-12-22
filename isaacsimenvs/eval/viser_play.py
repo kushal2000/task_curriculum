@@ -70,7 +70,8 @@ class Run:
         from isaacsimenvs.utils.run_config import load_run_config
 
         self.dir = run_dir
-        self.name = run_dir.name.removeprefix("0_")
+        # <date>_<exp_name>/<time>: the folder 0_<name> is the same (0_play_sapg) for every run.
+        self.name = f"{run_dir.parent.parent.name}/{run_dir.parent.name}"
         self.config_path = run_dir.parent / ".hydra" / "config.yaml"
         # Resolved: the agent config interpolates into the env's (num_actors: ${....env.scene.num_envs}).
         self.config = load_run_config(self.config_path)
@@ -110,6 +111,19 @@ class Run:
     def num_blocks(self) -> int:
         cfg = self.config["agent"]["params"]["config"]
         return max(1, int(cfg["num_actors"]) // int(cfg.get("expl_coef_block_size") or cfg["num_actors"]))
+
+
+def _drop_unknown_keys(saved: dict, current: dict, prefix: str = "") -> list[str]:
+    """Remove (in place) the keys of a run's saved env config that the current config does not have
+    (settings renamed or removed since the run trained), and return their dotted names."""
+    dropped = []
+    for key in list(saved):
+        if key not in current:
+            dropped.append(prefix + key)
+            del saved[key]
+        elif isinstance(saved[key], dict) and isinstance(current[key], dict):
+            dropped += _drop_unknown_keys(saved[key], current[key], f"{prefix}{key}.")
+    return dropped
 
 
 def find_runs() -> list[Run]:
@@ -208,6 +222,10 @@ def main() -> None:
             for key in ("observation_space", "state_space", "action_space", "num_observations",
                         "num_states", "num_actions"):
                 saved_env.pop(key, None)
+            dropped = _drop_unknown_keys(saved_env, env_cfg.to_dict())
+            if dropped:
+                print(f"[viser_play] the run's config has keys this code no longer has; not applied: "
+                      f"{', '.join(dropped)}", flush=True)
             env_cfg.from_dict(saved_env)
         else:
             print(f"[viser_play] {run.config_path} belongs to another run; building "
