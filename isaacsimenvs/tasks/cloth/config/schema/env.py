@@ -185,18 +185,10 @@ class RewardCfg:
     angle_pieces: str = "lagging"
     """The crease angle of a sheet whose crease is several hinges (split): ``lagging``, the smallest, so a
     fold of some of the pieces earns nothing; ``mean``, so every piece pays its share."""
-    progress_goal: str = "frozen"
-    """With ``termination.success: surface_ordered`` and ``fold_progress: keypoint_error``: the goal the
-    progress is measured on. ``frozen``: the criterion's frozen goal, both halves (the farthest particle of
-    each, added). ``follow``: the goal carried on the stationary half's live pose, the moving piece's
-    particles only (the farthest); pushing the sheet costs nothing, but the goal turns over with the
-    stationary half (see ``progress_max_tilt_deg``). ``follow_upright``: the same, but the goal follows only
-    the stationary half's position and heading and stays horizontal, the moving piece on top."""
     progress_max_tilt_deg: float = 0.0
-    """With ``progress_goal: follow`` or ``fold_progress: angle``: fold progress is paid only while the
-    stationary half's plane is within this angle of its flat start (progress made past it is not counted, nor
-    lost). With ``angle`` also only for a fold upwards: a moving half that droops over the table's edge opens
-    the same hinge. 0: off."""
+    """With ``fold_progress: angle``: fold progress is paid only while the stationary half's plane is within
+    this angle of its flat start (progress made past it is not counted, nor lost), and only for a fold upwards:
+    a moving half that droops over the table's edge opens the same hinge. 0: off."""
     approach_target: str = "moving_centre"
     """Where the fingertip approach reward leads the fingertips. ``moving_centre``: all five to the
     centre of the moving half's four corners. ``far_edge``: the four fingers to the middle of the moving
@@ -209,12 +201,10 @@ class RewardCfg:
             raise ValueError(f"reward.approach_target must be moving_centre or far_edge, got {self.approach_target!r}")
         if self.angle_pieces not in ("lagging", "mean"):
             raise ValueError(f"reward.angle_pieces must be lagging or mean, got {self.angle_pieces!r}")
-        if self.progress_goal not in ("frozen", "follow", "follow_upright"):
-            raise ValueError(f"reward.progress_goal must be frozen, follow or follow_upright, got {self.progress_goal!r}")
         if not 0.0 <= float(self.progress_max_tilt_deg) <= 180.0:
             raise ValueError(f"reward.progress_max_tilt_deg must be in [0, 180], got {self.progress_max_tilt_deg}")
-        if float(self.progress_max_tilt_deg) > 0.0 and self.progress_goal != "follow" and self.fold_progress != "angle":
-            raise ValueError("reward.progress_max_tilt_deg needs reward.progress_goal: follow or fold_progress: angle")
+        if float(self.progress_max_tilt_deg) > 0.0 and self.fold_progress != "angle":
+            raise ValueError("reward.progress_max_tilt_deg needs reward.fold_progress: angle")
         if float(self.angle_rew) < 0.0:
             raise ValueError(f"reward.angle_rew must be >= 0, got {self.angle_rew}")
 
@@ -644,8 +634,6 @@ class ClothEnvCfg(DirectRLEnvCfg):
         self.reward.check()
         self.termination.check()
         term, goal_angle = self.termination, self.cloth.goal_angle_deg is not None
-        if self.reward.progress_goal != "frozen" and term.success != "surface_ordered":
-            raise ValueError("reward.progress_goal needs termination.success: surface_ordered")
         if goal_angle and term.success != "fold_error":
             raise ValueError("cloth.goal_angle_deg needs termination.success: fold_error (the keypoint criterion)")
         in_place_gate = len(term.gate_curriculum.max_in_place_dist) or float(term.max_in_place_dist) < float("inf")

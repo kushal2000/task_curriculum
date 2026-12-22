@@ -11,11 +11,11 @@ Reward::
   (``approach_target``): the moving half's centre for all five, or with ``far_edge`` the middle of the
   moving half's far edge for the four fingers, the thumb unpaid;
 * ``fold_progress``: pay for every new best fold error this episode (``keypoint_rew_scale``), times
-  the multiFinger weight (below). With ``surface_ordered`` the error is the criterion's own goal
-  instead (:meth:`ClothTask.progress_error`). With ``reward.fold_progress: angle`` it pays for every
+  the multiFinger weight (below). With ``reward.fold_progress: angle`` it pays for every
   new best angle of the crease hinges instead (``ClothBackend.crease_angle``, up to the goal angle):
   ``angle_rew`` in all from flat to 180 deg, the same for every degree. The fold error's first 10 deg
-  are 0.4 % of it, the angle's 5.6 %;
+  are 0.4 % of it, the angle's 5.6 %. ``progress_max_tilt_deg`` leaves the angle unpaid while the
+  stationary half is tilted (a fold made from the wrong side) or the moving half droops over the edge;
 * ``fold_bonus``: ``reach_goal_bonus`` on the step the fold criterion is met;
 * ``hold``: ``hold_rew`` on every step that makes the unbroken hold of the fold criterion longer
   than any before it this episode (0 by default);
@@ -36,17 +36,7 @@ also requires the two-sided max distance to the frozen goal WITHOUT alignment be
 gate. ``surface_ordered``: as ``surface`` (frozen goal, tolerance, placement, gate), but every
 particle against its OWN place in the goal sheet (``surface_match.ordered_distance``): only the
 designated fold counts, left over right is not right over left. With either the old criterion is still
-reported (``fold_designated``), not acted on. The fold progress reward stays the designated fold error
-with ``surface``; with ``surface_ordered`` it is measured on the frozen goal without alignment (every
-particle from its own place there): the farthest particle of the moving piece plus the farthest of the
-rest. The designated error follows the stationary half even when it is turned over, so the fold made from
-the wrong side paid in full; and the farthest particle of the whole sheet alone paid half the fold for
-sliding the flat sheet half its length towards the goal (2026-12-20, dec20). The sum does not drop
-for any rigid move of the flat sheet: the farthest moving particle's distance plus the drift of the
-particle under its goal place is at least its full travel (the triangle inequality). But any push of the
-sheet raises it, and the runs that used it stopped folding (2026-12-21, dec20). ``reward.progress_goal``
-carries the goal on the stationary half instead (moving piece only): ``follow`` on its live pose, unpaid past
-``progress_max_tilt_deg`` of tilt; ``follow_upright`` on its position and heading, always horizontal.
+reported (``fold_designated``), not acted on; the fold progress reward stays the designated fold error.
 
 **A goal angle** (``cloth.goal_angle_deg: [lo, hi]``, rigid pool). The goal is the moving half turned
 about the crease by an angle drawn per episode, instead of the full fold (``FoldGeometry.
@@ -251,8 +241,6 @@ class ClothTask:
         self.aligned_dist = torch.full((n,), float("inf"), device=dev)
         self.layered_dist = torch.full((n,), float("inf"), device=dev)
         self.in_place_dist = torch.full((n,), float("inf"), device=dev)
-        #: ``surface_ordered``: the fold progress reward's distance (:meth:`progress_error`).
-        self.progress_dist = torch.full((n,), float("inf"), device=dev)
         self.aligned_yaw = torch.zeros(n, device=dev)
         #: The old criterion (``fold_error``), reported for comparison when ``surface`` decides.
         self.designated_folded = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -451,7 +439,6 @@ class ClothTask:
         self.goal_is_frozen[env_ids] = False
         self.aligned_dist[env_ids] = float("inf")
         self.in_place_dist[env_ids] = float("inf")
-        self.progress_dist[env_ids] = float("inf")
 
     def draw_goal_angle(self, env_ids: torch.Tensor, closable_angle: torch.Tensor | None) -> None:
         """This episode's goal angle for ``env_ids``: uniform in ``cloth.goal_angle_deg``, but not past
@@ -490,30 +477,6 @@ class ClothTask:
         else:
             self.lift_fingers = (others & (finger_height < float(multi_finger.lift_max_height))).sum(dim=-1)
 
-    def progress_error(self, view: FoldView) -> torch.Tensor:
-        """``(N,)`` [m] the error the fold progress reward ratchets on: the designated fold error; with
-        ``surface_ordered`` the distance to the frozen goal without alignment (``_update_surface``, this
-        step): the farthest moving-piece particle from its own place there plus the farthest of the other
-        particles, from the step the goal is frozen (``reward.progress_goal``: other goals). Before that,
-        and for a sheet with no distance, the ratchet's own value: nothing is paid."""
-        if not self.surface_ordered:
-            return view.fold_error
-        measured = self.goal_is_frozen & torch.isfinite(self.progress_dist)
-        return torch.where(measured, self.progress_dist, self.closest_fold_err)
-
-    def _followed_goal_distance(self, view: FoldView, sheet: torch.Tensor, moving: torch.Tensor) -> torch.Tensor:
-        """``(N,)`` [m] ``reward.progress_goal: follow | follow_upright``: the farthest moving-piece particle
-        from its place in the goal sheet carried on the stationary half now; ``inf`` (nothing paid) while
-        the stationary half tilts more than ``progress_max_tilt_deg``."""
-        reward_cfg = self.cfg.reward
-        goal_now, goal_rest = self.geometry.goal_sheet(sheet)
-        if reward_cfg.progress_goal == "follow_upright":
-            goal_now = surface_match.carry_upright(goal_rest, sheet, ~moving)
-        dist = torch.where(moving, (sheet - goal_now).norm(dim=-1), 0.0).amax(dim=1)
-        if float(reward_cfg.progress_max_tilt_deg) > 0.0:
-            dist = torch.where(self._stationary_level(view), dist, torch.full_like(dist, float("inf")))
-        return dist
-
     def _stationary_level(self, view: FoldView) -> torch.Tensor:
         """``(N,)`` bool: the stationary half's plane is within ``reward.progress_max_tilt_deg`` of flat."""
         return view.frame_r[:, 2, 2] >= math.cos(math.radians(float(self.cfg.reward.progress_max_tilt_deg)))
@@ -525,16 +488,6 @@ class ClothTask:
         local = torch.einsum("nji,npj->npi", view.frame_r, view.points_w[:, g.moving_idx] - view.frame_c.unsqueeze(1))
         beyond_crease = local[..., g.axis] + g.st_rest_centroid[..., g.axis].reshape(-1, 1) > -DROOP_DEPTH   # 90 deg down included
         return (beyond_crease & (local[..., 2] < -DROOP_DEPTH)).any(dim=1)
-
-    def moving_mask(self) -> torch.Tensor:
-        """``(N, P)`` bool: the particles of each env's moving piece -- its goal task's, else the
-        stage-1 half's (``FoldGeometry.moving_idx``)."""
-        g = self.geometry
-        if g.goal_tasks is not None and g.goal_tasks.task is not None:
-            return g.goal_tasks.moving[g.goal_tasks.task]
-        mask = torch.zeros(g.rest_local.shape[-2], dtype=torch.bool, device=self.device)
-        mask[g.moving_idx] = True
-        return mask.unsqueeze(0).expand(self.num_envs, -1)
 
     def fold_angle(self, fold_error: torch.Tensor) -> torch.Tensor:
         """``(N,)`` [rad] how far the moving half has turned, from the fold error ``e``: a keypoint at
@@ -645,13 +598,6 @@ class ClothTask:
             self.aligned_dist = torch.where(no_distance, inf, ordered["max"])
             self.in_place_dist = torch.where(no_distance, inf, ordered["in_place"])
             self.aligned_yaw = ordered["yaw"]
-            d = (sheet - self.frozen_goal_w).norm(dim=-1)  # (N, P) every particle from its own place
-            moving = self.moving_mask()
-            if self.cfg.reward.progress_goal == "frozen":
-                progress = torch.where(moving, d, 0.0).amax(dim=1) + torch.where(moving, 0.0, d).amax(dim=1)
-            else:
-                progress = self._followed_goal_distance(view, sheet, moving)
-            self.progress_dist = torch.where(no_distance, inf, progress)
             return
 
         # ``surface.skip_far``: the alignment (most of this function's time) only where the sheet can
@@ -790,7 +736,7 @@ class ClothTask:
         # Fold progress, ratcheted on the best fold error this episode: regression is free, and
         # oscillating cannot farm it. A non-finite error (a diverged sheet, reset this step anyway)
         # counts as a flat sheet, so it can neither pay nor poison the ratchet.
-        fold_error = self.progress_error(view)
+        fold_error = view.fold_error
         fold_error = torch.where(torch.isfinite(fold_error), fold_error, torch.full_like(fold_error, self.flat_fold_err))
         self.closest_fold_err = ratchet_unset(self.closest_fold_err, fold_error)
         fold_progress = torch.clamp(self.closest_fold_err - fold_error, 0.0, 100.0) * float(reward_cfg.keypoint_rew_scale)

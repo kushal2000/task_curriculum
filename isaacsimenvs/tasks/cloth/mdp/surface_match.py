@@ -239,20 +239,6 @@ def in_place_distance(sheet: torch.Tensor, goal: torch.Tensor, resolution: int, 
     return dist_max
 
 
-def carry_upright(goal: torch.Tensor, sheet: torch.Tensor, stationary: torch.Tensor) -> torch.Tensor:
-    """``(N, P, 3)``: the goal sheet ``goal`` (its own frame, flat) carried on the ``stationary`` ``(N, P)``
-    bool particles of ``sheet`` by a turn about z and a shift only (least squares in x, y; their mean
-    height): it never tilts or turns over with them."""
-    w = stationary.to(sheet.dtype).unsqueeze(-1)
-    n = w.sum(dim=1, keepdim=True).clamp(min=1.0)
-    goal_mean = (goal * w).sum(dim=1, keepdim=True) / n
-    sheet_mean = (sheet * w).sum(dim=1, keepdim=True) / n
-    g, s = (goal - goal_mean) * w, (sheet - sheet_mean) * w
-    cross = (g[..., 0] * s[..., 1] - g[..., 1] * s[..., 0]).sum(dim=1)
-    dot = (g[..., :2] * s[..., :2]).sum(dim=(1, 2))
-    return _rotate_about_z(goal - goal_mean, torch.atan2(cross, dot)) + sheet_mean
-
-
 def ordered_distance(sheet: torch.Tensor, goal: torch.Tensor) -> dict[str, torch.Tensor]:
     """Particle ``i`` of the sheet against particle ``i`` of the goal (module doc); ``(N, P, 3)`` grids, one frame.
 

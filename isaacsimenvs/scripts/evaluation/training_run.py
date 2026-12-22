@@ -12,12 +12,20 @@ to be named (``experiments/eval.sh`` LIST column).
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from pathlib import Path
 
 #: Env overrides of the training command that are not part of the policy's world.
 _NOT_CARRIED = ("env.scene.num_envs",)
+
+#: Env config fields removed since, which an older ``run.json`` still lists: dropped when it is read. All but
+#: ``cloth.fold_error_points`` only set rewards, so the policy's world is the same without them. A training that
+#: used one runs again from the branch yiboc/2026-12-22_snapshot_before_cleanup.
+_REMOVED_FIELDS = (
+    "reward.progress_goal",
+)
 
 
 def _key(override: str) -> str:
@@ -32,8 +40,8 @@ def training_run(checkpoint: str | Path) -> dict | None:
         run = folder / "run.json"
         if run.is_file():
             meta = json.loads(run.read_text())
-            overrides = [o for o in meta.get("overrides", [])
-                         if _key(o).startswith("env.") and _key(o) not in _NOT_CARRIED]
+            overrides = [o for o in meta.get("overrides", []) if _key(o).startswith("env.")
+                         and _key(o) not in _NOT_CARRIED and _key(o).removeprefix("env.") not in _REMOVED_FIELDS]
             return {"experiment": meta.get("experiment"), "overrides": overrides, "env": meta.get("env"),
                     "task": meta.get("task"), "source": str(run)}
         args = folder / "args.json"
@@ -50,7 +58,11 @@ def resolved_recipe(run: dict) -> dict | None:
     ``experiment``), or ``None`` if ``run`` has none (run.json before 2026-11-23, args.json)."""
     if not run.get("env"):
         return None
-    out = {"env": run["env"], "agent": {}, "dr": [], "files": [run["source"] + " (resolved env)"]}
+    env = copy.deepcopy(run["env"])
+    for field in _REMOVED_FIELDS:
+        block, name = field.split(".")
+        env.get(block, {}).pop(name, None)
+    out = {"env": env, "agent": {}, "dr": [], "files": [run["source"] + " (resolved env)"]}
     if run.get("task"):
         out["task"] = run["task"]
     return out

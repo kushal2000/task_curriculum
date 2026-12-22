@@ -92,8 +92,7 @@ common:
     fold_progress: keypoint_error        # keypoint_error (per metre of fold error) | angle (per degree of the crease hinges, rigid only)
     angle_rew: 250.0                     # fold_progress angle: paid in all from flat to 180 deg
     angle_pieces: lagging                # the crease angle of a split sheet: lagging (the smallest piece's) | mean (each piece pays its share)
-    progress_goal: frozen                # surface_ordered only: frozen | follow (the stationary half's live pose) | follow_upright (its position and heading)
-    progress_max_tilt_deg: 0.0           # progress_goal follow, fold_progress angle: paid only while the stationary half tilts less than this; 0: off
+    progress_max_tilt_deg: 0.0           # fold_progress angle: paid only while the stationary half tilts less than this; 0: off
     approach_target: moving_centre       # moving_centre | far_edge (the four fingers to the moving half's far edge, the thumb unpaid)
 
   reset:

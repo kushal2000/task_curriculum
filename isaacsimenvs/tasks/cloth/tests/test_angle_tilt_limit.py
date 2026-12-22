@@ -1,5 +1,5 @@
-"""``reward.progress_goal: follow | follow_upright`` and ``progress_max_tilt_deg`` on ``ClothTask``: what a fold
-from the designated side, a fold from the wrong side and a push of the flat sheet earn. Simulator-free: a
+"""``reward.progress_max_tilt_deg`` with ``fold_progress: angle`` on ``ClothTask``: what a fold from the designated
+side, one from the wrong side, a tipped flat sheet and a half drooping over the table's edge earn. Simulator-free: a
 nominal 7x7 sheet turned about its crease by hand."""
 
 from __future__ import annotations
@@ -23,29 +23,6 @@ def _wrong_side(deg: float) -> torch.Tensor:
     return torch.where((x < 0).unsqueeze(-1), turned, p)
 
 
-def _paid(cfg, sheets, goal: str, tilt: float = 0.0) -> float:  # noqa: F811
-    """The fold progress reward summed over ``sheets`` (after the goal is frozen), as a share of the whole fold's."""
-    c = copy.deepcopy(cfg)
-    c.termination.success = "surface_ordered"
-    c.reward.progress_goal, c.reward.progress_max_tilt_deg = goal, tilt
-    c.reward.check()
-    task = _task(c)
-    total = torch.zeros(N)
-    for points in sheets:
-        body = torch.zeros(N, 5, 13)
-        body[..., 3] = 1.0
-        body[..., 2] = Z + 0.3
-        state = SimpleNamespace(points_w=points, points_vel_w=torch.zeros_like(points), body_state_w=body, joint_vel=torch.zeros(N, 2))
-        view = task.derive(state)
-        task.update_goal(view)
-        task.compute_dones(state, view, torch.full((N,), int(c.termination.surface.ref_step)), 600)
-        task.compute_reward(state, view)
-        assert torch.isfinite(task.reward_terms["keypoint_rew"]).all()
-        total += task.reward_terms["keypoint_rew"]
-    assert float(total.std()) < 1e-3
-    return float(total[0]) / (float(c.reward.keypoint_rew_scale) * SIZE)
-
-
 def _yawed(points: torch.Tensor, deg: float, shift: float) -> torch.Tensor:
     a = math.radians(deg)
     x, y = points[..., 0], points[..., 1]
@@ -61,30 +38,6 @@ def test_wrong_side_helper():
     assert float(closed[..., 0].min()) > -1e-6                              # both halves on +x
 
 
-@pytest.mark.parametrize("goal, tilt", [("follow", 30.0), ("follow_upright", 0.0)])
-def test_designated_fold_is_paid_in_full_even_after_a_push(cfg, goal, tilt):  # noqa: F811
-    assert _paid(cfg, [_sheet(a) for a in ANGLES], goal, tilt) == pytest.approx(1.0, abs=0.01)
-    pushed = [_sheet(0.0)] + [_yawed(_sheet(a), 15.0, 0.04) for a in ANGLES]
-    assert _paid(cfg, pushed, goal, tilt) == pytest.approx(1.0, abs=0.01)
-    assert _paid(cfg, pushed[:2], goal, tilt) == pytest.approx(0.0, abs=1e-3)   # the push itself earns nothing
-
-
-def test_frozen_goal_pays_a_pushed_fold_late(cfg):  # noqa: F811
-    """The dec20 failure: after a 4 cm push, no reward for the first 90 deg."""
-    pushed = [_sheet(0.0)] + [_yawed(_sheet(a), 0.0, 0.04) for a in range(0, 91, 5)]
-    assert _paid(cfg, pushed, "frozen") == pytest.approx(0.0, abs=1e-3)
-    assert _paid(cfg, pushed, "follow", 30.0) > 0.25
-
-
-def test_wrong_side_fold(cfg):  # noqa: F811
-    wrong = [_wrong_side(a) for a in ANGLES]
-    assert _paid(cfg, wrong, "follow") == pytest.approx(1.0, abs=0.01)          # no condition: paid in full
-    assert _paid(cfg, wrong, "follow", 30.0) < 0.04
-    upright = _paid(cfg, wrong, "follow_upright")
-    print(f"wrong side, follow_upright: {upright:.3f} of the fold")
-    assert upright < 0.55
-
-
 def _rolled(points: torch.Tensor, deg: float) -> torch.Tensor:
     """The sheet turned rigidly by ``deg`` about the crease (the y axis)."""
     a = math.radians(deg)
@@ -93,7 +46,7 @@ def _rolled(points: torch.Tensor, deg: float) -> torch.Tensor:
 
 
 def _paid_angle(cfg, steps, tilt: float, yaw: float = 0.0) -> float:  # noqa: F811
-    """As ``_paid`` with ``fold_progress: angle``: ``steps`` are (sheet, crease angle in deg)."""
+    """The angle progress reward summed over ``steps`` [(sheet, crease angle in deg)], as a share of the whole fold's."""
     c = copy.deepcopy(cfg)
     c.termination.success = "surface_ordered"
     c.reward.fold_progress, c.reward.angle_rew, c.reward.progress_max_tilt_deg = "angle", 1.0, tilt
@@ -131,7 +84,7 @@ def test_angle_with_a_tilt_limit(cfg):  # noqa: F811
 
 
 def test_config_checks(cfg):  # noqa: F811
-    for field, value in (("progress_goal", "live"), ("progress_max_tilt_deg", -1.0), ("progress_max_tilt_deg", 30.0)):
+    for field, value in (("progress_max_tilt_deg", -1.0), ("progress_max_tilt_deg", 30.0)):
         bad = copy.deepcopy(cfg)
         setattr(bad.reward, field, value)
         with pytest.raises(ValueError, match="progress_"):
