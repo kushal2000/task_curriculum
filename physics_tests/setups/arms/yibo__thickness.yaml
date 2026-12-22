@@ -1,0 +1,4 @@
+# yibo's physics with ONE switch: thickness at Kushal's value
+base: physics_tests/setups/yibo.yaml
+env:
+  fold_pool: {geometry_list: [[0.1, 0.1, 0.001], [0.1, 0.1, 0.003], [0.1, 0.1, 0.005], [0.15, 0.15, 0.001], [0.15, 0.15, 0.003], [0.15, 0.15, 0.005], [0.2, 0.2, 0.001], [0.2, 0.2, 0.003], [0.2, 0.2, 0.005], [0.25, 0.25, 0.001], [0.25, 0.25, 0.003], [0.25, 0.25, 0.005]], num_geometries: 12}

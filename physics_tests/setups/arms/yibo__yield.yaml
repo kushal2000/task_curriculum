@@ -1,0 +1,4 @@
+# yibo's physics with ONE switch: yield at Kushal's value
+base: physics_tests/setups/yibo.yaml
+env:
+  domain_randomization: {cloth: {hinge_yield_deg: [0.0, 0.0]}}

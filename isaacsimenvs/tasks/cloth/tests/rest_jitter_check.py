@@ -28,6 +28,7 @@ def main() -> None:
     p.add_argument("--settle", type=int, default=60)
     p.add_argument("--measure", type=int, default=180)
     p.add_argument("--tag", default="")
+    p.add_argument("--out", default=None, help="per-env results (json)")
     AppLauncher.add_app_launcher_args(p)
     args, extra = p.parse_known_args()
     sys.argv = [sys.argv[0], *extra]
@@ -60,12 +61,15 @@ def main() -> None:
         env = gym.make(args.task, cfg=env_cfg)
         e = env.unwrapped
         env.reset()
+        from isaacsimenvs.tasks.cloth.backends.rigid.scene import hinge_abs
         n, dev = e.num_envs, e.device
+        start_deg = torch.rad2deg(hinge_abs(e.backend).amax(dim=1))             # as spawned, before any step
         hold = torch.zeros(n, int(e.cfg.action_space), device=dev)
         for _ in range(args.settle):
             env.step(hold)
         v0 = e.fold_view()
         start = v0.points_w.clone()
+        settle_deg = torch.rad2deg(hinge_abs(e.backend).amax(dim=1))
         speeds, drifts, near = [], [], torch.zeros(n, dtype=torch.bool, device=dev)
         alive = torch.ones(n, dtype=torch.bool, device=dev)
         for _ in range(args.measure):
@@ -80,8 +84,22 @@ def main() -> None:
         peak = sp.amax(dim=(0, 2))
         drift = torch.stack(drifts).amax(dim=0)
         keep = alive & ~near
+        fold_deg = torch.rad2deg(hinge_abs(e.backend).amax(dim=1))              # 0 flat, 180 folded shut
+        smp = e.backend.physics_dr.sample
+        areal = (smp["mass"] * float(e.cfg.rigid_cloth.density)).cpu().numpy()
+        shell = 1000 * smp["contact_radius"].cpu().numpy()
         names = [e.backend.shapes[int(s)].name for s in np.asarray(e.backend.env_shape_np).tolist()]
         mode = "folded" if args.folded else "flat"
+        if args.out:
+            import json
+            from pathlib import Path
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            b_ = e.backend
+            Path(args.out).write_text(json.dumps({"mode": mode, "keep": keep.tolist(), "alive": alive.tolist(), "near": near.tolist(),
+                "rms_mm_s": (1000 * rms).tolist(), "peak_mm_s": (1000 * peak).tolist(), "drift_mm": (1000 * drift).tolist(),
+                "fold_deg": fold_deg.tolist(), "start_deg": start_deg.tolist(), "after_settle_deg": settle_deg.tolist(),
+                "hinge_k": smp["hinge_stiffness"].reshape(n, -1).amax(dim=1).tolist(), "areal": areal.tolist(), "shell_mm": shell.tolist(),
+                "size": [float(x) for x in b_.env_size_np], "slab": [float(x) for x in b_.env_slab_np]}))
         print(f"[jitter] {args.tag} {mode}: kept {int(keep.sum())}/{n} envs (left out: {int((~alive).sum())} ended, "
               f"{int((near & alive).sum())} hand within 10 cm)", flush=True)
         for nm in sorted(set(names)):
@@ -92,7 +110,8 @@ def main() -> None:
             print(f"[jitter] {args.tag} {mode} {nm:18s} n={int(m.sum()):2d}  rms speed mm/s med {np.median(r):7.3f} "
                   f"p95 {np.percentile(r, 95):7.3f}  peak speed mm/s med {np.median(pk):7.2f} max {pk.max():7.2f}  "
                   f"drift mm med {np.median(d):6.3f} max {d.max():6.3f}  share drift>1mm {np.mean(d > 1):.3f} "
-                  f">10mm {np.mean(d > 10):.3f}", flush=True)
+                  f">10mm {np.mean(d > 10):.3f}  fold deg med {float(fold_deg[m].median()):.0f} "
+                  f"still > 170 deg {float((fold_deg[m] > 170).float().mean()):.2f}", flush=True)
         env.close()
 
     run()

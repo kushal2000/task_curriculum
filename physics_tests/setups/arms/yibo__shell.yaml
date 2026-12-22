@@ -1,0 +1,6 @@
+# yibo's physics with ONE switch: shell at Kushal's value
+base: physics_tests/setups/yibo.yaml
+env:
+  rigid_cloth: {contact_radius: 0.0}
+  physx_chain: {contact_offset_follows_rest: false}
+  domain_randomization: {cloth: {contact_radius_offset: [0.0, 0.0]}}

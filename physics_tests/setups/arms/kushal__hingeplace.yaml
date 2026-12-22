@@ -1,0 +1,5 @@
+# kushal's physics with ONE switch: hingeplace at Yibo's value
+base: physics_tests/setups/kushal.yaml
+env:
+  fold_pool: {shapes: [plate2]}
+  domain_randomization: {cloth: {design_bending_correction: [[plate2, 3.9]]}}

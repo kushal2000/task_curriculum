@@ -1,0 +1,5 @@
+# yibo's physics with ONE switch: density at Kushal's value
+base: physics_tests/setups/yibo.yaml
+env:
+  rigid_cloth: {density: 0.2}
+  domain_randomization: {cloth: {mass_scale: [0.3, 7.5], mass_scale_log: true}}

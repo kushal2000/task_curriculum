@@ -1,0 +1,39 @@
+# Yibo's cloth physics (yiboc/2026-11-18_cleanup, plate2_2vert): 120 Hz, 1-10 kg/m^2, yielding damped hinges, 0-10 mm shell.
+base: physics_tests/setups/common.yaml
+env:
+  decimation: 2
+  sim:
+    dt: 0.00833333333
+  assets:
+    table_friction: 0.5
+    finger_tip_friction: 1.5
+  fold_pool:
+    shapes: [plate2]
+    geometry_list: [[0.1, 0.1, 0.001], [0.15, 0.15, 0.001], [0.2, 0.2, 0.001], [0.25, 0.25, 0.001]]
+    num_geometries: 4
+  rigid_cloth:
+    filter_hinged: true
+    density: 1.0
+    joint_damping: 1.0e-3
+    contact_radius: 0.005
+    slat_friction: 0.3535533905932738
+  physx_chain:
+    friction_model: priority
+    hinge_armature: 1.0e-3
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+    robot_contact_offset: null
+  domain_randomization:
+    cloth:
+      hinge_from_material: true
+      mass_scale: [1.0, 10.0]
+      bending_length: [0.0, 0.0]
+      bending_time: [0.0, 0.0]
+      hinge_stiffness: [1.0e-6, 1.0e-3]
+      hinge_stiffness_log: true
+      hinge_damping_scale: [1.0, 10.0]
+      hinge_yield_deg: [20.0, 45.0]
+      contact_radius_offset: [-0.005, 0.005]
+      slat_friction_scale: [1.0, 1.0]
+      table_friction_scale: [1.0, 1.0]
+      robot_friction_scale: [1.0, 1.0]

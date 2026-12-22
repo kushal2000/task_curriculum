@@ -1,0 +1,7 @@
+# yibo's physics with ONE switch: friction at Kushal's value
+base: physics_tests/setups/yibo.yaml
+env:
+  assets: {table_friction: 0.55, finger_tip_friction: 0.9}
+  rigid_cloth: {slat_friction: 0.6}
+  physx_chain: {friction_model: cloth_min}
+  domain_randomization: {cloth: {slat_friction_scale: [0.8, 1.2], table_friction_scale: [0.6, 1.4], robot_friction_scale: [0.7, 1.3]}}

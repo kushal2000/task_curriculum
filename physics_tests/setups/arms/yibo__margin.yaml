@@ -1,0 +1,4 @@
+# yibo's physics with ONE switch: margin at Kushal's value
+base: physics_tests/setups/yibo.yaml
+env:
+  physx_chain: {contact_offset_margin: 0.0005, robot_contact_offset: 0.0005}

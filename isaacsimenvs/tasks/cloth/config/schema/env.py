@@ -456,6 +456,8 @@ class ClothDRCfg:
     """Hinge yield angle [deg], uniform per episode; ``(0, 0)`` keeps ``rigid_cloth.joint_yield_deg``."""
     mass_scale: tuple[float, float] = (1.0, 1.0)
     """Factor on every plate's mass and inertia together (the mass distribution keeps its shape)."""
+    mass_scale_log: bool = False
+    """Draw ``mass_scale`` log-uniform instead of uniform (both ends must then be > 0)."""
     bending_length: tuple[float, float] = (0.0, 0.0)
     """[m] The fabric's bending length c (Peirce / ASTM D1388), log-uniform per episode; (0, 0): off. With
     ``hinge_from_material``, replaces ``hinge_stiffness``: the bending rigidity is B = w g c^3 from this

@@ -1,0 +1,17 @@
+# Kushal's physics as he trains it (experiments/dec02_overnight_families/overnight_families.yaml), on the half-fold sheet only:
+# 480 Hz, 0.06-1.5 kg/m^2 fabric-calibrated hinges, no contact shell, plates collide, identified hand.
+base: experiments/dec02_overnight_families/overnight_families.yaml
+env:
+  fold_pool:
+    variant_groups: []
+    shapes: [ov1_box2_00-top-both]
+    geometry_list: [[0.15, 0.15, 0.001], [0.15, 0.15, 0.003], [0.15, 0.15, 0.005],
+                    [0.25, 0.25, 0.001], [0.25, 0.25, 0.003], [0.25, 0.25, 0.005]]
+    num_geometries: 6
+    geometry_rank_offset: false
+    geometry_weights: null
+    goal_task:
+      hold_limit_table: null
+      random_fold_only: true           # flat starts, as Yibo's (no "move the folded sheet" episodes)
+  termination:
+    ordered_tolerance: 0.02

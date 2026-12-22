@@ -1,0 +1,4 @@
+# yibo's physics with ONE switch: layer contact at Kushal's value (hinged plates collide with each other)
+base: physics_tests/setups/yibo.yaml
+env:
+  rigid_cloth: {filter_hinged: false}

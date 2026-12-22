@@ -452,6 +452,10 @@ class RigidBackend(ClothBackend):
             if not hasattr(self, "_slab_t"):
                 self._slab_t = torch.as_tensor(self.env_slab_np, dtype=torch.float32, device=self.device)
             z = table_top_w.to(self.device) + 0.5 * self._slab_t[env_ids.to(self.device)] + float(p.spawn_clearance)
+            # a padded slab rests its contact shell above the table (the shell is drawn after this: use its largest)
+            z = z + max(0.0, float(self.cfg.rigid_cloth.contact_radius)
+                        + float(self.cfg.domain_randomization.cloth.contact_radius_offset[1])
+                        if float(self.cfg.rigid_cloth.contact_radius) > 0.0 else 0.0)
         self.pool.place(env_ids, centre, yaw, z=z)
 
     def _fit_on_table(self, env_ids: torch.Tensor, centre_w: torch.Tensor, yaw: torch.Tensor, keep_yaw: bool = False):

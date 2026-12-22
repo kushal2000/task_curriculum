@@ -38,11 +38,13 @@ def main() -> None:
     p.add_argument("--verts", type=int, default=384, help="collision vertices kept per finger link")
     p.add_argument("--policy_config", default="pretrained_policy/config.yaml")
     p.add_argument("--out", default="outputs/physics_stability")
+    p.add_argument("--recipe", default=RECIPE)
+    p.add_argument("--recipe_sheets", action="store_true", help="the recipe's own shape and sheets, not SHAPES x SHEETS")
     AppLauncher.add_app_launcher_args(p)
     args, extra = p.parse_known_args()
     os.chdir(ROOT)
     sheets = ",".join(f"[{a:g},{b:g},{c:g}]" for a, b, c in SHEETS)
-    sys.argv = [sys.argv[0], "env.fold_pool.variant_groups=[]", f"env.fold_pool.shapes=[{','.join(SHAPES)}]",
+    sys.argv = [sys.argv[0], *extra] if args.recipe_sheets else [sys.argv[0], "env.fold_pool.variant_groups=[]", f"env.fold_pool.shapes=[{','.join(SHAPES)}]",
                 f"env.fold_pool.geometry_list=[{sheets}]", f"env.fold_pool.num_geometries={len(SHEETS)}",
                 "env.fold_pool.geometry_rank_offset=false", "env.fold_pool.geometry_weights=null",
                 "env.fold_pool.goal_task.hold_limit_table=null", "env.termination.ordered_tolerance=0.02", *extra]
@@ -68,7 +70,7 @@ def main() -> None:
     if student is None:
         sys.exit(f"[probe] {args.checkpoint} is not a point-cloud student")
 
-    @hydra_task_config_with_yaml(task, "rl_games_sapg_cfg_entry_point", experiment=RECIPE)
+    @hydra_task_config_with_yaml(task, "rl_games_sapg_cfg_entry_point", experiment=args.recipe)
     def run(env_cfg, agent_cfg) -> None:
         env_cfg.scene.num_envs = args.num_envs
         env_cfg.seed = args.seed
@@ -137,6 +139,7 @@ def main() -> None:
 
         # per-substep accumulators (max over the policy step's substeps)
         acc = {k: torch.zeros(n, device=dev) for k in ("speed", "depth", "through", "inside")}
+        tip_f = {"sum": torch.zeros(n, 5, device=dev), "max": torch.zeros(n, 5, device=dev), "k": 0}
 
         def substep_probe():
             lp = robot.data.body_pos_w[:, link_idx]
@@ -170,6 +173,13 @@ def main() -> None:
             for _s, art, *_ in per_shape:   # the plates may live outside the scene's own update
                 art.update(e.physics_dt) if art not in e.scene.articulations.values() else None
             substep_probe()
+            # net plate force on each fingertip this substep [N]
+            f5 = torch.zeros(n * 5, device=dev)
+            for (view, _env), (rows_, is_tip) in zip(pen.views, pen.tip_rows):
+                f5[rows_] = view.get_contact_force_matrix(dt=pen.physics_dt).to(dev).sum(1).norm(dim=-1)[is_tip]
+            tip_f["sum"] += f5.view(n, 5)
+            tip_f["max"] = torch.maximum(tip_f["max"], f5.view(n, 5))
+            tip_f["k"] += 1
             return r
 
         e.scene.update = update
@@ -187,17 +197,32 @@ def main() -> None:
                                "areal", "slab", "length")}
         dens = float(e.cfg.rigid_cloth.density)
         gr = e.goal_random
+        hand = list(e.robot_layout.hand_joint_ids)
+        rec["shell"], rec["force_mean"], rec["force_max"], rec["jumps"] = [], [], [], []
+        q_prev, t_prev = robot.data.joint_pos[:, hand].clone(), e.controller.targets[:, hand].clone()
+        fresh = torch.ones(n, dtype=torch.bool, device=dev)
         for t in range(args.steps):
             for v in acc.values():
                 v.zero_()
+            tip_f["sum"].zero_(); tip_f["max"].zero_(); tip_f["k"] = 0
             action = player.get_action(obs["policy"], deterministic=False, teacher=obs.get("teacher"))
             is_move = (gr.case == 1).clone() if hasattr(gr, "case") else torch.zeros(n, dtype=torch.bool, device=dev)
             # this episode's material and sheet (redrawn at every reset): before the step, which may reset
-            rec["areal"].append((b.material_fixed["mass"] * dens).cpu().numpy().copy())
+            rec["areal"].append((b.physics_dr.sample["mass"] * dens).cpu().numpy().copy())
             rec["slab"].append(np.asarray(b.env_slab_np, dtype=np.float64).copy())
             rec["length"].append(np.asarray(b.env_size_np, dtype=np.float64).copy())
+            rec["shell"].append(b.physics_dr.sample["contact_radius"].cpu().numpy().copy())
             obs, _r, terminated, truncated, extras = env.step(action)
             ended = terminated.bool() | truncated.bool()
+            rec["force_mean"].append((tip_f["sum"] / max(tip_f["k"], 1)).cpu().numpy())
+            rec["force_max"].append(tip_f["max"].cpu().numpy())
+            # a hand joint moving > 5 deg in a policy step that its target did not ask for (not across a reset)
+            q_now, t_now = robot.data.joint_pos[:, hand].clone(), e.controller.targets[:, hand].clone()
+            dq, dt_ = q_now - q_prev, t_now - t_prev
+            asked = (dq.sign() == dt_.sign()) & (dt_.abs() >= 0.5 * dq.abs())
+            jump = (dq.abs() > np.radians(5.0)) & ~asked & ~(ended | fresh).unsqueeze(1)
+            rec["jumps"].append(jump.sum(1).cpu().numpy())
+            q_prev, t_prev, fresh = q_now, t_now, ended.clone()
             tips = pen.distal_link_contact().sum(-1)
             reasons = e.task.termination_reasons
             for k in ("speed", "depth", "through", "inside"):
@@ -228,9 +253,13 @@ def main() -> None:
         print(f"[probe] {args.tag}   all {int(m.sum()):9d} {100 * th.mean():8.2f} {100 * (R['inside'][5:] > 0.5).mean():8.2f} "
               f"{np.percentile(dp, 95):9.2f} {np.median(sp):9.3f} {np.percentile(sp, 99):6.2f} "
               f"{100 * (sp > 0.5).mean():8.2f} {100 * (sp > 1.0).mean():7.2f}", flush=True)
+        fm, fx, tc = R["force_mean"][5:], R["force_max"][5:], R["force_mean"][5:] > 0.05
+        print(f"[probe] {args.tag} FORCE per touching fingertip: mean {fm[tc].mean():.2f} N, median {np.median(fm[tc]):.2f}, p95 "
+              f"{np.percentile(fm[tc], 95):.2f}, peak-substep p99 {np.percentile(fx[tc], 99):.1f} N; touching share {tc.mean():.3f}; "
+              f"uncommanded hand-joint jumps {R['jumps'].sum() / (R['jumps'].size / 60):.3f} per env-second", flush=True)
         # by areal density [kg/m^2] (goal_random's bins), steps with a fingertip on the sheet
         ar, touch = R["areal"][5:], tp >= 1
-        for lo, hi in ((0.0, 0.15), (0.15, 0.4), (0.4, 9.0)):
+        for lo, hi in ((0.0, 0.15), (0.15, 0.4), (0.4, 1.5), (1.5, 4.0), (4.0, 99.0)):
             for tl, tm in (("1+ tips", touch), ("3+ tips", tp >= 3)):
                 m = (ar >= lo) & (ar < hi) & tm
                 if m.sum() == 0:

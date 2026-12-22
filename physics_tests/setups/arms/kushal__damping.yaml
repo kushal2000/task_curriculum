@@ -1,0 +1,6 @@
+# kushal's physics with ONE switch: damping at Yibo's value
+base: physics_tests/setups/kushal.yaml
+env:
+  rigid_cloth: {joint_damping: 1.0e-3}
+  physx_chain: {hinge_armature: 1.0e-3}
+  domain_randomization: {cloth: {bending_time: [0.0, 0.0], hinge_damping_scale: [1.0, 10.0]}}

@@ -1,0 +1,4 @@
+# yibo's physics with ONE switch: hingeplace at Kushal's value
+base: physics_tests/setups/yibo.yaml
+env:
+  fold_pool: {shapes: [ov1_box2_00-top-both]}

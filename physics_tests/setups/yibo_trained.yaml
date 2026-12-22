@@ -1,0 +1,39 @@
+# Yibo's physics as he trains it (origin/yiboc/2026-11-18_cleanup, nov25_better_rigidcloth/mix/play_pc_rigidclothRL_plate2_2vert*),
+# written for this tree's field names (contact_margin -> contact_radius, size_range -> length_range), on the half-fold sheet
+# (plate2) only: 120 Hz, 1-10 kg/m^2, plastic hinges, 0-10 mm contact shell, no plate-plate contact, default hand drive.
+# dump_params.py checks what PhysX holds here against his own branch.
+# Not physics, set as in kushal.yaml so outcomes compare: the goal on the table, the success rule.
+base: experiments/nov25_better_rigidcloth/plate2/play_pc_rigidclothRL_64live_plate2.yaml
+env:
+  rigid_cloth:
+    density: 1.0
+    joint_damping: 1.0e-3
+    contact_radius: 0.005
+  physx_chain:
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+  fold_pool:
+    shapes: [plate2]
+    one_shape_per_env: true
+    geometry_list: [[0.15, 0.15, 0.001], [0.25, 0.25, 0.001]]
+    num_geometries: 2
+    fit_on_table: true                 # his reset.init_sheet_on_table
+    goal_task:
+      mode: half_fold
+      on_table: true
+  termination:
+    success: ordered_sym
+    ordered_tolerance: 0.02
+    success_steps: 10
+    max_finger_penetration: 0.005
+    finger_penetration_steps: 10
+    off_table: true                    # his termination.sheet_off_table
+  domain_randomization:
+    cloth:
+      mass_scale: [1.0, 10.0]
+      hinge_from_material: true
+      hinge_stiffness: [1.0e-6, 1.0e-3]
+      hinge_stiffness_log: true
+      hinge_damping_scale: [1.0, 10.0]
+      hinge_yield_deg: [20.0, 45.0]
+      contact_radius_offset: [-0.005, 0.005]

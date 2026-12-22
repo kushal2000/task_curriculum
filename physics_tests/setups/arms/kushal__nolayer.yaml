@@ -1,0 +1,4 @@
+# kushal's physics with ONE switch: nolayer (contact between hinged plates off)
+base: physics_tests/setups/kushal.yaml
+env:
+  rigid_cloth: {filter_hinged: true}

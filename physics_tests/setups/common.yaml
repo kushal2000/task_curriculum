@@ -1,0 +1,23 @@
+# Everything that is NOT cloth physics, the same in every arm: the half fold in place on the table, the identified hand,
+# material_finetune's observations / reward, flat starts, one success rule. Physics: base_yibo.yaml / base_kushal.yaml.
+base: material_finetune
+env:
+  hand_sysid: true
+  fold_pool:
+    one_shape_per_env: true
+    geometry_rank_offset: false
+    fit_on_table: true
+    spawn_on_table: true
+    init_fold_prob: 0.0
+    goal_task:
+      mode: half_fold
+      on_table: true
+      placement: live
+      hold_limit_table: null
+  termination:
+    success: ordered_sym
+    ordered_tolerance: 0.02
+    success_steps: 10
+    max_finger_penetration: 0.005
+    finger_penetration_steps: 10
+    off_table: true

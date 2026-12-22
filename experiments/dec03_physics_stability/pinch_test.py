@@ -49,12 +49,15 @@ def main() -> None:
     p.add_argument("--gap", type=float, default=0.025, help="open thumb: this far below the plate [m]")
     p.add_argument("--edge_in", type=float, default=0.012, help="the plate's free edge this far behind the finger pads [m]")
     p.add_argument("--out", default="outputs/physics_stability/pinch")
+    p.add_argument("--recipe", default=RECIPE)
+    p.add_argument("--recipe_sheets", action="store_true", help="the recipe's own shape and sheets, not SHAPE x SHEETS")
     p.add_argument("--record", type=int, default=0, help="write render recordings of this many envs per outcome")
     AppLauncher.add_app_launcher_args(p)
     args, extra = p.parse_known_args()
     os.chdir(ROOT)
     sheets = ",".join(f"[{a:g},{b:g},{c:g}]" for a, b, c in SHEETS)
-    sys.argv = [sys.argv[0], "env.fold_pool.variant_groups=[]", f"env.fold_pool.shapes=[{SHAPE}]",
+    own = args.recipe_sheets
+    sys.argv = [sys.argv[0], *extra] if own else [sys.argv[0], "env.fold_pool.variant_groups=[]", f"env.fold_pool.shapes=[{SHAPE}]",
                 f"env.fold_pool.geometry_list=[{sheets}]", f"env.fold_pool.num_geometries={len(SHEETS)}",
                 "env.fold_pool.geometry_rank_offset=false", "env.fold_pool.geometry_weights=null",
                 "env.fold_pool.goal_task.hold_limit_table=null", *extra]
@@ -94,7 +97,7 @@ def main() -> None:
         q = torch.stack((w, x, y, z), -1)
         return q / q.norm(dim=-1, keepdim=True)
 
-    @hydra_task_config_with_yaml(task, "rl_games_sapg_cfg_entry_point", experiment=RECIPE)
+    @hydra_task_config_with_yaml(task, "rl_games_sapg_cfg_entry_point", experiment=args.recipe)
     def run(env_cfg, agent_cfg) -> None:
         env_cfg.scene.num_envs = args.num_envs
         env_cfg.seed = args.seed
@@ -102,6 +105,7 @@ def main() -> None:
         e = env.unwrapped
         b, dev, n = e.backend, e.device, e.num_envs
         robot = e.robot
+        SHAPE = b.shapes[0].name
         env.reset()
         env.step(torch.zeros(n, int(e.cfg.action_space), device=dev))
         pen = b.penetration
@@ -195,6 +199,7 @@ def main() -> None:
 
         # ---------------------------------------------------------------- 1. posture search (gravity off)
         gravity(False)
+        shell = b.physics_dr.sample["contact_radius"].to(dev, torch.float32)   # (N,) contact shell on every face
         arm_ids = [J[f"joint{i}"] for i in range(1, 8)]
         lim = robot.data.soft_joint_pos_limits[0]
         base = robot.data.joint_pos.clone()
@@ -308,7 +313,7 @@ def main() -> None:
         rel = 0.5 * (pc_p[:, T_IDX] + pc_p[:, T_MID]) - P0
         lat_dir = rel - (rel * nrm).sum(-1, keepdim=True) * nrm - (rel * away).sum(-1, keepdim=True) * away
         centre = (P0 + lat_dir + (s_edge + args.edge_in).unsqueeze(-1) * away
-                  + (top - 0.5 * slab_t).unsqueeze(-1) * nrm)
+                  + (top - 0.5 * slab_t - shell).unsqueeze(-1) * nrm)   # the padded face under the fingers, not the slab's
         # sheet frame -> world: z -> nrm, the inward direction U (from the free edge into the plate) -> away
         ang = torch.atan2(U[:, 1], U[:, 0]).unsqueeze(-1)
         ey_w = torch.cross(nrm, away, dim=-1)
@@ -379,6 +384,7 @@ def main() -> None:
         def tick(phase: int, targets):
             for v in acc.values():
                 v.zero_()
+            b.pre_physics_step()   # hinge plasticity (Yibo's creases), once per policy step as in the env
             step_physics(targets, dec, probe)
             pc, _ = pad_state()
             pp, pq = b.pool._pose(art)
@@ -411,10 +417,10 @@ def main() -> None:
         for _ in range(steps(0.6)):
             tick(4, q_sw)
         R_ = {k: np.stack(v) if k != "phase" else np.asarray(v) for k, v in rec.items()}
-        areal = (b.material_fixed["mass"] * float(e.cfg.rigid_cloth.density)).cpu().numpy()
+        areal = (b.physics_dr.sample["mass"] * float(e.cfg.rigid_cloth.density)).cpu().numpy()
         slab = np.asarray(b.env_slab_np, float)
         firm = firm.cpu().numpy()
-        np.savez_compressed(out / f"{args.tag}.npz", **R_, areal=areal, slab=slab, firm=firm,
+        np.savez_compressed(out / f"{args.tag}.npz", **R_, areal=areal, slab=slab, firm=firm, shell=shell.cpu().numpy(),
                             size=np.asarray(b.env_size_np, float), thumb=thumb, thumb_open=thumb_open, fingers=np.asarray(fing))
 
         # ---------------------------------------------------------------- report
@@ -451,7 +457,7 @@ def main() -> None:
             row(sq, mm)
         for t in (0.001, 0.003, 0.005):
             row(f"slab {t * 1000:.0f} mm", np.isclose(slab, t))
-        for lo, hi, nm in ((0, 0.15, "light"), (0.15, 0.4, "medium"), (0.4, 9, "heavy")):
+        for lo, hi, nm in ((0, 0.15, "light"), (0.15, 0.4, "medium"), (0.4, 99, "heavy")):
             row(f"{nm} {lo:.2f}-{hi:.2f}", (areal >= lo) & (areal < hi))
             for sq, mm in (("gentle", ~firm), ("firm", firm)):
                 row(f"  {nm} {sq}", (areal >= lo) & (areal < hi) & mm)
@@ -500,7 +506,7 @@ def main() -> None:
             row(f"4+1 {sq}", good & mm)
         for t in (0.001, 0.003, 0.005):
             row(f"4+1 slab {t * 1000:.0f} mm", good & np.isclose(slab, t))
-        for lo, hi, nm in ((0, 0.15, "light"), (0.15, 0.4, "medium"), (0.4, 9, "heavy")):
+        for lo, hi, nm in ((0, 0.15, "light"), (0.15, 0.4, "medium"), (0.4, 99, "heavy")):
             row(f"4+1 {nm}", good & (areal >= lo) & (areal < hi))
         env.close()
 

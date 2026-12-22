@@ -28,6 +28,7 @@ def main() -> None:
     p.add_argument("--shape", required=True)
     p.add_argument("--num_envs", type=int, default=12)
     p.add_argument("--tag", default="")
+    p.add_argument("--recipe_sheets", action="store_true", help="the recipe's own sheet sizes and slabs")
     AppLauncher.add_app_launcher_args(p)
     args, extra = p.parse_known_args()
     sys.argv = [sys.argv[0], *extra]
@@ -47,11 +48,17 @@ def main() -> None:
         env_cfg.scene.num_envs = args.num_envs
         fp = env_cfg.fold_pool
         fp.shapes = [args.shape]
-        fp.length_range = [0.10, 0.10]
-        fp.width_range = [0.10, 0.10]
-        fp.thickness_range = [0.001, 0.005]
+        if not args.recipe_sheets:
+            fp.length_range = [0.10, 0.10]
+            fp.width_range = [0.10, 0.10]
+            fp.thickness_range = [0.001, 0.005]
         fp.goal_task.mode = "off"
         fp.goal_task.on_table = False
+        fp.goal_task.placement = "live"
+        env_cfg.termination.success = "fold_error"
+        env_cfg.obs.object = "keypoints"
+        pc_dr = env_cfg.domain_randomization.pointcloud    # no camera here: its noise must be off
+        pc_dr.delay_max, pc_dr.depth_noise_std_range, pc_dr.drop_prob_range = 0, (0.0, 0.0), (0.0, 0.0)
         env = gym.make(args.task, cfg=env_cfg)
         e = env.unwrapped
         env.reset()
@@ -70,7 +77,9 @@ def main() -> None:
             if z is not None:
                 pose = b.scene.env_origins[:, :2].clone()
                 b.pool.place(torch.arange(n, device=dev), pose, torch.zeros(n, device=dev), z=z)
-            for _ in range(steps):
+            for i_ in range(steps):
+                if steps > 3 and i_ % int(e.cfg.decimation) == 0:
+                    b.plasticity.step()
                 b.sim.step(render=False)
                 b.scene.update(dt)
             pts = b.read_points()[0]
@@ -105,7 +114,8 @@ def main() -> None:
         top = e._table_top_w(torch.arange(n, device=dev))
         slab_t = torch.as_tensor(np.asarray(b.env_slab_np), device=dev, dtype=torch.float32)
         settle = int(round(1.0 / dt))
-        q, pts = set_and_step(up_sign * 179.0, steps=settle, dy=0.0, z=top + 0.5 * slab_t + 0.0005)
+        shell = b.physics_dr.sample["contact_radius"].to(dev, torch.float32)   # a padded slab rests that far above the table
+        q, pts = set_and_step(up_sign * 179.0, steps=settle, dy=0.0, z=top + 0.5 * slab_t + shell + 0.0005)
         pts = pts[rows]
         cz, rz = pts[:, child_pts, 2], pts[:, root_pts, 2]
         sep = (cz.mean(1) - rz.mean(1)) * 1000

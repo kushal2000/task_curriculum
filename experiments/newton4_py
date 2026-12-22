@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# experiments/newton_py with MuJoCo 4.1 / Newton 1.9.0rc1 / Warp 1.20 in front of the venv's packages.
+#
+#   experiments/newton4_py -m isaacsimenvs.scripts.evaluation.eval --task ...
+#
+# .overlay_mujoco4/ holds only the four upgraded packages (install: physics_tests/mujoco/README.md);
+# everything else comes from .venv_isaaclab3, which is not modified. Delete the folder to undo.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OVERLAY="${ROOT}/.overlay_mujoco4"
+[[ -d "${OVERLAY}/mujoco_warp" ]] || { echo "missing ${OVERLAY} (see physics_tests/mujoco/README.md)" >&2; exit 1; }
+export PYTHONPATH="${OVERLAY}${PYTHONPATH:+:${PYTHONPATH}}"
+# Compiled kernels are per Warp version: never share the 1.16 cache.
+export WARP_CACHE_PATH="${WARP4_CACHE_PATH:-${TMPDIR:-/tmp}/${USER}_warp_mj4}"
+exec "${ROOT}/experiments/newton_py" "$@"

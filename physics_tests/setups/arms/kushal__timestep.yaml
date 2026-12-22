@@ -1,0 +1,5 @@
+# kushal's physics with ONE switch: timestep at Yibo's value
+base: physics_tests/setups/kushal.yaml
+env:
+  decimation: 2
+  sim: {dt: 0.00833333333}

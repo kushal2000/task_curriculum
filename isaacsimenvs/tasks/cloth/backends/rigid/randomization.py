@@ -269,6 +269,8 @@ class PlateRandomization:
                      if varies(rd.mass_scale) else None)
         if mf is not None and scale_cpu is not None:
             scale_cpu = mf["mass"][ids].cpu()
+        elif scale_cpu is not None and rd.mass_scale_log:
+            scale_cpu = torch.exp(torch.empty(n).uniform_(math.log(float(rd.mass_scale[0])), math.log(float(rd.mass_scale[1]))))
         scale = scale_cpu.to(b.device, non_blocking=True) if scale_cpu is not None else None
         if fabric:
             def logu(lo_hi):

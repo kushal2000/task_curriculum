@@ -1,0 +1,6 @@
+# kushal's physics with ONE switch: shell at Yibo's value
+base: physics_tests/setups/kushal.yaml
+env:
+  rigid_cloth: {contact_radius: 0.005}
+  physx_chain: {contact_offset_follows_rest: true}
+  domain_randomization: {cloth: {contact_radius_offset: [-0.005, 0.005]}}

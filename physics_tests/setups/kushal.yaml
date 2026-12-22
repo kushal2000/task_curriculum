@@ -1,0 +1,15 @@
+# Kushal's cloth physics (dec02 overnight_families): 480 Hz, 0.06-1.5 kg/m^2 log-uniform, fabric hinges, no shell.
+base: physics_tests/setups/common.yaml
+env:
+  fold_pool:
+    shapes: [ov1_box2_00-top-both]
+    geometry_list: [[0.1, 0.1, 0.001], [0.1, 0.1, 0.003], [0.1, 0.1, 0.005], [0.15, 0.15, 0.001], [0.15, 0.15, 0.003], [0.15, 0.15, 0.005], [0.2, 0.2, 0.001], [0.2, 0.2, 0.003], [0.2, 0.2, 0.005], [0.25, 0.25, 0.001], [0.25, 0.25, 0.003], [0.25, 0.25, 0.005]]
+    num_geometries: 12
+  rigid_cloth:
+    density: 0.2
+  domain_randomization:
+    cloth:
+      mass_scale: [0.3, 7.5]
+      mass_scale_log: true
+      bending_length: [0.008, 0.032]
+      bending_time: [0.1, 0.6]

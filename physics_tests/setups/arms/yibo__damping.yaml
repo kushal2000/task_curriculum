@@ -1,0 +1,6 @@
+# yibo's physics with ONE switch: damping at Kushal's value
+base: physics_tests/setups/yibo.yaml
+env:
+  rigid_cloth: {joint_damping: 1.0e-6, joint_armature: 1.0e-7}
+  physx_chain: {hinge_armature: 0.0}
+  domain_randomization: {cloth: {hinge_damping_scale: [0.3, 300.0]}}
