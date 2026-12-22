@@ -17,6 +17,7 @@ from isaacsimenvs.tasks.play.robots import ROBOT_ROOT_POS, ROBOTS, get_robot_spe
 from .conftest import DEVICE, pc_cfg, random_quat
 
 N, K = 128, 768
+NO_POSE_ERROR = dict(calib_shift_m=0.0, calib_rot_deg=0.0)
 
 
 def make_cameras(cfg, robot: str = "flexiv_right_wuji", n: int = N) -> Cameras:
@@ -90,7 +91,7 @@ def test_an_occluder_hides_the_tool(scene):
 
 def test_clean_cloud_lies_on_the_tool(scene):
     shapes, pos, quat, pts, area, (bp, bq) = scene
-    cfg = pc_cfg(depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=0, use_warp=False)
+    cfg = pc_cfg(**NO_POSE_ERROR, depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=0, use_warp=False)
     cams = make_cameras(cfg)
     cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
     xyz, mask = cams.observe(pts, area, bp, bq)
@@ -104,7 +105,7 @@ def test_clean_cloud_lies_on_the_tool(scene):
 def test_crop_box_drops_points_outside(scene):
     _, _, _, pts, area, (bp, bq) = scene
     # A box whose upper face cuts through the tools: nothing above it comes through.
-    cfg = pc_cfg(crop_max=(0.5, -0.2, 0.40), depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0),
+    cfg = pc_cfg(**NO_POSE_ERROR, crop_max=(0.5, -0.2, 0.40), depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0),
                         delay_max=0, use_warp=False)
     cams = make_cameras(cfg)
     xyz, mask = cams.observe(pts, area, bp, bq)
@@ -113,7 +114,7 @@ def test_crop_box_drops_points_outside(scene):
 
 def test_depth_noise_and_drops(scene):
     shapes, pos, quat, pts, area, (bp, bq) = scene
-    cfg = pc_cfg(depth_noise_std_range=(0.004, 0.004), drop_prob_range=(0.9, 0.9), delay_max=0, use_warp=False)
+    cfg = pc_cfg(**NO_POSE_ERROR, depth_noise_std_range=(0.004, 0.004), drop_prob_range=(0.9, 0.9), delay_max=0, use_warp=False)
     cams = make_cameras(cfg)
     cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
     xyz, mask = cams.observe(pts, area, bp, bq)
@@ -125,7 +126,7 @@ def test_depth_noise_and_drops(scene):
 
 def test_delay_returns_an_older_cloud(scene):
     _, _, _, pts, area, (bp, bq) = scene
-    cfg = pc_cfg(depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=3, use_warp=False)
+    cfg = pc_cfg(**NO_POSE_ERROR, depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=3, use_warp=False)
     cams = make_cameras(cfg)
     cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
     cams.lag[:] = 2
@@ -137,3 +138,78 @@ def test_delay_returns_an_older_cloud(scene):
     z = lambda x: x[..., 2].mean().item()
     assert abs(z(second) - z(first)) < 2e-3 and abs(z(third) - z(first)) < 2e-3   # still the first frame
     assert abs(z(fourth) - z(first) - 0.01) < 2e-3                                # two steps later
+
+
+def test_each_point_knows_which_bit_of_the_tool_it_is(scene):
+    """``last_local``: every kept point's position in the tool's frame, through the delay too (for the
+    goal snapshot: that bit of the tool at the goal pose is the point's target)."""
+    shapes, pos, quat, _, area, (bp, bq) = scene
+    cfg = pc_cfg(**NO_POSE_ERROR, depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=3, use_warp=False)
+    cams = make_cameras(cfg)
+    cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
+    cams.lag[:] = 2
+    local0 = shapes.pool_local(K)
+    first, _ = cams.observe(shapes.to_world(local0, pos, quat), area, bp, bq, tool_local=local0)
+    tool = cams.last_is_tool
+    assert tool.equal(cams.last_mask)                           # tool only: every kept point is the tool's
+    back = shapes.to_world(cams.last_local, pos, quat)
+    assert (back - first)[tool].abs().max().item() < 2e-3       # float16 in the delay line
+    moved = pos + torch.tensor([0.0, 0.0, 0.01], device=DEVICE)
+    for _ in range(2):                                          # two steps later the cloud is still frame 0's
+        cams.observe(shapes.to_world(local0, moved, quat), area, bp, bq, tool_local=local0)
+    back = shapes.to_world(cams.last_local, pos, quat)
+    assert (back - cams.last_xyz)[cams.last_is_tool].abs().max().item() < 2e-3
+
+
+def test_camera_pose_error_turns_about_the_camera(scene):
+    """With a pose error, each kept point is its true position as its own camera reports it
+    (``reported``), and the error turns about the camera: 2 deg moves a point ~0.8 m away by cm."""
+    shapes, pos, quat, _, area, (bp, bq) = scene
+    cfg = pc_cfg(depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0), delay_max=2, use_warp=False,
+                 calib_shift_m=0.0, calib_rot_deg=2.0)
+    cams = make_cameras(cfg)
+    cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
+    local = shapes.pool_local(K)
+    xyz, mask = cams.observe(shapes.to_world(local, pos, quat), area, bp, bq, tool_local=local)
+    true = shapes.to_world(cams.last_local, pos, quat)
+    assert (cams.reported(true, cams.last_cam) - xyz)[mask].abs().max().item() < 2e-3   # float16 delay line
+    shift = (xyz - true)[mask].norm(dim=-1)
+    assert shift.max().item() > 0.01                            # about the camera, not about the cloud
+    assert set(cams.last_cam[mask].unique().tolist()) == {0, 1}  # both cameras contribute
+
+
+def test_camera_pose_error_is_bounded_in_total():
+    """calib_shift_m / calib_rot_deg bound each camera's error in total (any direction), not per axis."""
+    cams = make_cameras(pc_cfg(calib_shift_m=0.01, calib_rot_deg=1.0))
+    cams.reset_mask(torch.ones(N, dtype=torch.bool, device=DEVICE))
+    tr = cams.calib_r.diagonal(dim1=-2, dim2=-1).sum(-1)
+    ang = torch.rad2deg(torch.arccos(((tr - 1) / 2).clamp(-1, 1)))
+    assert ang.max().item() <= 1.0 + 1e-3 and ang.max().item() > 0.8
+    assert torch.allclose(cams.calib_r @ cams.calib_r.transpose(-1, -2), torch.eye(3, device=DEVICE).expand_as(cams.calib_r), atol=1e-5)
+    shift = cams.calib_t.norm(dim=-1)
+    assert shift.max().item() <= 0.01 + 1e-6 and shift.max().item() > 0.008
+
+
+@pytest.mark.parametrize("detect", [("tool",), ("tool", "hand"), ("tool", "hand", "arm"), ("hand",)])
+def test_detect_keeps_points_of_the_listed_parts(scene, detect):
+    """``detect``: the cloud keeps points of the tool, the hand and the arm only as listed."""
+    shapes, pos, quat, pts, area, _ = scene
+    cfg = pc_cfg(**NO_POSE_ERROR, detect=detect, depth_noise_std_range=(0.0, 0.0), drop_prob_range=(0.0, 0.0),
+                 delay_max=0, use_warp=False, n_points=K + 2)
+    spec = get_robot_spec("flexiv_right_wuji")
+    root = torch.tensor(ROBOT_ROOT_POS, device=DEVICE)
+    cam_pos = torch.tensor([spec.cameras[c][0] for c in cfg.cameras], device=DEVICE) + root
+    cam_rot = torch.tensor([spec.cameras[c][1] for c in cfg.cameras], device=DEVICE).view(2, 3, 3)
+    # two robot samples beside the tools, one on the hand and one on the arm
+    cams = Cameras(cfg, N, cam_pos, cam_rot, torch.tensor(cfg.crop_min, device=DEVICE) + root,
+                   torch.tensor(cfg.crop_max, device=DEVICE) + root, [0, 1], [[0.0, 0.0, 0.0]] * 2, [1.0, 1.0], DEVICE,
+                   pool_hand=[True, False])
+    body_pos = torch.tensor([[0.25, 0.25, 0.45], [-0.25, 0.25, 0.45]], device=DEVICE).expand(N, 2, 3)
+    body_quat = torch.tensor([1.0, 0.0, 0.0, 0.0], device=DEVICE).expand(N, 2, 4)
+    xyz, mask = cams.observe(pts, area, body_pos, body_quat)
+    tool = cams.last_is_tool
+    assert tool.any().item() == ("tool" in detect)
+    robot = mask & ~tool
+    near = lambda b: (xyz - body_pos[:, b:b + 1]).norm(dim=-1) < 1e-4    # noqa: E731
+    assert (robot & near(0)).any().item() == ("hand" in detect)
+    assert (robot & near(1)).any().item() == ("arm" in detect)

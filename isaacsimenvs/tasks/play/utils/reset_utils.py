@@ -124,6 +124,8 @@ def allocate_state_buffers(env) -> None:
     env._near_goal_steps = torch.zeros(
         env.num_envs, dtype=torch.long, device=env.device
     )
+    # a new goal was issued since the observations last read this (point-cloud goal snapshots)
+    env._goal_changed = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
 
     # --- Tolerance curriculum state ---
     env._current_success_tolerance: float = env.cfg.termination.success_tolerance
@@ -310,12 +312,15 @@ def _reset_object_pose(env, env_ids: torch.Tensor) -> None:
             dim=-1,
         )
         quat = random_orientation(n, device=env.device)
-        # obs.mode=pointcloud knows the tools' shapes: a spawn whose lowest point would be inside the
-        # table (a long tool turned near vertical; the origin is only table_object_z_offset up) is lifted.
-        pc = getattr(env, "pc", None)
-        if pc is not None:
-            z = torch.maximum(pos_local[:, 2], pc.spawn_lift(env_ids, quat))
-            pos_local = torch.cat((pos_local[:, :2], z.unsqueeze(-1)), dim=-1)
+        # A long tool turned near vertical reaches further below its origin than table_object_z_offset
+        # puts it above the table: lift such a start until the tool clears the table top.
+        floor_z = min_goal_z(
+            quat,
+            env._object_collision_corners[env_ids],
+            env._table_z_per_env[env_ids] + env._table_top_offset,
+            cfg.spawn_table_clearance_m,
+        )
+        pos_local = torch.cat((pos_local[:, :2], torch.maximum(pos_local[:, 2], floor_z).unsqueeze(-1)), dim=-1)
 
     pose = torch.cat([pos_local + env_origins, quat], dim=-1)
     env.object.write_root_pose_to_sim(pose, env_ids=env_ids)
@@ -330,6 +335,7 @@ def _reset_goal_pose(env, env_ids: torch.Tensor, mode: str) -> None:
     """Resample the goal pose and write it to GoalViz."""
     cfg = env.cfg.reset
     n = env_ids.numel()
+    env._goal_changed[env_ids] = True
     env_origins = env.scene.env_origins[env_ids]
 
     if cfg.fixed_goal_pose is not None:

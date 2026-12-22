@@ -243,8 +243,17 @@ class EnvShapes:
         if which == "fixed":
             local = self.fixed if k is None else self.fixed[:, :k]
         else:
-            idx = torch.randint(0, self.bank.pool.shape[1], (self.asset.shape[0], int(k)), device=self.asset.device)
-            local = self.bank.pool[self.asset.unsqueeze(1), idx]                               # (N,k,3), one gather
+            local = self.pool_local(int(k))
+        return self.to_world(local, pos, quat)
+
+    def pool_local(self, k: int) -> torch.Tensor:
+        """``k`` points drawn afresh from each env's tool pool, in the tool's frame: (N, k, 3)."""
+        idx = torch.randint(0, self.bank.pool.shape[1], (self.asset.shape[0], int(k)), device=self.asset.device)
+        return self.bank.pool[self.asset.unsqueeze(1), idx]                                    # one gather
+
+    @staticmethod
+    def to_world(local: torch.Tensor, pos: torch.Tensor, quat: torch.Tensor) -> torch.Tensor:
+        """Tool-frame points (N, K, 3) at a pose: ``pos`` (N, 3), ``quat`` (N, 4) wxyz."""
         return torch.matmul(local, matrix_from_quat(quat).transpose(1, 2)) + pos.unsqueeze(1)
 
     def surface_distance(self, pos_a, quat_a, pos_b, quat_b) -> tuple[torch.Tensor, torch.Tensor]:

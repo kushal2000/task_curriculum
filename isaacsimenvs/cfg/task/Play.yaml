@@ -96,12 +96,12 @@ obs:
   # state_list without the tool's keypoint fields, plus clean clouds of the tool and the goal.
   # Points are (xyz - origin) * scale, robot base frame. Code: tasks/play/perception/.
   pointcloud:
-    n_points: 64                  # live points per step
+    n_points: 128                 # live points per step (tool + hand: ~1/4 on the tool)
     n_goal: 64                    # goal points, redrawn every step
     n_critic: 64                  # points per critic cloud (the same points every step)
     n_object_cand: 768            # tool surface candidates per step before the camera model
     n_score: 256                  # surface samples the goal distance is scored on
-    tool_only: true               # keep only the tool's points (as after segmentation); the robot still occludes
+    detect: [tool, hand]          # what the live cloud keeps points of: any of tool, hand, arm (the robot always occludes)
     visibility: true              # false: no camera model, n_points clean samples on the whole tool
     use_warp: true                # visibility test as fused Warp kernels (same result as torch, faster)
 
@@ -120,16 +120,34 @@ obs:
     # Per-episode camera errors and delays.
     depth_noise_std_range: [0.001, 0.004]
     drop_prob_range: [0.0, 0.3]
-    calib_xyz: [0.0, 0.0, 0.0]    # rigid error of each camera's cloud, uniform per axis [m]
-    calib_rot_deg: 0.0
+    # Each camera's pose error, per episode: its cloud is reported shifted up to calib_shift_m and turned
+    # up to calib_rot_deg about the camera, each in a random direction (~1-2.5 cm at the tool). The
+    # snapshot's goal points get the error of the camera that saw them, as on the robot (the goal is
+    # computed from that cloud).
+    calib_shift_m: 0.01
+    calib_rot_deg: 1.0
     delay_max: 6                  # the cloud is 0..6 policy steps old
     proprio_delay_max: 3          # the proprioception is 0..3 policy steps old
 
     # This mode's goal volume (replaces reset.target_volume_*, env frame): above ~0.6 m the tool leaves
-    # both cameras' view (46% of goals in reset's z 0.6-0.747 band are seen by neither).
-    target_volume_mins: [-0.25, 0.13, 0.397]
+    # both cameras' view (46% of goals in a z 0.6-0.747 band were seen by neither).
+    target_volume_mins: [-0.25, 0.13, 0.327]
     target_volume_maxs: [0.25, 0.49, 0.60]
-    spawn_min_clearance: 0.01     # a tool spawns with its lowest point this far above the table
+
+    # The goal the policy sees. cloud: n_goal points on the tool's surface at the goal, redrawn every
+    # step. snapshot: when a goal is issued, snapshot_points of the live points each paired with where
+    # that bit of the tool is at the goal; fixed until the next goal (under snapshot_min_points tool
+    # points in view: clean surface samples instead). Work in progress: snapshot is computed but the
+    # policy still reads the goal cloud.
+    goal: cloud
+    snapshot_points: 64
+    snapshot_min_points: 16
+    # The first snapshot of an episode (the tool falling onto the table) is retaken once the tool rests:
+    # rest_steps steps under these speeds [m/s, rad/s], or at rest_timeout_s if it never does.
+    rest_lin_vel: 0.02
+    rest_ang_vel: 0.3
+    rest_steps: 5
+    rest_timeout_s: 1.0
 
     pointnet_widths: [32, 64, 128]
     pointnet_feat_dim: 64
@@ -183,6 +201,7 @@ reset:
   table_reset_z: 0.309            # centre height (top 0.327)
   table_reset_z_range: 0.01
   table_object_z_offset: 0.118    # tool start above the centre: 0.10 above the top
+  spawn_table_clearance_m: 0.01   # a start is lifted until the tool's lowest point is this far above the top
   table_reset_xy: [0.018, 0.288]  # centre, env frame
   table_reset_xy_range_m: [0.0, 0.0]  # per-env table position noise (half widths) [m]
   table_reset_yaw_range_deg: 0.0
@@ -192,8 +211,8 @@ reset:
   goal_sampling_type: delta
   delta_goal_distance: 0.1
   delta_rotation_degrees: 90.0
-  target_volume_mins: [-0.35, 0.0, 0.397]   # lowest goal 0.07 m above the table top
-  target_volume_maxs: [0.35, 0.49, 0.747]
+  target_volume_mins: [-0.35, 0.0, 0.327]   # lowest goal origin at the table top (then lifted to clear it)
+  target_volume_maxs: [0.35, 0.49, 0.677]
   target_volume_region_scale: 1.0
   use_goal_table_clearance: true  # goal raised until the tool at it clears the table by goal_table_clearance_m
   goal_table_clearance_m: 0.01

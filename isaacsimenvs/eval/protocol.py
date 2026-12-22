@@ -28,7 +28,7 @@ def disable_randomization(cfg) -> None:
     pc = cfg.obs.pointcloud
     pc.depth_noise_std_range = (0.0, 0.0)
     pc.drop_prob_range = (0.0, 0.0)
-    pc.calib_xyz = (0.0, 0.0, 0.0)
+    pc.calib_shift_m = 0.0
     pc.calib_rot_deg = 0.0
     pc.delay_max = 0
     pc.proprio_delay_max = 0
