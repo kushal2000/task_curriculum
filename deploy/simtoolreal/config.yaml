@@ -213,14 +213,19 @@ perception:
   camera_serial: null       # null = the extrinsics file's camera_serial; perception.py refuses any other camera
   extrinsics_second: deploy/calibration/extrinsics/right_camera_nov30_4pm.json
                             # a second camera's extrinsics (its serial from the file): FoundationPose on both, poses fused
-                            #   (PoseFuser + per-camera depth fit check). right_camera_nov30_4pm agrees with left_camera_nov7
-                            #   within 7.1 mm / 2.9 deg (vs 17.0 mm / 3.8 deg for nov14); PoseFuser learns the residual offset.
+                            #   (SymFuser in deploy/perception/fusion.py + per-camera depth fit check). right_camera_nov30_4pm
+                            #   agrees with left_camera_nov7 within 7.1 mm / 2.9 deg (vs 17.0 mm / 3.8 deg for nov14).
                             #   Set null to revert to single-camera (left only).
-  fuse_sigma_mm: 3.0        # two cameras (PoseFuser): each weighted quality / (sigma^2 + its own recent jitter^2)
-  fuse_lost_mm: 40.0        # ... apart by more than this (after the learned offset) ...
-  fuse_lost_deg: 30.0       # ... or turned more than this ...
-  fuse_lost_frames: 10      # ... for this many frames: the worse/jumpier one lost it, restarted from a passing camera
+  fuse_sigma_mm: 3.0        # two cameras (SymFuser): each weighted quality / (sigma^2 + its own recent jitter^2), compared
+                            #   up to the mesh's appearance symmetries, so two cameras on look-alike copies still blend
+  fuse_agree_mm: 20.0       # the cameras agree when within this distance (after the learned offset) ...
+  fuse_agree_deg: 15.0      # ... and this angle. Otherwise the better-fitting camera is published
+  fuse_lost_frames: 10      # disagreeing this many frames: the worse camera lost it, restarted from the other
   fuse_hold_s: 0.30         # when BOTH cameras fail the depth fit check: hold last good pose up to this long, then stop publishing until re-registered
+  flip_check: true          # colour vote between the mesh's shape symmetries (copies the depth fit cannot tell apart), at
+                            #   registration and every frame. deploy/perception/flip.py
+  flip_share: 0.3           # another copy must win by this share of the pixels that tell the copies apart ...
+  flip_frames: 3            # ... on this many frames in a row before the pose is turned to it
   fit_check: true           # render mesh depth (nvdiffrast, ~0.8 ms/cam) to verify each camera's pose against observed depth
   fit_tol_mm: 10.0          # rendered vs observed depth agreement tolerance (mm)
   fit_min_inlier: 0.30      # min fraction of rendered pixels matching observed depth (rejects heavy occlusion / loss)

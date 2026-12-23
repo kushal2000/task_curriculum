@@ -14,6 +14,12 @@ environment on the robot PC (needs its GPU), from the repo root:
      policy's); with a list in object.name, object_poses also carries every tracked object. Each object
      costs one FoundationPose step per frame; perception.parallel_track runs them in threads, one CUDA
      stream each, so they overlap on the GPU. The status line prints the tracking time per frame.
+  Symmetry (deploy/perception). At startup each object's symmetry groups come from its mesh and texture
+     (which turns leave its shape the same, and which also leave its colours the same). With two cameras,
+     SymFuser fuses them comparing poses only up to the turns that look the same, and at registration the
+     second camera is turned onto the first camera's copy. perception.flip_check: a colour vote picks which
+     symmetric copy the cameras see, at registration, after re-registration and every frame (switching after
+     flip_frames agreeing frames).
   3. With perception.frame_stream (default on), a thread sends every camera frame raw (camera_frame,
      camera_frame_port) at the camera's fps, whatever FoundationPose's speed; recorder.py
      record.camera=true encodes them to an mp4. Nothing listening: the frames are dropped.
@@ -90,7 +96,7 @@ def track_camera(cfg, pub) -> None:
     K = cam.K()  # intrinsics
     print(f"[perception] {cam.name} {cam.serial}, {p.camera_width}x{p.camera_height} at {p.camera_fps} fps, "
           f"extrinsics {calib_path.name}, meshes {[m.name for m in mesh_paths]}", flush=True)
-    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the two poses fused (PoseFuser)
+    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the two poses fused (SymFuser)
     second = None
     if p.get("extrinsics_second"):
         calib2_path = repo_path(p.extrinsics_second)
@@ -103,13 +109,30 @@ def track_camera(cfg, pub) -> None:
         second = {"cam": cam2, "K": cam2.K(), "T_base_cam": np.asarray(calib2["T_base_cam"], dtype=float),
                   "name": calib2_path.name}
         print(f"[perception] second camera {cam2.name} {cam2.serial}, extrinsics {calib2_path.name}; "
-              f"poses fused (PoseFuser: learned offset, jump-weighted blend, lost-tracker restart)",
+              f"poses fused (SymFuser: up to the object's symmetry, learned offset, jitter-weighted blend)",
               flush=True)
     parallel = p.parallel_track and len(names) > 1
     ests = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=parallel)
     if second is not None:
         second["ests"] = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=False)
     tracker = ParallelTracker(ests) if parallel else None
+    from deploy.perception.flip import FlipCheck
+    from deploy.perception.fusion import SymFuser
+    from deploy.perception.symmetry import Symmetry, canon
+    syms = [Symmetry(m) for m in mesh_paths]
+    for name, sym in zip(names, syms):
+        sm = sym.summary()
+        print(f"[perception] {name}: shape symmetries {sm['shape']}, look-alike {sm['appearance']}, "
+              f"colour vote between {sm['vote_set']}", flush=True)
+    use_flip = bool(p.get("flip_check", True))
+    flips = [FlipCheck(sym, share=float(p.get("flip_share", 0.3)), frames=int(p.get("flip_frames", 3))) for sym in syms]
+
+    def views_of(rgb_1, depth_1, rgb_2=None, depth_2=None) -> list:
+        """The cameras' images for the colour vote: (K, T_base_cam, rgb, depth, robot depth) per camera."""
+        v = [(K, T_base_cam, rgb_1, depth_1, None)]
+        if second is not None and rgb_2 is not None:
+            v.append((second["K"], second["T_base_cam"], rgb_2, depth_2, None))
+        return v
     stop_frames = threading.Event()
     debug = DebugRecorder(repo_path(p.debug_dir), names, mesh_paths, p.camera_fps) if p.get("debug_dir") else None
 
@@ -202,11 +225,28 @@ def track_camera(cfg, pub) -> None:
                     fc2 = fit_checker.check(i, second["ests"][i], T2_init, second["T_base_cam"] @ T2_init, depth2, second["K"])
                     fit_msg2 = f" (fit ok={fc2['ok']} inlier={fc2['inlier']:.2f} bg={fc2['bg']:.2f})"
                 print(f"[perception] {name} registered on the second camera{fit_msg2}.", flush=True)
+                # turn the second camera's pose onto the first camera's copy (over the shape symmetries)
+                T2_base = canon(second["T_base_cam"] @ T2_init, T_base_cam @ T_cam_last[i], syms[i].shape)
+                restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ T2_base)
+            if use_flip:
+                T1_base = T_base_cam @ T_cam_last[i]
+                T1_new = flips[i].at_registration(
+                    T1_base, views_of(rgb, depth, *((rgb2, depth2) if second is not None else ())))
+                if not np.allclose(T1_new, T1_base):
+                    S = np.linalg.inv(T1_base) @ T1_new             # the symmetry the vote chose
+                    T_cam_last[i] = np.linalg.inv(T_base_cam) @ T1_new
+                    restart_tracker(est, T_cam_last[i])
+                    if second is not None:
+                        restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ T2_base @ S)
+                    print(f"[perception] {name}: colour vote turned the registered pose to another symmetric copy "
+                          f"(votes {flips[i].last[0]}, {flips[i].last[1]} px)", flush=True)
         print(f"[perception] tracking{' in parallel' if parallel else ''}"
               f"{' with both cameras' if second is not None else ''}"
               f"{' [depth fit + auto-recovery]' if use_fit else ''}. Ctrl-C stops.", flush=True)
-        fuser = (PoseFuser(len(names), p.fuse_sigma_mm, p.fuse_lost_mm, p.fuse_lost_deg, p.fuse_lost_frames)
-                 if second is not None else None)
+        fusers = ([SymFuser(sym.app, sigma_mm=float(p.get("fuse_sigma_mm", 3.0)),
+                            agree_mm=float(p.get("fuse_agree_mm", 20.0)), agree_deg=float(p.get("fuse_agree_deg", 15.0)),
+                            lost_frames=int(p.get("fuse_lost_frames", 10))) for sym in syms]
+                  if second is not None else None)
         last_good = [T_base_cam @ T for T in T_cam_last]
         last_valid_t = [t] * len(names)
         last_rereg_t = [0.0] * len(names)
@@ -230,7 +270,7 @@ def track_camera(cfg, pub) -> None:
             T_base_objs = [T_base_cam @ T for T in T_cam_last]
             fit1 = ([fit_checker.check(i, ests[i], T_cam_last[i], T_base_objs[i], depth, K) for i in range(len(names))]
                     if fit_checker is not None else None)
-            base1, T2, T2_cam, _t2, w2, fit2 = T_base_objs, None, None, None, None, None
+            base1, T2, T2_cam, _t2, w2, fit2 = list(T_base_objs), None, None, None, None, None
             valid_objs = [True] * len(names)
 
             if second is not None:
@@ -244,7 +284,7 @@ def track_camera(cfg, pub) -> None:
                 for i, (A, B) in enumerate(zip(T_base_objs, T2)):
                     fA = fit1[i] if fit1 is not None else None
                     fB = fit2[i] if fit2 is not None else None
-                    F, lost, is_valid = fuser.fuse(i, A, B, fitA=fA, fitB=fB)
+                    F, lost, is_valid = fusers[i].fuse(A, B, fA, fB)
                     if is_valid:
                         last_good[i] = F
                         last_valid_t[i] = t
@@ -254,7 +294,7 @@ def track_camera(cfg, pub) -> None:
                         if lost in (0, 1):   # restart the failing/lost camera ONLY from the passing one
                             T_base_cam_lost = T_base_cam if lost == 0 else second["T_base_cam"]
                             est_lost = ests[i] if lost == 0 else second["ests"][i]
-                            restart_tracker(est_lost, np.linalg.inv(T_base_cam_lost) @ fuser.restart_pose(i, lost))
+                            restart_tracker(est_lost, np.linalg.inv(T_base_cam_lost) @ fusers[i].cam_pose(lost))
                             print(f"[perception] {names[i]}: the {('first', 'second')[lost]} camera lost it; "
                                   f"restarted from the passing camera", flush=True)
                     else:
@@ -282,12 +322,17 @@ def track_camera(cfg, pub) -> None:
                                 T_new_base = c_Tbc @ T_new_cam
                                 fc_new = fit_checker.check(i, c_est, T_new_cam, T_new_base, c_depth, c_K)
                                 if fc_new["ok"]:
-                                    F_new = fuser.reset_from_camera(i, c_idx, T_new_base)
+                                    if use_flip:   # which symmetric copy, by colour in both cameras
+                                        T_flip = flips[i].at_registration(T_new_base, views_of(rgb, depth, rgb2, depth2))
+                                        if not np.allclose(T_flip, T_new_base):
+                                            T_new_base = T_flip
+                                            restart_tracker(c_est, np.linalg.inv(c_Tbc) @ T_new_base)
+                                    F_new = fusers[i].reset(T_new_base, c_idx)
                                     # Immediately sync the other camera to the newly registered pose
                                     other = 1 - c_idx
                                     T_bc_other = second["T_base_cam"] if other == 1 else T_base_cam
                                     est_other = second["ests"][i] if other == 1 else ests[i]
-                                    restart_tracker(est_other, np.linalg.inv(T_bc_other) @ fuser.restart_pose(i, other))
+                                    restart_tracker(est_other, np.linalg.inv(T_bc_other) @ fusers[i].cam_pose(other))
                                     last_good[i] = F_new
                                     last_valid_t[i] = t
                                     held_warned[i] = False
@@ -298,7 +343,7 @@ def track_camera(cfg, pub) -> None:
                                           f"camera ({minfo}, inlier={fc_new['inlier']:.2f}, bg={fc_new['bg']:.2f}); "
                                           f"synced both trackers", flush=True)
                                     break
-                w2 = fuser.stats["w2"][-len(T2):]
+                w2 = [f.w2 for f in fusers]
                 T_base_objs = fused
             elif fit1 is not None:
                 # Single-camera mode with depth fit check & automatic re-registration
@@ -326,6 +371,11 @@ def track_camera(cfg, pub) -> None:
                                 T_new_base = T_base_cam @ T_new_cam
                                 fc_new = fit_checker.check(i, ests[i], T_new_cam, T_new_base, depth, K)
                                 if fc_new["ok"]:
+                                    if use_flip:   # which symmetric copy, by colour
+                                        T_flip = flips[i].at_registration(T_new_base, views_of(rgb, depth))
+                                        if not np.allclose(T_flip, T_new_base):
+                                            T_new_base = T_flip
+                                            restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ T_new_base)
                                     last_good[i] = T_new_base
                                     last_valid_t[i] = t
                                     single_bad[i] = 0
@@ -335,6 +385,26 @@ def track_camera(cfg, pub) -> None:
                                     rereg_count[i] += 1
                                     print(f"[perception] {names[i]}: auto re-registered ({minfo}, "
                                           f"inlier={fc_new['inlier']:.2f}, bg={fc_new['bg']:.2f})", flush=True)
+
+            if use_flip:
+                # every frame: switch to another symmetric copy when the colour vote clearly prefers it
+                v = views_of(rgb, depth, *((rgb2, depth2) if second is not None else ()))
+                for i in range(len(names)):
+                    if not valid_objs[i]:
+                        flips[i].reset()
+                        continue
+                    T_new = flips[i].step(T_base_objs[i], v)
+                    if T_new is None:
+                        continue
+                    print(f"[perception] {names[i]}: colour vote turned the pose to another symmetric copy "
+                          f"(votes {flips[i].last[0]}, {flips[i].last[1]} px)", flush=True)
+                    T_base_objs[i] = last_good[i] = T_new
+                    if second is not None:
+                        fusers[i].reset(T_new, 0)
+                        restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ fusers[i].cam_pose(0))
+                        restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ fusers[i].cam_pose(1))
+                    else:
+                        restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ T_new)
 
             if debug is not None:
                 inv1 = np.linalg.inv(T_base_cam)
@@ -359,7 +429,8 @@ def track_camera(cfg, pub) -> None:
                 status_tag = "" if all(valid_objs) else " [LOST/HOLD]"
                 print(f"[perception] {n / (time.time() - t_print):.1f} Hz, track {1000 * track_s / n:.1f} ms/frame, "
                       f"pos {np.round(pos, 3).tolist()}, latency {1000 * (time.time() - t):.0f} ms{status_tag}", flush=True)
-                msg = fuser.report() if fuser is not None else ""
+                msg = ("; ".join(f"{nm}: {f.report()}" for nm, f in zip(names, fusers) if f.stats["blend"] + f.stats["pick"]
+                                 + f.stats["single"] + f.stats["hold"]) if fusers is not None else "")
                 if msg:
                     if sum(rereg_count):
                         msg += f"; auto_rereg {rereg_count}"
@@ -431,7 +502,8 @@ class DebugRecorder:
                 o = {k: (np.r_[T[i][:3, 3], matrix_to_quat_wxyz(T[i][:3, :3])].round(5).tolist() if T is not None
                          else None) for k, T in (("cam1", item["base1"]), ("cam2", item.get("base2")),
                                                  ("fused", item["fused"]))}
-                o["w2"] = round(float(item["w2"][i]), 3) if item.get("w2") else 0.0   # the second camera's weight
+                w2 = item["w2"][i] if item.get("w2") else None   # the second camera's weight, None: not weighed
+                o["w2"] = None if w2 is None else round(float(w2), 3)
                 if item.get("valid") is not None:
                     o["valid"] = bool(item["valid"][i])
                 for fk, fkey in (("fit1", "fit1"), ("fit2", "fit2")):
@@ -635,189 +707,6 @@ class PadObjectDetector:
                             f"L {self.l_min * 100:.1f}-{self.l_max * 100:.1f}, W {self.w_min * 100:.1f}-"
                             f"{self.w_max * 100:.1f}, H {self.h_min * 100:.1f}-{self.h_max * 100:.1f}")
         return None, {"n_blobs": n_lbl - 1, "rejected": rejected[:5]}
-
-
-class PoseFuser:
-    """Two cameras' base-frame poses of each object -> one pose, without jumps, and which camera (if either) has lost
-    the object. Positions in mm, angles in deg, 1 deg counted as 1 mm.
-    1. Offset: the calibrations disagree by a near-constant amount (2026-12-16: 15-19 mm, 3-4 deg). The second
-       camera's pose is moved into the first camera's frame by an offset learned ONLY from frames where BOTH cameras
-       pass the depth fit check, agree, and are still.
-    2. Blend: each passing camera weighted by quality / (sigma^2 + e^2), where quality comes from the GPU depth fit
-       check and e is its own recent jitter. A camera that is occluded or drifts loses weight smoothly before failing;
-       a camera that fails fit_check gets weight 0 immediately.
-    3. Lost & safe restarts:
-       - If one camera fails fit_check while the other passes, restart the failing camera from the passing one (every
-         lost_frames frames so it snaps back as soon as occlusion clears).
-       - If both pass fit_check but disagree > lost_mm / lost_deg for lost_frames, restart the lower-quality / jumpier
-         camera from the better one.
-       - If NEITHER passes fit_check, NEVER copy one bad pose onto the other: hold the last good pose, return
-         valid=False and lost='both' to trigger automatic depth-mask re-registration."""
-
-    def __init__(self, n: int, sigma_mm: float = 3.0, lost_mm: float = 40.0, lost_deg: float = 30.0,
-                 lost_frames: int = 10, offset_rate: float = 0.01) -> None:
-        self.sigma, self.lost_mm, self.lost_deg, self.lost_frames, self.rate = (sigma_mm, lost_mm, lost_deg,
-                                                                                 lost_frames, offset_rate)
-        self.F = [None] * n          # the last good fused pose
-        self.off_t = [None] * n      # second - first, base frame (m)
-        self.off_R = [None] * n      # R_second @ R_first^T
-        self.bad = [0] * n
-        self.bad_e = [np.zeros(2) for _ in range(n)]
-        self.fail_cnt = [np.zeros(2, dtype=int) for _ in range(n)]
-        self.both_bad = [0] * n
-        self.prev = [None] * n       # the last raw (A, B_raw)
-        self.jit = [np.zeros(2) for _ in range(n)]
-        self.stats = {"n": 0, "w2": [], "d": [], "lost": [0, 0], "both_lost": 0}
-
-    @staticmethod
-    def _dist(A: np.ndarray, B: np.ndarray) -> tuple[float, float]:
-        from scipy.spatial.transform import Rotation
-        dp = 1000 * float(np.linalg.norm(A[:3, 3] - B[:3, 3]))
-        da = float(np.degrees(Rotation.from_matrix(A[:3, :3].T @ B[:3, :3]).magnitude()))
-        return dp, da
-
-    def reset_from_camera(self, i: int, cam: int, T_base: np.ndarray) -> np.ndarray:
-        """Reset fused state from a verified auto re-registration on camera `cam` (0 or 1)."""
-        if cam == 1 and self.off_t[i] is not None:
-            F = np.eye(4)
-            F[:3, :3] = self.off_R[i].T @ T_base[:3, :3]
-            F[:3, 3] = T_base[:3, 3] - self.off_t[i]
-        else:
-            F = T_base.copy()
-        self.F[i] = F
-        self.bad[i], self.bad_e[i] = 0, np.zeros(2)
-        self.fail_cnt[i][:] = 0
-        self.both_bad[i] = 0
-        self.prev[i] = None
-        self.jit[i][:] = 0.0
-        return F
-
-    def fuse(self, i: int, A: np.ndarray, B_raw: np.ndarray,
-             fitA: dict | None = None, fitB: dict | None = None) -> tuple[np.ndarray, int | str | None, bool]:
-        """A, B_raw: first / second camera's T_base_obj -> (fused T_base_obj, lost: 0 | 1 | 'both' | None, valid)."""
-        from scipy.spatial.transform import Rotation
-        okA = True if fitA is None else bool(fitA["ok"])
-        okB = True if fitB is None else bool(fitB["ok"])
-        qA = 1.0 if fitA is None else float(fitA["quality"])
-        qB = 1.0 if fitB is None else float(fitB["quality"])
-
-        if self.off_t[i] is None:                       # learn the offset from the first frame both pass & roughly agree
-            if okA and okB:
-                dp0, da0 = self._dist(A, B_raw)
-                if dp0 <= self.lost_mm and da0 <= self.lost_deg:
-                    self.off_t[i] = B_raw[:3, 3] - A[:3, 3]
-                    self.off_R[i] = B_raw[:3, :3] @ A[:3, :3].T
-            if self.off_t[i] is None:
-                if okA:
-                    self.F[i] = A
-                    return A, None, True
-                if okB:
-                    self.F[i] = B_raw
-                    return B_raw, None, True
-                return (self.F[i] if self.F[i] is not None else A), "both", False
-
-        B = np.eye(4)
-        B[:3, :3] = self.off_R[i].T @ B_raw[:3, :3]
-        B[:3, 3] = B_raw[:3, 3] - self.off_t[i]
-        if self.prev[i] is not None:
-            steps = np.array([np.hypot(*self._dist(A, self.prev[i][0])), np.hypot(*self._dist(B_raw, self.prev[i][1]))])
-            self.jit[i] = 0.7 * self.jit[i] + 0.3 * steps
-        self.prev[i] = (A, B_raw)
-        e = self.jit[i]
-        dp, da = self._dist(A, B)
-
-        # Case 1: NEITHER camera passes the depth fit check -> hold last good pose, never cross-contaminate!
-        if not okA and not okB:
-            self.both_bad[i] += 1
-            self.bad[i], self.bad_e[i] = 0, np.zeros(2)
-            self.stats["n"] += 1
-            self.stats["w2"].append(0.5)
-            self.stats["d"].append((dp, da))
-            self.stats["both_lost"] += 1
-            lost = "both" if self.both_bad[i] >= max(3, self.lost_frames // 2) else None
-            return (self.F[i] if self.F[i] is not None else A), lost, False
-
-        self.both_bad[i] = 0
-        lost: int | None = None
-
-        # Case 2: Exactly one camera passes -> trust ONLY the passing one; periodically restart the failing one from it
-        if okA and not okB:
-            self.fail_cnt[i][0] = 0
-            self.fail_cnt[i][1] += 1
-            self.bad[i], self.bad_e[i] = 0, np.zeros(2)
-            w = np.array([1.0, 0.0])
-            if self.fail_cnt[i][1] >= self.lost_frames:
-                lost = 1
-                self.stats["lost"][1] += 1
-                self.fail_cnt[i][1] = 0
-        elif okB and not okA:
-            self.fail_cnt[i][1] = 0
-            self.fail_cnt[i][0] += 1
-            self.bad[i], self.bad_e[i] = 0, np.zeros(2)
-            w = np.array([0.0, 1.0])
-            if self.fail_cnt[i][0] >= self.lost_frames:
-                lost = 0
-                self.stats["lost"][0] += 1
-                self.fail_cnt[i][0] = 0
-        else:
-            # Case 3: Both cameras pass -> blend by quality / (sigma^2 + jitter^2)
-            self.fail_cnt[i][:] = 0
-            w = np.array([max(qA, 1e-4), max(qB, 1e-4)]) / (self.sigma ** 2 + e ** 2)
-            w /= w.sum()
-            if dp > self.lost_mm or da > self.lost_deg:
-                self.bad[i] += 1
-                # Prefer keeping the higher-quality, lower-jitter camera
-                self.bad_e[i] += np.array([(1.0 + e[0]) / max(qA, 0.05), (1.0 + e[1]) / max(qB, 0.05)])
-                if self.bad[i] >= self.lost_frames:
-                    lost = int(np.argmax(self.bad_e[i]))
-                    self.stats["lost"][lost] += 1
-                    w = np.array([0.0, 1.0]) if lost == 0 else np.array([1.0, 0.0])
-                    self.bad[i], self.bad_e[i] = 0, np.zeros(2)
-            else:
-                self.bad[i], self.bad_e[i] = 0, np.zeros(2)
-                if dp < 10.0 and da < 5.0 and e.max() < 3.0:   # both pass, agree and still: refine offset
-                    r = self.rate
-                    self.off_t[i] = self.off_t[i] + r * ((B_raw[:3, 3] - A[:3, 3]) - self.off_t[i])
-                    step = Rotation.from_matrix(self.off_R[i].T @ (B_raw[:3, :3] @ A[:3, :3].T)).as_rotvec()
-                    self.off_R[i] = self.off_R[i] @ Rotation.from_rotvec(r * step).as_matrix()
-
-        qa, qb = matrix_to_quat_wxyz(A[:3, :3]), matrix_to_quat_wxyz(B[:3, :3])
-        if qa @ qb < 0:
-            qb = -qb
-        q = w[0] * qa + w[1] * qb
-        q /= np.linalg.norm(q)
-        F = np.eye(4)
-        F[:3, :3] = Rotation.from_quat([q[1], q[2], q[3], q[0]]).as_matrix()
-        F[:3, 3] = w[0] * A[:3, 3] + w[1] * B[:3, 3]
-        self.F[i] = F
-        self.stats["n"] += 1
-        self.stats["w2"].append(w[1])
-        self.stats["d"].append((dp, da))
-        return F, lost, True
-
-    def restart_pose(self, i: int, cam: int) -> np.ndarray:
-        """The fused pose as camera cam's own T_base_obj (the second camera's: with the offset put back)."""
-        F = self.F[i]
-        if cam == 0 or self.off_t[i] is None:
-            return F
-        T = np.eye(4)
-        T[:3, :3] = self.off_R[i] @ F[:3, :3]
-        T[:3, 3] = F[:3, 3] + self.off_t[i]
-        return T
-
-    def report(self) -> str:
-        s = self.stats
-        if not s["n"]:
-            return ""
-        d = np.array(s["d"])
-        off = [f"{1000 * np.linalg.norm(o):.1f} mm / "
-               f"{np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))):.1f} deg"
-               for o, R in zip(self.off_t, self.off_R) if o is not None]
-        msg = (f"cameras: offset learned {off}; after it, apart {np.median(d[:, 0]):.1f} mm / "
-               f"{np.median(d[:, 1]):.1f} deg (median); second camera's weight {np.mean(s['w2']):.2f}; "
-               f"restarts first {s['lost'][0]}, second {s['lost'][1]}, both_lost_frames {s['both_lost']}")
-        self.stats = {"n": 0, "w2": [], "d": [], "lost": s["lost"], "both_lost": 0}
-        return msg
 
 
 def restart_tracker(est, T_cam_obj: np.ndarray) -> None:
