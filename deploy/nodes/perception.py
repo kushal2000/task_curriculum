@@ -256,6 +256,7 @@ def track_camera(cfg, pub) -> None:
 
         # 2. track every new frame
         seq, last_t, n, t_print, t_image, track_s = 0, t, 0, time.time(), 0.0, 0.0
+        stages = StageTimes()
         while True:
             rgb, depth, t = cam.latest_rgbd()
             if t == last_t:            # no new camera frame yet
@@ -263,23 +264,29 @@ def track_camera(cfg, pub) -> None:
                 continue
             last_t = t
             t0 = time.perf_counter()
+            stages.start()
             if tracker is not None:
                 T_cam_last = tracker.track(rgb, depth, K, p.track_iters)
             else:
                 T_cam_last = [est.track_one(rgb=rgb, depth=depth, K=K, iteration=p.track_iters) for est in ests]
             T_base_objs = [T_base_cam @ T for T in T_cam_last]
+            stages.mark("track1")
             fit1 = ([fit_checker.check(i, ests[i], T_cam_last[i], T_base_objs[i], depth, K) for i in range(len(names))]
                     if fit_checker is not None else None)
+            stages.mark("fit1")
             base1, T2, T2_cam, _t2, w2, fit2 = list(T_base_objs), None, None, None, None, None
             valid_objs = [True] * len(names)
 
             if second is not None:
                 rgb2, depth2, _t2 = second["cam"].latest_rgbd()
+                stages.mark("grab2")
                 T2_cam = [est.track_one(rgb=rgb2, depth=depth2, K=second["K"], iteration=p.track_iters)
                           for est in second["ests"]]
                 T2 = [second["T_base_cam"] @ T for T in T2_cam]
+                stages.mark("track2")
                 fit2 = ([fit_checker.check(i, second["ests"][i], T2_cam[i], T2[i], depth2, second["K"])
                          for i in range(len(names))] if fit_checker is not None else None)
+                stages.mark("fit2")
                 fused = []
                 for i, (A, B) in enumerate(zip(T_base_objs, T2)):
                     fA = fit1[i] if fit1 is not None else None
@@ -386,6 +393,7 @@ def track_camera(cfg, pub) -> None:
                                     print(f"[perception] {names[i]}: auto re-registered ({minfo}, "
                                           f"inlier={fc_new['inlier']:.2f}, bg={fc_new['bg']:.2f})", flush=True)
 
+            stages.mark("fuse")   # fusion, restarts and re-registration (or the one-camera hold logic)
             if use_flip:
                 # every frame: switch to another symmetric copy when the colour vote clearly prefers it
                 v = views_of(rgb, depth, *((rgb2, depth2) if second is not None else ()))
@@ -406,13 +414,15 @@ def track_camera(cfg, pub) -> None:
                     else:
                         restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ T_new)
 
+            stages.mark("flip")
             if debug is not None:
                 inv1 = np.linalg.inv(T_base_cam)
-                debug.put({"t": t, "t2": _t2, "base1": base1, "base2": T2, "fused": T_base_objs,
+                debug.put({"t": t, "t2": _t2, "ms": dict(stages.cur), "base1": base1, "base2": T2, "fused": T_base_objs,
                            "w2": w2, "fit1": fit1, "fit2": fit2, "valid": valid_objs,
                            "cam1": (rgb, K, T_cam_last,
                                     [inv1 @ T if v else None for T, v in zip(T_base_objs, valid_objs)] if second is not None else None),
                            "cam2": (rgb2, second["K"], T2_cam, None) if second is not None else None})
+            stages.mark("debug")
             track_s += time.perf_counter() - t0
             pos = np.array([T[:3, 3] for T in T_base_objs])
             # Publish object_pose while valid OR within the brief hold_s bridge; stop publishing if lost > hold_s
@@ -423,12 +433,15 @@ def track_camera(cfg, pub) -> None:
             if p.image_hz > 0 and t - t_image >= 1.0 / p.image_hz:   # JPEG costs a few ms per frame
                 send(pub, "camera_image", {"seq": seq, "t": t, "jpeg": encode_jpeg(rgb, p.image_jpeg_quality)})
                 t_image = t
+            stages.mark("publish")
+            stages.end()
 
             n += 1
             if time.time() - t_print > 5.0:
                 status_tag = "" if all(valid_objs) else " [LOST/HOLD]"
                 print(f"[perception] {n / (time.time() - t_print):.1f} Hz, track {1000 * track_s / n:.1f} ms/frame, "
                       f"pos {np.round(pos, 3).tolist()}, latency {1000 * (time.time() - t):.0f} ms{status_tag}", flush=True)
+                print(f"[perception] ms/step: {stages.report()}", flush=True)
                 msg = ("; ".join(f"{nm}: {f.report()}" for nm, f in zip(names, fusers) if f.stats["blend"] + f.stats["pick"]
                                  + f.stats["single"] + f.stats["hold"]) if fusers is not None else "")
                 if msg:
@@ -445,6 +458,43 @@ def track_camera(cfg, pub) -> None:
         cam.stop()
         if second is not None:
             second["cam"].stop()
+
+
+class StageTimes:
+    """Wall time of each stage of one perception step, in ms, for finding where a step's time goes. GPU stages end in
+    a host sync (track_one returns on the CPU, the fit check reads .item()), so each stage includes its GPU work.
+    "wait" is the time between the end of the last step and the arrival of this step's camera frame."""
+
+    def __init__(self) -> None:
+        self.sum: dict = {}
+        self.n = 0
+        self.cur: dict = {}
+        self.t = self.t_end = None
+
+    def start(self) -> None:
+        now = time.perf_counter()
+        self.cur = {"wait": 1000 * (now - self.t_end)} if self.t_end is not None else {}
+        self.t = now
+
+    def mark(self, name: str) -> None:
+        now = time.perf_counter()
+        self.cur[name] = self.cur.get(name, 0.0) + 1000 * (now - self.t)
+        self.t = now
+
+    def end(self) -> None:
+        self.t_end = time.perf_counter()
+        for k, v in self.cur.items():
+            self.sum[k] = self.sum.get(k, 0.0) + v
+        self.n += 1
+
+    def report(self) -> str:
+        """Mean ms per step of each stage since the last report (then reset)."""
+        if not self.n:
+            return ""
+        busy = sum(v for k, v in self.sum.items() if k != "wait") / self.n
+        msg = ", ".join(f"{k} {v / self.n:.1f}" for k, v in self.sum.items()) + f" | busy {busy:.1f} ms/step"
+        self.sum, self.n = {}, 0
+        return msg
 
 
 class DebugRecorder:
@@ -498,6 +548,8 @@ class DebugRecorder:
             if item is None:
                 break
             row = {"t": item["t"], "t2": item.get("t2"), "objects": {}}
+            if item.get("ms"):   # this step's stage times so far (StageTimes): wait, track1, fit1, grab2, ..., flip
+                row["ms"] = {k: round(float(v), 1) for k, v in item["ms"].items()}
             for i, name in enumerate(self.names):
                 o = {k: (np.r_[T[i][:3, 3], matrix_to_quat_wxyz(T[i][:3, :3])].round(5).tolist() if T is not None
                          else None) for k, T in (("cam1", item["base1"]), ("cam2", item.get("base2")),

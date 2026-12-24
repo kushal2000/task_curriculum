@@ -2,7 +2,8 @@
 robot base frame, each camera's own FoundationPose estimate, the fused (published) pose, and the robot.
 
     .venv_deploy/bin/python deploy/simtoolreal/checks/view_perception.py <recording.jsonl or dir> \
-        [--logs <dir>] [--replay <dir of replay .npz>] [--pix 3] [--port 8094]
+        [--logs <dir>] [--replay <dir of replay .npz>] [--pix 3] [--port 8094] [--view overview|cam1|cam2] \
+        [--controls-width 360] [--cams-width 620]
     .venv_deploy/bin/python deploy/simtoolreal/checks/view_perception.py <recordings> --export [--out <dir>] \
         [--replay <dir> --variant <name>]      # no viewer: labels.mp4 / labels.jsonl / timeline.png per run
 
@@ -28,8 +29,17 @@ What is drawn (base frame, metres).
   poses       cam1 raw (blue), cam2 raw (orange), fused from the debug log (white), published object_pose
               (textured), replay (green). Each has axes (x red, y green, z blue): a 180 degree symmetry flip
               keeps the box in place and turns two of its axes around.
-  panel       both camera images with every pose's box outline and axes projected into them, the
-              cam1-vs-cam2 disagreement (and which half-turn it is), fit results, and a timeline.
+  panels      left: the controls. right: both camera images with every pose's box outline and axes projected into them, the
+              cam1-vs-cam2 disagreement (and which half-turn it is), fit results, and a timeline. The policy's
+              running time is shaded grey on the timeline.
+
+Going through a day (pass the day's folder):
+  run         the dropdown lists every run with how the policy ended (time it ran, then "pose stale" = perception
+              stopped publishing, "robot stopped" = robot.py exited first (E-stop / Ctrl-C / fault), "safety trip",
+              or "normal end" = goal reached, goal timeout or duration). "< run" / "run >" step through them.
+  view        "look through cam1 / cam2" puts the viewer at that camera with its field of view (its frustum is
+              hidden meanwhile), "overview" goes back to a view of the whole table.
+  time        "policy start" / "policy end" jump to the first and last policy step.
 
 Never touches the robot or the live pipeline.
 """
@@ -104,11 +114,13 @@ def relative(Ta: np.ndarray, Tb: np.ndarray) -> tuple[float, float, str]:
 # ------------------------------------------------------------------------------------------------ loading
 def load_run(path: Path) -> dict:
     """The recording's config, cameras (K, T_base_cam, files, frame times), published poses and joint states."""
-    cfg, infos, frames, poses, joints = None, {}, {}, [], []
+    cfg, infos, frames, poses, joints, policy_t = None, {}, {}, [], [], []
     for line in open(path):
         d = json.loads(line)
         tp, m = d["topic"], d["msg"]
-        if tp == "meta":
+        if tp == "joint_target":
+            policy_t.append(m["t"])
+        elif tp == "meta":
             cfg = m["config"]
         elif tp.startswith("camera_info"):
             infos["cam2" if tp.endswith("_right") else "cam1"] = m
@@ -140,7 +152,44 @@ def load_run(path: Path) -> dict:
             "mesh": repo_path(cfg["objects"][obj]["mesh"]),
             "pub_t": np.array([t for t, _ in poses]), "pub_T": np.array([T for _, T in poses]).reshape(-1, 4, 4),
             "q_t": np.array([t for t, _ in joints]), "q": np.array([q for _, q in joints]),
+            "policy": (min(policy_t), max(policy_t)) if policy_t else None,
             "spec_path": repo_path(cfg["spec_path"])}
+
+
+def run_summary(path: Path) -> str:
+    """How the policy ended, from the bus alone (only the few topics it needs are parsed): '<s>s <why>'.
+    The recorder writes messages in arrival order, so the last object_pose line before the last joint_target
+    line is the newest pose the policy had when it stopped."""
+    t_first = t_last = obj_at_last = last_obj = js_last = trip_t = None
+    home = False
+    for line in open(path):
+        tp = line[11:line.find('"', 11)]       # lines start with {"topic": "<topic>"
+        if tp == "object_pose":
+            last_obj = json.loads(line)["msg"]["t"]
+        elif tp == "joint_target":
+            t_last = json.loads(line)["msg"]["t"]
+            t_first = t_first or t_last
+            obj_at_last = last_obj
+        elif tp == "joint_state":
+            m = json.loads(line)["msg"]
+            js_last = m["t"]
+            if m.get("tripped") and trip_t is None:
+                trip_t = m["t"]
+        elif tp == "home_plan":
+            home = True
+    if t_first is None:
+        return "no policy"
+    if trip_t is not None and trip_t <= t_last + 0.1:
+        why = "safety trip"
+    elif js_last is not None and js_last <= t_last + 0.1:
+        why = "robot stopped"
+    elif obj_at_last is None or t_last - obj_at_last > 0.15:
+        why = "pose stale" + ("" if obj_at_last is None else f" {1000 * (t_last - obj_at_last):.0f} ms")
+    elif home:
+        why = "normal end"
+    else:
+        why = "Ctrl-C?"
+    return f"{t_last - t_first:.1f}s {why}"
 
 
 def load_debug(run: dict, logs: Path | None = None) -> dict | None:
@@ -448,7 +497,9 @@ def timeline(run: dict, dbg: dict | None, path: Path | None, width: int = 640) -
     W, PH, L, R, T = width, 80, 90, 10, 8          # width, panel height, left / right / top margins (px)
     t0, t1 = run["cams"]["cam1"]["times"][0], run["cams"]["cam1"]["times"][-1]
     span = max(t1 - t0, 1e-6)
-    panels = [("angle deg", 0, 180, 30), ("gap mm", 0, 120, 40), ("w2", 0, 1, None)]
+    pc = run["cfg"].get("perception", {})   # the fuser's agreement gates
+    panels = [("angle deg", 0, 180, float(pc.get("fuse_agree_deg", 15.0))),
+              ("gap mm", 0, 120, float(pc.get("fuse_agree_mm", 20.0))), ("w2", 0, 1, None)]
     xs = lambda t: L + (t - t0) / span * (W - L - R)
     two = dbg is not None and "cam2" in run["cams"] and any(v is not None for v in dbg["cam2"])
     have = dbg is not None
@@ -468,6 +519,9 @@ def timeline(run: dict, dbg: dict | None, path: Path | None, width: int = 640) -
         tt = dbg["t"][m]
     H = T + len(panels) * (PH + 12) + 22
     img = np.full((H, W, 3), 255, np.uint8)
+    if run.get("policy") is not None:      # the policy's running time, shaded
+        xa, xb = (int(np.clip(xs(v), L, W - R)) for v in run["policy"])
+        img[T:H - 20, xa:max(xb, xa + 1)] = (228, 228, 228)
     for i, (name, lo, hi, gate) in enumerate(panels):
         y0 = T + i * (PH + 12)
         ys = lambda v: y0 + PH - (np.clip(v, lo, hi) - lo) / (hi - lo) * PH
@@ -510,6 +564,10 @@ def main() -> None:
     ap.add_argument("--replay", nargs="*", type=Path, default=[], help="directories of replayed poses (<run>.<label>.npz)")
     ap.add_argument("--pix", type=int, default=3, help="keep every pix-th pixel of each camera (memory)")
     ap.add_argument("--port", type=int, default=8094)
+    ap.add_argument("--view", choices=("overview", "cam1", "cam2"), default="overview",
+                    help="the starting view: the whole table, or looking through one camera")
+    ap.add_argument("--controls-width", type=int, default=360, help="left (controls) panel width, px")
+    ap.add_argument("--cams-width", type=int, default=620, help="right (camera images) panel width, px")
     ap.add_argument("--logs", type=Path, default=None,
                     help="folder holding <date>/debug/debug_* and optionally <date>/replay/<run>.<both|left>.replay.npz "
                          "to show instead of the log next to the recording and the published poses")
@@ -557,7 +615,7 @@ def main() -> None:
         return
     server = viser.ViserServer(port=args.port)
     server.scene.set_up_direction("+z")
-    server.gui.configure_theme(control_width="large")   # bigger camera images in the panel
+    server.gui.configure_theme(control_width="large")
 
     spec = load_spec(load_run(files[-1])["spec_path"])
     add_table(server, spec)
@@ -568,13 +626,29 @@ def main() -> None:
                       root_node_name=root.name + "/robot", mesh_color_override=(0.7, 0.7, 0.75, 0.5))
     order = [list(spec["joint_names"]).index(j) for j in robot.get_actuated_joint_names()]
 
+    # robot base frame (where every pose and point lives) in the viewer's world frame
+    T_world_base = T_from(spec["robot_root_pos_env"], spec["robot_root_quat_wxyz"])
+
     # ---- GUI
-    run_dd = server.gui.add_dropdown("run", tuple(f.stem for f in files), initial_value=files[-1].stem)
+    print(f"[view_perception] reading how {len(files)} runs ended ...", flush=True)
+    labels = {}
+    for f in files:   # "<time> <rest of the name> | <how it ended>", e.g. "19-24-09 left_dr_..._top7 | 2.8s pose stale"
+        stem = f.stem
+        short = stem[11:] if stem[:4].isdigit() and len(stem) > 11 else stem
+        labels[f"{short} | {run_summary(f)}"] = f
+    label_of = {f: lbl for lbl, f in labels.items()}
+    run_dd = server.gui.add_dropdown("run", tuple(labels), initial_value=label_of[files[-1]])
+    prev_run, next_run = server.gui.add_button("< run"), server.gui.add_button("run >")
+    with server.gui.add_folder("view"):
+        look = {c: server.gui.add_button(f"look through {c}") for c in ("cam1", "cam2")}
+        overview_b = server.gui.add_button("overview")
+        show_frustums = server.gui.add_checkbox("camera frustums", True)
     with server.gui.add_folder("time"):
         k_slider = server.gui.add_slider("cam1 frame", 0, 1, 1, 0)
         playing = server.gui.add_checkbox("play", False)
         speed = server.gui.add_slider("speed", 0.1, 2.0, 0.1, 1.0)
         prev_b, next_b = server.gui.add_button("< frame"), server.gui.add_button("frame >")
+        pol_start_b, pol_end_b = server.gui.add_button("policy start"), server.gui.add_button("policy end")
         flip_b = server.gui.add_button("next cam1/cam2 disagreement (> 30 deg)")
     with server.gui.add_folder("points"):
         show_pts = {c: server.gui.add_checkbox(f"{c} points", True) for c in ("cam1", "cam2")}
@@ -588,20 +662,29 @@ def main() -> None:
                       ("replay", "replay (green)"))}
         replay_dd = server.gui.add_dropdown("replay variant", ("none",))
         show_robot = server.gui.add_checkbox("robot", True)
-    info = server.gui.add_markdown("")
-    # per camera: every pose ("all"), and only that camera's own FoundationPose estimate ("own")
-    imgs = {(c, v): server.gui.add_image(np.zeros((48, 64, 3), np.uint8), label=lbl)
-            for (c, v), lbl in ((("cam1", "all"), "cam1 image: all poses"),
-                                (("cam2", "all"), "cam2 image: all poses"),
-                                (("cam1", "own"), "cam1 image: cam1's own estimate"),
-                                (("cam2", "own"), "cam2 image: cam2's own estimate"))}
-    plot = server.gui.add_image(np.zeros((36, 64, 3), np.uint8), label="timeline")
+    # Two docked panels, the 3D view between them: the controls above on the left, and on the right the camera
+    # images, then the status text and timeline. Tab "all poses": each camera with every pose; tab "own estimate":
+    # each camera with only its own FoundationPose estimate.
+    server.gui.main_panel.dock_left()
+    server.gui.main_panel.set_width(args.controls_width)
+    cam_panel = server.gui.add_panel()
+    imgs = {}
+    with cam_panel.add_tab("all poses", viser.Icon.CAMERA):
+        for c in ("cam1", "cam2"):
+            imgs[(c, "all")] = server.gui.add_image(np.zeros((48, 64, 3), np.uint8), label=f"{c}: all poses")
+        info = server.gui.add_markdown("")
+        plot = server.gui.add_image(np.zeros((36, 64, 3), np.uint8), label="timeline")
+    with cam_panel.add_tab("own estimate", viser.Icon.CAMERA):
+        for c in ("cam1", "cam2"):
+            imgs[(c, "own")] = server.gui.add_image(np.zeros((48, 64, 3), np.uint8), label=f"{c}: its own estimate")
+    cam_panel.dock_right()
+    cam_panel.set_width(args.cams_width)
 
-    state: dict = {"run": None, "dirty": True}
+    state: dict = {"run": None, "dirty": True, "through": None if args.view == "overview" else args.view}
     handles: dict = {}
 
     def select(_=None) -> None:
-        f = next(f for f in files if f.stem == run_dd.value)
+        f = labels[run_dd.value]
         print(f"[view_perception] loading {f.name} ...", flush=True)
         t_start = time.time()
         run = load_run(f)
@@ -633,6 +716,7 @@ def main() -> None:
                 f"/robot_root/cams/{c}", fov=float(fov), aspect=cam["W"] / cam["H"], scale=0.08,
                 color=tuple(v / 255 for v in CAM_COLORS[c]), wxyz=R_to_wxyz(T[:3, :3]), position=T[:3, 3])
             handles[f"label_{c}"] = server.scene.add_label(f"/robot_root/cams/{c}/label", c)
+        set_frustums()
         handles["published"] = server.scene.add_mesh_trimesh("/robot_root/poses/published", mesh)
         server.scene.add_frame("/robot_root/poses/published/axes", axes_length=0.07, axes_radius=0.0025)
         for k, (col, op) in POSE_STYLE.items():
@@ -654,6 +738,8 @@ def main() -> None:
         print(f"[view_perception] {f.name}: cameras {n}, published poses {len(run['pub_t'])}, "
               f"debug log {dbg['dir'].name if dbg else 'none'}, replays {len(run['replays'])} "
               f"({time.time() - t_start:.1f} s)", flush=True)
+        if state["through"] is not None:   # this run's calibration may differ: look through its camera
+            look_through(state["through"])
         state["dirty"] = True
 
     def poses_at(run: dict, t: float) -> tuple[dict, dict]:
@@ -697,21 +783,30 @@ def main() -> None:
             h.visible = T is not None and show_pose[name].value
             if T is not None:
                 h.position, h.wxyz = T[:3, 3], R_to_wxyz(T[:3, :3])
-        i = latest(run["q_t"], t)
-        if i >= 0:
+        i = max(latest(run["q_t"], t), 0)   # before the first joint_state (cameras start earlier): the first one
+        if len(run["q"]):
             robot.update_cfg(np.asarray(run["q"][i])[order])
         robot.show_visual = show_robot.value
         # text
         lines = [f"**{run['path'].stem}**", f"t = {t - cams['cam1']['times'][0]:.2f} s, cam1 frame {k1}"]
         if "cam2" in cams:
             lines[-1] += f", cam2 frame {nearest(cams['cam2']['times'], t)} ({1000 * (state['t_cam2'] - t):+.0f} ms)"
+        if run["policy"] is not None:
+            p0, p1 = run["policy"]
+            where = ("before the policy" if t < p0 else "after the policy" if t > p1 else
+                     f"policy running, {t - p0:.2f} s in")
+            lines.append(f"{where} (policy {p0 - cams['cam1']['times'][0]:.2f} - {p1 - cams['cam1']['times'][0]:.2f} s, "
+                         f"{run_dd.value.split(' | ')[-1]})")
         if row:
             lines.append(f"fusion weight w2 = {row['w2']}, valid = {row['valid']}")
             lines.append(f"cam1 fit: {fit_text(row['fit1'])}")
             lines.append(f"cam2 fit: {fit_text(row['fit2'])}")
             if row["cam1"] is not None and row["cam2"] is not None:
                 dp, da, what = relative(row["cam1"], row["cam2"])
-                flag = " **(beyond the fuser's 40 mm / 30 deg gate: cam2 is ignored or restarted)**" if (dp > 40 or da > 30) else ""
+                pc = run["cfg"].get("perception", {})
+                gmm, gdeg = float(pc.get("fuse_agree_mm", 20.0)), float(pc.get("fuse_agree_deg", 15.0))
+                flag = (f" **(beyond the fuser's {gmm:g} mm / {gdeg:g} deg agreement gate, before its learned "
+                        f"camera offset: not blended)**" if (dp > gmm or da > gdeg) else "")
                 lines.append(f"cam2 relative to cam1: {dp:.0f} mm, {da:.0f} deg, {what}{flag}")
         elif run["dbg"] is None:
             lines.append("no perception debug log found for this run (per-camera poses not shown)")
@@ -749,6 +844,63 @@ def main() -> None:
         info.content += "  \n(no later disagreement)"
 
     flip_b.on_click(next_flip)
+
+    # ---- runs, policy window, camera views
+    def step_run(d: int) -> None:
+        keys = list(labels)
+        run_dd.value = keys[(keys.index(run_dd.value) + d) % len(keys)]   # on_update loads it
+
+    prev_run.on_click(lambda _: step_run(-1))
+    next_run.on_click(lambda _: step_run(+1))
+
+    def jump_policy(end: bool) -> None:
+        run = state["run"]
+        if run is None or run["policy"] is None:
+            info.content += "  \n(no policy in this run)"
+            return
+        k_slider.value = nearest(run["cams"]["cam1"]["times"], run["policy"][1 if end else 0])
+
+    pol_start_b.on_click(lambda _: jump_policy(False))
+    pol_end_b.on_click(lambda _: jump_policy(True))
+
+    def set_frustums() -> None:
+        for c in ("cam1", "cam2"):
+            if f"frustum_{c}" in handles:   # the camera being looked through would cover the view
+                handles[f"frustum_{c}"].visible = show_frustums.value and state["through"] != c
+
+    def set_view(position, look_at, up, fov=None) -> None:
+        for client in server.get_clients().values():
+            with client.atomic():
+                if fov is not None:
+                    client.camera.fov = float(fov)
+                client.camera.up_direction = tuple(float(v) for v in up)
+                client.camera.position = tuple(float(v) for v in position)
+                client.camera.look_at = tuple(float(v) for v in look_at)
+
+    def look_through(c: str) -> None:
+        run = state["run"]
+        if run is None or c not in run["cams"]:
+            info.content += f"  \n(no {c} in this run)"
+            return
+        cam = run["cams"][c]
+        T = T_world_base @ cam["T_base_cam"]      # OpenCV camera: x right, y down, z forward
+        p, R = T[:3, 3], T[:3, :3]
+        state["through"] = c
+        set_frustums()
+        set_view(p, p + 0.6 * R[:, 2], -R[:, 1], fov=2 * np.arctan(cam["H"] / 2 / cam["K"][1, 1]))
+
+    def overview(_=None) -> None:
+        state["through"] = None
+        set_frustums()
+        to_world = lambda q: T_world_base[:3, :3] @ np.asarray(q, float) + T_world_base[:3, 3]
+        # from in front of the table, between the two cameras and higher, looking at the pad (base frame)
+        set_view(to_world([0.05, -1.45, 1.15]), to_world([0.0, -0.51, 0.33]), (0.0, 0.0, 1.0), fov=np.radians(55))
+
+    for c, b in look.items():
+        b.on_click(lambda _, c=c: look_through(c))
+    overview_b.on_click(overview)
+    show_frustums.on_update(lambda _: set_frustums())
+    server.on_client_connect(lambda client: overview() if state["through"] is None else look_through(state["through"]))
     select()
     print(f"[view_perception] http://localhost:{args.port}", flush=True)
     last = time.time()
