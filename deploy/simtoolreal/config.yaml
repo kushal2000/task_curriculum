@@ -242,6 +242,8 @@ perception:
   register_iters: 5         # FoundationPose refine iterations at the first frame (upstream default)
   track_iters: 2            # ... at every later frame (upstream default)
   parallel_track: true      # several objects: track them at once, one thread + CUDA stream each; false = one by one
+  async_cameras: true       # two cameras: each tracks on its own thread at its own rate, fused as results arrive;
+                            #   false = one loop, second camera tracked after the first
   image_hz: 10.0            # camera_image for the viewer (JPEG); 0 = off
   image_jpeg_quality: 80
   frame_stream: true        # also send every camera frame raw (camera_frame) for recorder.py record.camera
