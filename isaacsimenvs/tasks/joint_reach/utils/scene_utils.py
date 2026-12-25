@@ -20,8 +20,8 @@ OBJECT_PARK_POS = (0.0, -0.75, 0.1)
 
 
 def size_gpu_buffers(cfg) -> None:
-    """The cloth pool's per-env PhysX GPU buffers (tasks/cloth/physx_envs.py _size_gpu_buffers): Play's
-    fixed defaults do not start 24576 Flexiv + Wuji envs with self-collision on."""
+    """Per-env PhysX GPU buffers. Play's fixed defaults do not start 24576 Flexiv + Wuji envs with
+    self-collision on."""
     px, n_env = cfg.sim.physx, int(cfg.scene.num_envs)
     px.gpu_max_rigid_patch_count = max(int(px.gpu_max_rigid_patch_count), 48 * n_env)
     px.gpu_max_rigid_contact_count = max(int(px.gpu_max_rigid_contact_count), 256 * n_env)

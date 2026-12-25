@@ -2,11 +2,11 @@
 
 A deployment test task. The policy sees its joint state and a goal joint configuration and drives the
 robot there through the Play action pipeline (``play/utils/action_utils.py``), the same translation
-from action to joint target that the cloth policies use. On hardware, a policy that tracks goals as it
+from action to joint target that the Play policies use. On hardware, a policy that tracks goals as it
 does in sim shows the deploy loop (observation, action translation, drivers, timing) is right.
 
-The scene is Play's (robot, table, an object parked out of reach); the table is the cloth tasks'
-``table_fold_pool.urdf`` at the same height.
+The scene is Play's (robot, table, an object parked out of reach). The table is
+``assets/urdf/table_fold_pool.urdf`` (named after the fold task it was first made for) at the same height.
 """
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ class JointReachEnvCfg(PlayFlexivWujiHumanLikeEnvCfg):
     gain_dr: GainDRCfg = GainDRCfg()
     termination: TerminationCfg = TerminationCfg(max_consecutive_successes=0)
     episode_length_s: float = 20.0
-    # flat7DRABC's robot-side DR (A + B), none of the object terms. Gains are drawn by gain_dr.
+    # Robot-side DR (A + B), none of the object terms. Gains are drawn by gain_dr.
     domain_randomization: DomainRandomizationCfg = DomainRandomizationCfg(
         use_obs_delay=True,
         obs_delay_max=3,

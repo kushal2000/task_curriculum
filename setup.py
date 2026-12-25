@@ -21,10 +21,10 @@ setup(
     author="Kushal Kedia",
     author_email="kk837@cornell.edu",
     description=(
-        "Does curriculum learning beat from-scratch RL? Two difficulty-parameterised "
-        "Isaac Sim environments and the scaffolding to A/B it."
+        "Play (SimToolReal) training on the Flexiv + Wuji robot in Isaac Sim, and its "
+        "real-robot deployment."
     ),
-    keywords=["robotics", "rl", "curriculum", "isaac-sim", "manipulation"],
+    keywords=["robotics", "rl", "isaac-sim", "manipulation", "sim-to-real"],
     include_package_data=True,
     python_requires=">=3.10",
     install_requires=INSTALL_REQUIRES,

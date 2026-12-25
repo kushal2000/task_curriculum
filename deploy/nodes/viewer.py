@@ -7,10 +7,10 @@ Subscribes  joint_state  -> the robot, at its measured joint angles
             joint_target -> a green see-through robot at the policy's targets
             object_pose  -> the object mesh
             object_poses -> the other objects' meshes, each in its own colour (object.name a list)
-            object_points -> tracked points (a cloth): green seen, red not (an object without a mesh
+            object_points -> tracked points (a deformable object): green seen, red not (an object without a mesh
                             gets a small flat box for its object / goal poses)
             goal_pose    -> an orange see-through object mesh; its status line, if it has one; its
-                            object_kp / goal_kp, if it has them (rigid2deform): the 4 keypoints the policy
+                            object_kp / goal_kp, if it has them: the 4 keypoints the policy
                             observed (cyan) and their goals (orange), a line between each pair
             sim_object_pose -> a blue see-through object mesh: where the sim rollout had the object
                             (robot.mode=openloop)
@@ -50,7 +50,7 @@ def build_scene(server, spec, mesh_paths: list[Path]) -> dict:
     import trimesh
 
     def load_mesh(path):
-        """The mesh, or for an object without one (a cloth) a 4 x 4 x 0.2 cm box as a marker."""
+        """The mesh, or for an object without one (a deformable) a 4 x 4 x 0.2 cm box as a marker."""
         return trimesh.creation.box((0.04, 0.04, 0.002)) if path is None else trimesh.load(path, force="mesh")
     import yourdfpy
     from viser.extras import ViserUrdf

@@ -4,9 +4,9 @@ every DR term off). All poses in the env frame, quaternions wxyz.
     obs = build_obs(spec, model, q, dq, prev_targets, object_pos, object_quat,
                     goal_pos, goal_quat, object_scales)
 
-Play: the 4 keypoints are grasp-box corners placed at the object and goal poses. Other tasks pass
-keypoints=(object_kp, goal_kp) instead (rigid2deform/fold.py: the moving half's corners, and the same
-corners at the observed goal); goal_pos / goal_quat are then unused.
+Play: the 4 keypoints are grasp-box corners placed at the object and goal poses. A task whose keypoints
+are not a rigid box at a pose passes keypoints=(object_kp, goal_kp) instead; goal_pos / goal_quat are
+then unused.
 
     d = keypoint_distance(spec, obj_pos, obj_quat, goal_pos, goal_quat)   # Play's success distance, m
 
@@ -57,7 +57,7 @@ def keypoint_distance(spec: dict, obj_pos, obj_quat, goal_pos, goal_quat) -> flo
 def obs_fields(spec, model, q, dq, prev_targets, object_pos, object_quat, goal_pos, goal_quat,
                object_scales, keypoints=None) -> dict:
     """Each observation field by name (see the table above). keypoints: (object_kp, goal_kp), each
-    (4, 3), in place of the grasp-box corners (fold mode)."""
+    (4, 3), in place of the grasp-box corners."""
     lower, upper = spec["joint_lower"], spec["joint_upper"]
     palm_pos, palm_quat = palm_center(spec, model, q)
     if keypoints is None:

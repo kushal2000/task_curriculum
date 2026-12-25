@@ -36,7 +36,7 @@ perception.source=fake: a fixed pose (perception.fake_pose_base), no camera, to 
 
   Objects after the first: 15 cm further along base x each. An object whose perception
   (objects.<name>.perception) is not foundationpose is refused. A task that needs its objects placed
-  relative to each other has its own fake sender (deploy/rigid2deform/fake_perception.py).
+  relative to each other needs its own fake sender.
 """
 
 import json

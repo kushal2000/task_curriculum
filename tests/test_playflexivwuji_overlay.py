@@ -3,7 +3,7 @@
 The overlay loader reads one file with no inheritance, so the Flexiv task YAML is a full copy of
 Play's. The point of the Flexiv task is to train SimToolReal's recipe on a different robot; if a
 reward scale or reset range differed too, a gap between the two robots would no longer be about
-the robot. Same approach as test_playnewton_overlay.py.
+the robot.
 
 Kit-free by construction -- it reads YAML and nothing else.
 """

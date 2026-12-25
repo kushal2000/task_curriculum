@@ -7,7 +7,7 @@ tune them in ``viser_compare.py`` and paste the printed values back here.
 The Kuka iiwa14 + Sharpa model it is compared against, and the RL env's placement of robot and
 table, are mirrored as constants below so this script runs without Isaac Lab.
 
-Pure numpy + stdlib + yourdfpy, run with ``.venv_isaaclab3/bin/python``.
+Pure numpy + stdlib + yourdfpy, run with ``.venv_deploy/bin/python``.
 
     python scripts/flexiv_wuji/flexiv_wuji.py   # write COMPOSED_URDF and HUMAN_LIKE_URDF with MOUNT_*
 """

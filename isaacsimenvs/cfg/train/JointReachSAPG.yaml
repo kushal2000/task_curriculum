@@ -1,10 +1,10 @@
 # JointReachSAPG: the joint-reach deployment test policy, trained from scratch.
 #
-# ClothSAPG.yaml's network and learner unchanged (MLP [1024, 1024, 512, 512] + LSTM 1024, input
-# normalisation, 6 SAPG blocks, horizon 32, minibatch 24576), so the deploy code that runs this policy
-# runs flat7's. Rewards are not scaled down (scale_value 1.0); initial std 0.37 and a stronger
-# bounds loss, since this policy starts from scratch rather than from a trained prior. Single GPU;
-# the experiment recipe sets envs and block size.
+# Network and learner as the earlier Flexiv + Wuji SAPG policies (MLP [1024, 1024, 512, 512] + LSTM
+# 1024, input normalisation, 6 SAPG blocks, horizon 32, minibatch 24576), so the same deploy code
+# runs it. Rewards are not scaled down (scale_value 1.0); initial std 0.37 and a stronger bounds
+# loss, since this policy starts from scratch rather than from a trained prior. Single GPU; the
+# experiment recipe sets envs and block size.
 
 params:
   seed: 42

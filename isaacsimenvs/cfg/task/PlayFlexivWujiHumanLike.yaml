@@ -1,7 +1,7 @@
 # PlayFlexivWujiHumanLike — the Play task on a Flexiv Rizon 4s + left Wuji Hand 2 with human-like
 # joint limits (scripts/flexiv_wuji/flexiv_wuji.py HUMAN_LIKE_LIMITS_DEG).
 #
-# A FULL COPY of Play.yaml, for the reason PlayNewton.yaml gives: the overlay loader reads one file
+# A FULL COPY of Play.yaml, because the overlay loader reads one file
 # with no inheritance. `tests/test_playflexivwuji_overlay.py` asserts it agrees with Play.yaml on
 # every key outside the allowlist below.
 #

@@ -1,5 +1,5 @@
 # jointreach: the joint-reach deployment test policy on the Flexiv Rizon 4s + Wuji Hand 2 (human-like
-# limits), vendor MJCF hand gains with per-episode gain DR, flat7DRABC's robot-side DR (A + B).
+# limits), vendor MJCF hand gains with per-episode gain DR, robot-side DR (A + B).
 # 12288 envs: 24576 Flexiv + Wuji envs need ~90 GB of host RAM, more than bos14's nodes have free.
 # Trained from scratch (no --checkpoint): the observation is not the Play prior's.
 task: Isaacsimenvs-JointReachFlexivWujiHumanLike-Direct-v0

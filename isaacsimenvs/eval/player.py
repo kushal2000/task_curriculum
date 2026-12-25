@@ -37,8 +37,8 @@ POLICY_ACTION_DIM = 29
 # 50.0 is SAPG block 0 -- the block with the LARGEST entropy bonus (`a2c_common.py:342,351`:
 # embedding linspace(50, 0, num_blocks), intrinsic coef linspace(0.5, 0)). Block num_blocks-1 is
 # coefficient 0.0, trained on task reward alone. A finetuned checkpoint need not share the released
-# one's best block: in the prior-vs-scratch cloth runs every fold came from block 5 (0.0) while
-# blocks 0-4 folded ~0.1% of episodes, and evaluating at 50.0 measured the wrong policy. Pass
+# one's best block: in one set of finetuned runs every success came from block 5 (0.0) while
+# blocks 0-4 succeeded in ~0.1% of episodes, and evaluating at 50.0 measured the wrong policy. Pass
 # `expl_coef` explicitly for anything other than the released checkpoint.
 SAPG_EXPL_COEF = 50.0
 

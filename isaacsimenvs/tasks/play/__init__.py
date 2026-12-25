@@ -33,10 +33,8 @@ def __getattr__(name: str):
 
     ``gym.register`` below takes *entry-point strings*, so registration never needed the classes
     imported -- but importing them here pulled ``isaaclab.envs`` into every ``import
-    isaacsimenvs``, and through it the Kit-backed PhysX stack. The Newton backend runs kit-less,
-    where that import chain is not merely slow but unavailable, so a process that only wants the
-    task ids must be able to get them without it. Deferring also keeps ``check_registration.py``
-    and the Kit-free tests from booting Isaac.
+    isaacsimenvs``, and through it the Kit-backed PhysX stack. Deferring keeps a process that only
+    wants the task ids, and the Kit-free tests, from booting Isaac.
     """
     if name == "PlayEnv":
         from .play_env import PlayEnv

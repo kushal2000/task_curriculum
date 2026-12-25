@@ -10,8 +10,8 @@ Each part is its own process (a "node"). They talk over ZMQ on one machine: ever
 its own port, and any number of processes can subscribe. Every pose on the bus is in the robot base
 frame. The topics and their fields are listed in [deploy/utils/link.py](../utils/link.py).
 
-The nodes other than the policy are shared with the other deploy tasks (`deploy/rigid2deform/`):
-they live in `deploy/nodes/`, the code every task uses in `deploy/utils/`. This folder has Play's
+The nodes other than the policy are shared with the other deploy tasks. They live in `deploy/nodes/`,
+and the code every task uses is in `deploy/utils/`. This folder has Play's
 own parts: `run.py`, `policy.py`, `goals.py`, `config.yaml`, the spec, the eraser, the checks.
 
 ```

@@ -567,7 +567,7 @@ class PlayEnvCfg(DirectRLEnvCfg):
     # must be its URDF. PlayEnv sets action_space (and the obs sizes) from it.
     robot: str = "kuka_sharpa"
     # Robot self-collision, minus robots.RobotSpec.self_collision_filter: SimToolReal's Isaac Gym
-    # setup. Off here, where this port has always run (docs/phase1_baseline.md), so the Kuka eval
+    # setup. Off here, where this port has always run, so the Kuka eval
     # and the tasks built on Play are unchanged; the tasks that train from scratch turn it on.
     robot_self_collision: bool = False
 

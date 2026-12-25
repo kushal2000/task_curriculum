@@ -1,7 +1,6 @@
 """Build a spec json (the training env's facts the deploy code reads) from a training branch, read
-straight from git with no Isaac Sim. The tasks' exporters (simtoolreal/checks/export_spec.py,
-rigid2deform/checks/export_fold_spec.py) choose the branch, the task and the frames, and call
-spec_fields; this has what they share.
+straight from git with no Isaac Sim. A task's exporter (e.g. simtoolreal/checks/export_spec.py)
+chooses the branch, the task and the frames, and calls spec_fields; this has what they share.
 
     git_show(ref, path)          a file of the branch, as text
     spec_fields(ref, commit, task, robot_name, robot_spec, env_cfg, robot_root_pos=..., table_pos_env=...,
@@ -59,7 +58,7 @@ def cfg_default(ref: str, path: str, field: str):
 
 def section_get(ref: str, section: dict, key: str):
     """section[key], or play_env_cfg.py's default when the task YAML leaves it out (None: neither
-    has it -- a Play goal-sampling field the fold task does not use)."""
+    has it -- a Play goal-sampling field another task does not use)."""
     return section[key] if key in section else cfg_default(ref, PLAY_ENV_CFG_PY, key)
 
 

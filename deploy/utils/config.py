@@ -1,10 +1,10 @@
 """Read a task's config.yaml and apply command-line overrides.
 
-Each task folder has one complete config (deploy/simtoolreal/config.yaml, deploy/rigid2deform/config.yaml).
+Each task folder has one complete config (e.g. deploy/simtoolreal/config.yaml).
 A task's run.py loads its own; the shared nodes (deploy/nodes/) are told which one with config=<path>
 (run.py passes it on when it starts them):
 
-    python deploy/nodes/perception.py config=deploy/rigid2deform/config.yaml perception.source=fake
+    python deploy/nodes/perception.py config=deploy/simtoolreal/config.yaml perception.source=fake
 
 Each other override must name a key that already exists in that config, so a typo stops the run
 instead of being silently ignored. The loaded config carries its own path as `config` (repo-relative),
@@ -70,7 +70,7 @@ def object_names(cfg: DictConfig) -> list[str]:
 
 def object_meshes(cfg: DictConfig, allow_missing: bool = False) -> list[Path | None]:
     """The mesh of each object in object.name, in its order. allow_missing: None for an object without
-    one (a cloth), else an error."""
+    one (a deformable), else an error."""
     names = object_names(cfg)
     missing = [n for n in names if cfg.objects[n].get("mesh") is None]
     if missing and not allow_missing:

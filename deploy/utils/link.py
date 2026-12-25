@@ -9,9 +9,9 @@ Every message has seq (counts up from 0, the sender counts) and t (time.time(), 
 | object_pose  | perception.py               | object_pose_port   | pos (3), quat_wxyz (4); t = camera frame time  |
 | object_poses | perception.py, with a list  | object_pose_port   | names (N), pos (N, 3), quat_wxyz (N, 4): every |
 |              | in object.name              |                    | tracked object, [0] = object_pose's            |
-| object_points| rigid2deform/cloth_        | object_pose_port   | mode, sigma, unit (N, 3) sheet units, pos (N,3)|
-|              | tracker.py (cloth)          |                    | visible (N), uv (N, 2), size_measured; t =     |
-|              |                             |                    | camera frame time (sheets/cloth_points.py)     |
+| object_points| a point tracker (none now; | object_pose_port   | mode, sigma, unit (N, 3) sheet units, pos (N,3)|
+|              | was the cloth task's)       |                    | visible (N), uv (N, 2), size_measured; t =     |
+|              |                             |                    | camera frame time                              |
 | camera_image | perception.py (camera)      | object_pose_port   | jpeg (base64 text), image_hz; for the viewer   |
 | camera_frame | perception.py (camera)      | camera_frame_port  | every camera frame, raw RGB (binary, see        |
 |              |                             |                    | send_frame); width, height; for the recorder   |
@@ -24,8 +24,8 @@ Every message has seq (counts up from 0, the sender counts) and t (time.time(), 
 | goal_pose    | policy.py; robot.py         | policy_port        | pos (3), quat_wxyz (4), goal_index; t = sent   |
 |              | (openloop: the sim's goal)  |                    | status (optional): a markdown line the viewer  |
 |              |                             |                    | shows in place of its keypoint distance        |
-|              |                             |                    | object_kp, goal_kp (4, 3) (optional, rigid2-  |
-|              |                             |                    | deform): the observed keypoints and their goals|
+|              |                             |                    | object_kp, goal_kp (4, 3) (optional): the     |
+|              |                             |                    | observed keypoints and their goals            |
 | sim_object_  | robot.py (openloop)         | policy_port        | pos (3), quat_wxyz (4): where the sim rollout  |
 | pose         |                             |                    | had the object at this step; t = sent          |
 

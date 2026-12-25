@@ -1,9 +1,7 @@
-"""Settings that define the comparison protocol, applied identically on every backend.
+"""Settings that define the evaluation protocol.
 
 These are not task configuration and not tuning. Each one removes a source of variation that
-would otherwise make two backends' numbers incomparable, so they live in one module that both the
-PhysX and Newton runs import -- rather than being re-implemented per backend, which is how a
-protocol difference creeps in between two experiments.
+would otherwise make two runs' numbers incomparable, so every eval and check imports them from here.
 """
 
 from __future__ import annotations
@@ -53,59 +51,13 @@ def disable_randomization(cfg) -> None:
     )
 
 
-#: Set when :func:`use_single_object_variant` has been requested, so a backend that patches
-#: ``build_rigid_object_cfg`` during construction can re-apply the wrapper on top of its own.
-_SINGLE_VARIANT_REQUESTED = False
-
-
-def single_variant_requested() -> bool:
-    return _SINGLE_VARIANT_REQUESTED
-
-
-def reapply_single_variant_if_requested() -> None:
-    """Re-wrap ``build_rigid_object_cfg`` after a backend has installed its own patches.
-
-    Ordering trap, and a silent one. :func:`use_single_object_variant` wraps whatever
-    ``build_rigid_object_cfg`` is current, but the Newton backend's ``install_multi_asset``
-    *replaces* that function during env construction -- which happens after the harness has
-    already applied the wrapper. The wrapper is discarded, every env gets its own variant again,
-    and the only symptom is ``SolverMuJoCo requires homogeneous worlds`` from deep inside the
-    solver, which reads like a limitation rather than a lost patch.
-
-    Calling this at the end of the backend's patch installation composes the two correctly.
-    """
-    if _SINGLE_VARIANT_REQUESTED:
-        _wrap_build_rigid_object_cfg()
-
-
 def use_single_object_variant() -> None:
     """Give every environment the same object, by truncating the spawn list to its first entry.
 
-    Two distinct reasons to want this, and they are worth keeping separate:
-
-    * **As a control.** It removes object diversity as a variable, so a difference between two
-      stacks cannot be explained by them manipulating different tools.
-    * **As a requirement.** ``SolverMuJoCo`` rejects worlds whose collision shapes differ in
-      *type*, and the procedural tools mix boxes and capsules -- even a single ``handle_head``
-      request emits both a handle-only variant (capsule) and a handle+head one (capsule + box).
-      So without this, Newton cannot construct the scene at all::
-
-          ValueError: SolverMuJoCo requires homogeneous worlds. Shape types mismatch at
-          position 36: world 0 has type 4, but other worlds have types [7, 4, 7].
-
-      The alternative -- ``meshify``, which makes every collider a convex mesh and so uniform in
-      type -- does let Newton run the full pool, but it changes the geometry both backends see
-      and therefore adds a confound to the very comparison being made.
-
-    Wraps whichever ``build_rigid_object_cfg`` is currently installed, so it composes with the
-    Newton multi-asset patch rather than replacing it. Idempotent.
-
-    Applied to the *shared* ``scene_utils``, so both backends get an identical object. On a
-    backend that re-patches ``build_rigid_object_cfg`` during construction, the wrapper is
-    re-applied afterwards -- see :func:`reapply_single_variant_if_requested`.
+    It removes object diversity as a variable, so a difference between two runs cannot be explained
+    by them manipulating different tools. Wraps whichever ``build_rigid_object_cfg`` is currently
+    installed, on the shared ``scene_utils``. Idempotent.
     """
-    global _SINGLE_VARIANT_REQUESTED
-    _SINGLE_VARIANT_REQUESTED = True
     _wrap_build_rigid_object_cfg()
 
 

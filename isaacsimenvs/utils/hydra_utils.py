@@ -6,8 +6,8 @@ composition pattern — a task YAML file sits between the configclass defaults
 and the Hydra CLI — so this decorator adds that middle layer.
 
 Precedence (lowest → highest):
-    1. CartpoleEnvCfg() defaults (Python)
-    2. cfg/task/Cartpole.yaml overlay (file — optional, via new gym kwarg
+    1. PlayEnvCfg() defaults (Python)
+    2. cfg/task/Play.yaml overlay (file — optional, via new gym kwarg
        `env_cfg_yaml_entry_point`)
     3. cfg/experiment/<name>.yaml (optional, `train.py --experiment <name>`): one run recipe's
        `env:` and `agent:` overrides, so the recipe lives in the repo rather than in a launcher
@@ -67,7 +67,7 @@ def hydra_task_config_with_yaml(
     overlay on top of the configclass defaults before Hydra CLI merging.
 
     Args:
-        task_name: Gym task id (e.g. ``"Isaacsimenvs-Cartpole-Direct-v0"``). A colon-separated
+        task_name: Gym task id (e.g. ``"Isaacsimenvs-Play-Direct-v0"``). A colon-separated
             prefix is stripped to match Isaac Lab's convention.
         agent_cfg_entry_point: Key in ``gym.register(..., kwargs=...)`` whose value
             is the agent (rl_games) config entry point. Typically
