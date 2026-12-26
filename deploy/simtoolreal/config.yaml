@@ -242,8 +242,17 @@ perception:
   register_iters: 5         # FoundationPose refine iterations at the first frame (upstream default)
   track_iters: 2            # ... at every later frame (upstream default)
   parallel_track: true      # several objects: track them at once, one thread + CUDA stream each; false = one by one
-  async_cameras: true       # two cameras: each tracks on its own thread at its own rate, fused as results arrive;
-                            #   false = one loop, second camera tracked after the first
+  async_cameras: true       # two cameras: each tracks on its own thread at its own rate, and every pose goes into a
+                            #   Kalman filter (deploy/perception/pose_filter.py) as it arrives; false = one loop, second
+                            #   camera tracked after the first, fused by SymFuser (the fuse_* keys above, flip_check)
+  camera_workers: process   # async_cameras: each camera's FoundationPose in its own process; thread = threads of one
+                            #   process (two FoundationPose trackers on threads hang or crash with torch 2.0.0)
+  filter_sigma_mm: 5.0      # async_cameras filter: a camera pose's position noise ...
+  filter_sigma_deg: 3.0     # ... and rotation noise (both grown as the depth fit quality drops)
+  filter_q_acc: 2.0         # white acceleration noise (m^2/s^3): higher follows sudden moves faster but jitters more
+  filter_q_angacc: 100.0    # white angular acceleration noise (rad^2/s^3), the same for rotation
+  filter_gate_mm: 30.0      # a pose further than this from the prediction (plus 3 sigma) is not used ...
+  filter_gate_deg: 45.0     # ... or turned further than this (capped below half the angle between symmetric copies)
   image_hz: 10.0            # camera_image for the viewer (JPEG); 0 = off
   image_jpeg_quality: 80
   frame_stream: true        # also send every camera frame raw (camera_frame) for recorder.py record.camera
