@@ -19,8 +19,8 @@ environment on the robot PC (needs its GPU), from the repo root:
      GPU through an MPS daemon this node starts for itself and stops at the end (start_mps), so their GPU work
      overlaps. The main process waits until both cameras have a new pose and fuses the pair (SymFuser,
      deploy/perception/fusion.py: blended when they agree, the passing one when the other fails its fit check); a camera
-     that sent nothing for pair_stale_s counts as failed and the other goes on alone. The status line prints each
-     camera's rate and stage times, the pair rate and the fusion's counts.
+     that sent nothing for pair_stale_s is late and the other goes on alone if its pose is good enough. The status line
+     prints each camera's rate and stage times, the pair rate and the fusion's counts.
   Symmetry (deploy/perception). At startup each object's symmetry groups come from its mesh and texture
      (which turns leave its shape the same, and which also leave its colours the same). Two cameras: the fused pose stays
      on the shape copy the first camera registered, whatever its colours. One camera: perception.flip_check, a colour
@@ -179,7 +179,8 @@ def _track_camera(cfg, pub, cleanup: list) -> None:
                                    tol_m=float(p.get("fit_tol_mm", 10.0)) * 1e-3,
                                    min_inlier=float(p.get("fit_min_inlier", 0.30)),
                                    max_bg=float(p.get("fit_max_bg", 0.30)),
-                                   min_vis_inlier=float(p.get("fit_min_vis_inlier", 0.55)))
+                                   min_vis_inlier=float(p.get("fit_min_vis_inlier", 0.55)),
+                                   max_buried=float(p.get("fit_max_buried_mm", 12.0)) * 1e-3)
                    if use_fit else None)
     auto_reg = bool(p.get("auto_register", False))
     auto_rereg = bool(p.get("auto_reregister", True)) and use_fit
@@ -299,7 +300,9 @@ def _track_camera(cfg, pub, cleanup: list) -> None:
         from deploy.perception.fusion import SymFuser
         fusers = [SymFuser(sym.shape, sigma_mm=float(p.get("fuse_sigma_mm", 3.0)),
                            agree_mm=float(p.get("fuse_agree_mm", 20.0)), agree_deg=float(p.get("fuse_agree_deg", 15.0)),
-                           lost_s=float(p.get("fuse_lost_s", 0.3)), both_s=float(p.get("fuse_both_s", 0.1)))
+                           lost_s=float(p.get("fuse_lost_s", 0.3)), both_s=float(p.get("fuse_both_s", 0.1)),
+                           late_s=float(p.get("pair_late_s", 0.1)), better_ratio=float(p.get("fuse_better_ratio", 4.0)),
+                           better_min=float(p.get("fuse_better_min", 0.1)))
                   for sym in syms]
         for f, T in zip(fusers, last_good):
             f.reset(T, 0)   # the first camera's registered pose: the copy it is on is the one published from here on
@@ -814,8 +817,9 @@ def fuse_two_cameras(p, pub, names, workers, wake, fusers, t_start: float, auto_
     Ctrl-C.
 
     When. A fusion waits until both cameras have a new result since the last one, and takes the newest of each. A camera
-    whose last result was captured more than pair_stale_s before the other's new one counts as failed, and the other is
-    fused alone. Results tracked before a restart are not used (CameraProcess.fresh).
+    whose last result was captured more than pair_stale_s before the other's new one is late, and after pair_late_s it
+    counts as failed: the other is fused without it (SymFuser's rule 5). Results tracked before a restart are not
+    used (CameraProcess.fresh).
     After. A camera SymFuser reports lost restarts from the fused pose. When both have failed, both re-register: the
     first result that passes the fit check is taken (on the same symmetric copy) and the other camera restarts from it.
     Publish. A valid pose at the pair's newest capture time. While both fail, or neither sends anything (they are
@@ -892,6 +896,7 @@ def fuse_two_cameras(p, pub, names, workers, wake, fusers, t_start: float, auto_
         t0 = time.perf_counter()
         stages.start()
         A, B = res
+        silent = tuple(t_cam - x for x in last_t)   # since each camera's last result, before this one
         for c, r in enumerate(res):
             if r is not None:
                 used[c], last_t[c] = r.seq, r.t
@@ -901,7 +906,7 @@ def fuse_two_cameras(p, pub, names, workers, wake, fusers, t_start: float, auto_
         for i in range(n_obj):
             T_fused[i], lost, valid[i] = fusers[i].fuse(
                 *(r.T_base[i] if r is not None else None for r in res),
-                *(r.fit[i] if r is not None and r.fit is not None else None for r in res), t_new)
+                *(r.fit[i] if r is not None and r.fit is not None else None for r in res), t_new, silent)
             if valid[i]:
                 last_valid_t[i] = max(last_valid_t[i], t_new)
             if lost in (0, 1):
@@ -922,7 +927,7 @@ def fuse_two_cameras(p, pub, names, workers, wake, fusers, t_start: float, auto_
             debug.put({"t": A.t if A is not None else t_new, "t2": B.t if B is not None else None,
                        "ms": dict(stages.cur), "base1": A.T_base if A is not None else None,
                        "base2": B.T_base if B is not None else None, "fused": list(T_fused),
-                       "w2": [f.w2 for f in fusers], "fit1": A.fit if A is not None else None,
+                       "w2": [f.w2 for f in fusers], "why": [f.why for f in fusers], "fit1": A.fit if A is not None else None,
                        "fit2": B.fit if B is not None else None, "valid": valid,
                        "cam1": (A.rgb, workers[0].K, A.T_cam,
                                 [inv[0] @ T if ok else None for T, ok in zip(T_fused, valid)]) if A is not None else None,
@@ -1048,13 +1053,16 @@ class DebugRecorder:
                                                  ("fused", item["fused"]))}
                 w2 = item["w2"][i] if item.get("w2") else None   # the second camera's weight, None: not weighed
                 o["w2"] = None if w2 is None else round(float(w2), 3)
+                if item.get("why") is not None:   # how the fusion chose the pose (fusion.WHY)
+                    o["why"] = item["why"][i]
                 if item.get("valid") is not None:
                     o["valid"] = bool(item["valid"][i])
                 for fk, fkey in (("fit1", "fit1"), ("fit2", "fit2")):
                     if item.get(fkey) is not None:
                         f = item[fkey][i]
                         o[fk] = {"ok": bool(f["ok"]), "inlier": round(float(f["inlier"]), 3),
-                                 "occ": round(float(f["occ"]), 3), "bg": round(float(f["bg"]), 3)}
+                                 "occ": round(float(f["occ"]), 3), "bg": round(float(f["bg"]), 3),
+                                 "buried": bool(f.get("buried", False))}
                 row["objects"][name] = o
             self.log.write(json.dumps(row) + "\n")
             for cam in ("cam1", "cam2"):
@@ -1099,11 +1107,14 @@ class DepthFitChecker:
       - inlier: |z_obs - z_rend| <= tol_m (surface agrees with mesh)
       - occ:    z_obs < z_rend - tol_m    (closer object, e.g. hand occluding view)
       - bg:     z_obs > z_rend + tol_m    (empty space behind mesh -> tracker drifted off object!)
-    Also rejects poses whose mesh centroid falls outside generous workspace bounds."""
+    Also rejects poses whose mesh centroid falls outside generous workspace bounds, and buried ones: a corner of the
+    mesh's box more than max_buried below the pad's top (or the table's, off the pad). The depth alone can pass those:
+    the part inside the pad counts as hidden behind something closer."""
 
     def __init__(self, mesh_paths: list[Path], pad_center=(0.018, -0.512), pad_size=(0.57, 0.39),
                  pad_z: float = 0.327, tol_m: float = 0.010, min_inlier: float = 0.30,
-                 max_bg: float = 0.30, min_vis_inlier: float = 0.55) -> None:
+                 max_bg: float = 0.30, min_vis_inlier: float = 0.55,
+                 max_buried: float = 0.012, table_z: float = 0.291) -> None:
         import trimesh
         self.pad_center = (float(pad_center[0]), float(pad_center[1]))
         self.pad_half = (float(pad_size[0]) / 2.0 + 0.14, float(pad_size[1]) / 2.0 + 0.14)
@@ -1112,8 +1123,19 @@ class DepthFitChecker:
         self.min_inlier = float(min_inlier)
         self.max_bg = float(max_bg)
         self.min_vis_inlier = float(min_vis_inlier)
-        self.centroids = [np.asarray(trimesh.load(m, force="mesh").bounds.mean(axis=0), dtype=float)
-                          for m in mesh_paths]
+        bounds = [np.asarray(trimesh.load(m, force="mesh").bounds, dtype=float) for m in mesh_paths]
+        self.centroids = [b.mean(axis=0) for b in bounds]
+        self.corners = [np.array([[x, y, z] for x in b[:, 0] for y in b[:, 1] for z in b[:, 2]]) for b in bounds]
+        # the pad 1 cm in from its edges: a corner beside the pad may go down to the table
+        self.pad_in = (float(pad_size[0]) / 2.0 - 0.01, float(pad_size[1]) / 2.0 - 0.01)
+        self.pad_z, self.table_z, self.max_buried = float(pad_z), float(table_z), float(max_buried)
+
+    def buried(self, i: int, T_base_obj: np.ndarray) -> bool:
+        """Is object i at T_base_obj inside the pad or the table?"""
+        c = self.corners[i] @ T_base_obj[:3, :3].T + T_base_obj[:3, 3]
+        on_pad = ((np.abs(c[:, 0] - self.pad_center[0]) <= self.pad_in[0])
+                  & (np.abs(c[:, 1] - self.pad_center[1]) <= self.pad_in[1]))
+        return bool(np.any(c[:, 2] < np.where(on_pad, self.pad_z, self.table_z) - self.max_buried))
 
     def check(self, i: int, est, T_cam_obj: np.ndarray, T_base_obj: np.ndarray,
               depth: np.ndarray, K: np.ndarray) -> dict:
@@ -1156,12 +1178,14 @@ class DepthFitChecker:
         vis_inlier = n_in / max(n_in + n_bg, 1)
         occ = n_occ / n_val
         bg = n_bg / n_val
-        ok = (inlier >= self.min_inlier) and (bg <= self.max_bg) and (vis_inlier >= self.min_vis_inlier)
+        buried = self.buried(i, T_base_obj)
+        ok = ((inlier >= self.min_inlier) and (bg <= self.max_bg) and (vis_inlier >= self.min_vis_inlier)
+              and not buried)
         in_norm = max(0.0, (inlier - self.min_inlier) / max(1.0 - self.min_inlier, 1e-6))
         bg_norm = max(0.0, 1.0 - bg / max(self.max_bg, 1e-6))
         quality = (in_norm ** 2) * bg_norm if ok else 0.0
         return {"ok": ok, "quality": float(quality), "inlier": float(inlier), "vis_inlier": float(vis_inlier),
-                "occ": float(occ), "bg": float(bg), "n_rend": n_rend, "in_bounds": True}
+                "occ": float(occ), "bg": float(bg), "n_rend": n_rend, "in_bounds": True, "buried": buried}
 
 
 class PadObjectDetector:

@@ -218,11 +218,15 @@ perception:
                             #   agrees with left_camera_nov7 within 7.1 mm / 2.9 deg (vs 17.0 mm / 3.8 deg for nov14).
                             #   Set null to revert to single-camera (left only).
   pair_stale_s: 0.035       # two cameras: a fusion waits for a new pose from both; one that sent nothing for this long
-                            #   counts as failed and the other goes on alone (a camera frame is 0.017 s)
+                            #   is late (a camera frame is 0.017 s) and the other goes on alone, if its fit quality is
+                            #   at least fuse_better_min or it agrees with the last pose; else the last pose is held ...
+  pair_late_s: 0.1          # ... until this long, when the silent camera counts as failed
   fuse_sigma_mm: 3.0        # each camera weighted quality / (sigma^2 + its own recent jitter^2), compared up to the
                             #   mesh's shape symmetries, so the published pose never switches between look-alike copies
   fuse_agree_mm: 20.0       # the cameras agree when within this distance (after the learned offset) ...
-  fuse_agree_deg: 15.0      # ... and this angle. Otherwise the camera nearer the last fused pose is published
+  fuse_agree_deg: 15.0      # ... and this angle. Otherwise one of them is published:
+  fuse_better_ratio: 4.0    #   the one whose fit quality (0..1) is this many times the other's ...
+  fuse_better_min: 0.1      #   ... and at least this; with no such clear winner, the one nearer the last fused pose
   fuse_lost_s: 0.3          # a camera failing, or disagreeing and not taken, for this long: restarted from the fused pose
   fuse_both_s: 0.1          # both cameras failing the fit check for this long: re-register
   fuse_lost_frames: 10      # one camera only: failing this many frames in a row: re-register
@@ -238,6 +242,7 @@ perception:
   fit_min_inlier: 0.30      # min fraction of rendered pixels matching observed depth (rejects heavy occlusion / loss)
   fit_max_bg: 0.30          # max fraction of rendered pixels seeing empty background behind mesh (rejects drift)
   fit_min_vis_inlier: 0.55  # min inlier fraction among unoccluded pixels (n_in / (n_in + n_bg))
+  fit_max_buried_mm: 12.0   # a pose with a corner deeper than this in the foam pad (or the table beside it) fails the check
   auto_register: true       # true: try depth-based mask at startup before falling back to manual 4-corner click
   auto_reregister: true     # true: automatically re-register from pad depth mask (no click) when tracking is lost
   reregister_period_s: 0.4  # throttle between automatic re-registration attempts while lost

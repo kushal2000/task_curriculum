@@ -12,8 +12,12 @@ the newest capture time of the two.
      corrected ones do not.
   3. Both pass the fit check and agree within agree_mm / agree_deg: blend, each weighted
      quality / (sigma^2 + its own recent jitter^2). w2 is the second camera's share.
-  4. Both pass but disagree: never blend, take the camera closer to the last fused pose.
+  4. Both pass but disagree: never blend. A camera whose fit quality is at least better_min and better_ratio times the
+     other's is taken; with no such clear winner, the one closer to the last fused pose.
   5. One passes: that one alone.
+     A camera that sent nothing for less than late_s is late, not failed: the other is taken alone only if its quality is
+     at least better_min or its pose agrees with the last fused one. Otherwise the last pose is held (valid False)
+     until the late one is back or late_s is over. A late camera is not on its way to 'lost', and this hold not to 'both'.
   6. Neither passes: hold the last pose, valid False, and 'both' once that has lasted both_s (re-registration).
 A camera that has been failing (5) or the one not taken (4) for lost_s is reported lost (restart it from cam_pose),
 and again every lost_s while that goes on. Its clock stops when it is taken alone or agrees with the other.
@@ -40,14 +44,21 @@ def _quat_wxyz(R: np.ndarray) -> np.ndarray:
     return np.array([w, x, y, z])
 
 
+#: How a fusion chose its pose: blended; disagreeing, the clearly better fit / the one nearer the last pose; one camera
+#: alone (the other failed / is late); held because one is late and the other not good enough / because none passes.
+WHY = ("blend", "better", "nearest", "alone", "alone_late", "late_hold", "hold")
+
+
 class SymFuser:
     def __init__(self, group: list, sigma_mm: float = 3.0, agree_mm: float = 20.0, agree_deg: float = 15.0,
-                 lost_s: float = 0.3, both_s: float = 0.1, offset_rate: float = 0.01, off_learn_mm: float = 10.0,
+                 lost_s: float = 0.3, both_s: float = 0.1, late_s: float = 0.1,
+                 better_ratio: float = 4.0, better_min: float = 0.1, offset_rate: float = 0.01, off_learn_mm: float = 10.0,
                  off_learn_deg: float = 5.0, off_learn_n: int = 5, off_cap_mm: float = 15.0, off_cap_deg: float = 5.0,
                  off_drop_n: int = 5) -> None:
         self.G = group
         self.sigma, self.agree_mm, self.agree_deg, self.rate = sigma_mm, agree_mm, agree_deg, offset_rate
-        self.lost_s, self.both_s = lost_s, both_s
+        self.lost_s, self.both_s, self.late_s = lost_s, both_s, late_s
+        self.better_ratio, self.better_min = better_ratio, better_min
         self.ol_mm, self.ol_deg, self.ol_n = off_learn_mm, off_learn_deg, off_learn_n
         self.oc_mm, self.oc_deg, self.od_n = off_cap_mm, off_cap_deg, off_drop_n
         self.F = None                      # the last fused pose (first camera's frame)
@@ -58,7 +69,8 @@ class SymFuser:
         self.bad_since = [None, None]      # per camera: since when it has been failing or not taken
         self.both_since = None             # since when both have been failing
         self.w2 = None                     # the second camera's weight on the last frame (None: not blended)
-        self.stats = {"blend": 0, "pick": 0, "single": 0, "hold": 0, "restart": [0, 0], "offset_drop": 0}
+        self.why = None                    # how the last fuse chose its pose: one of WHY
+        self._zero_stats()
 
     def _canon(self, T: np.ndarray, R_ref: np.ndarray) -> np.ndarray:
         return canon(T, R_ref, self.G)
@@ -109,13 +121,26 @@ class SymFuser:
         self.stats["restart"][cam] += 1
         return cam
 
+    def _zero_stats(self) -> None:
+        self.stats = {**dict.fromkeys(WHY, 0), "restart": [0, 0], "offset_drop": 0}
+
+    def _chose(self, why: str) -> None:
+        self.why = why
+        self.stats[why] += 1
+
     def _far(self, T: np.ndarray) -> float:
         """How far T is from the last fused pose, in units of the agreement thresholds."""
         dp, da = dist(T, self.F)
         return float(np.hypot(dp / self.agree_mm, da / self.agree_deg))
 
-    def fuse(self, A: np.ndarray | None, B_raw: np.ndarray | None, fitA: dict | None, fitB: dict | None, t: float):
-        """-> (fused T_base_obj, lost: None | 0 | 1 | 'both', valid). reset() must have been called once."""
+    def _near(self, T: np.ndarray) -> bool:
+        dp, da = dist(T, self.F)
+        return dp <= self.agree_mm and da <= self.agree_deg
+
+    def fuse(self, A: np.ndarray | None, B_raw: np.ndarray | None, fitA: dict | None, fitB: dict | None, t: float,
+             silent: tuple = (np.inf, np.inf)):
+        """-> (fused T_base_obj, lost: None | 0 | 1 | 'both', valid). reset() must have been called once.
+        silent: for how long each camera has sent nothing (s); only used for one whose pose is None."""
         okA = A is not None and (fitA is None or bool(fitA["ok"]))
         okB = B_raw is not None and (fitB is None or bool(fitB["ok"]))
         qA = 1.0 if fitA is None else float(fitA["quality"])
@@ -147,17 +172,28 @@ class SymFuser:
             if T is not None and self.prev[k] is not None:
                 self.jit[k] = 0.7 * self.jit[k] + 0.3 * np.hypot(*dist(T, self.prev[k]))
             self.prev[k] = T
+        late = [T is None and x < self.late_s for T, x in zip((A, B), silent)]
+        if late[0] or late[1]:
+            k = 1 if late[0] else 0                         # the camera that did send
+            T, ok, q = ((A, okA, qA), (B, okB, qB))[k]
+            if ok and (q >= self.better_min or self._near(T)):
+                self.both_since, self.bad_since[k] = None, None
+                self.F, self.w2 = T, float(k)
+                self._chose("alone_late")
+                return self.F, None, True
+            self._chose("late_hold")
+            return self.F, None, False
         if not okA and not okB:
             if self.both_since is None:
                 self.both_since = t
-            self.stats["hold"] += 1
+            self._chose("hold")
             return self.F, ("both" if t - self.both_since >= self.both_s else None), False
         self.both_since = None
         if okA != okB:
             good = 0 if okA else 1
             self.bad_since[good] = None
             self.F, self.w2 = (A, 0.0) if okA else (B, 1.0)
-            self.stats["single"] += 1
+            self._chose("alone")
             return self.F, self._bad(1 - good, t), True
         dp, da = dist(A, B)
         if dp <= self.agree_mm and da <= self.agree_deg:
@@ -179,23 +215,26 @@ class SymFuser:
                 self.off_R = self.off_R @ Rotation.from_rotvec(self.rate * step).as_matrix()
                 self._cap_offset()
             self.F, self.w2 = F, float(w[1])
-            self.stats["blend"] += 1
+            self._chose("blend")
             return F, None, True
-        win = 0 if self._far(A) <= self._far(B) else 1      # disagree: never blend, take the one nearer the last pose
+        win = 0 if qA >= qB else 1                          # disagree: never blend, take the clearly better fit ...
+        better = max(qA, qB) >= self.better_min and max(qA, qB) >= self.better_ratio * min(qA, qB)
+        if not better:                                      # ... or else the one nearer the last pose
+            win = 0 if self._far(A) <= self._far(B) else 1
         self.F, self.w2 = (A, 0.0) if win == 0 else (B, 1.0)
-        self.stats["pick"] += 1
+        self._chose("better" if better else "nearest")
         return self.F, self._bad(1 - win, t), True
 
     def report(self) -> str:
         """One line of counts since the last report (then reset)."""
         s = self.stats
-        n = s["blend"] + s["pick"] + s["single"] + s["hold"]
-        if not n:
+        if not sum(s[w] for w in WHY):
             return ""
         off = ("none" if self.off_t is None else
                f"{1000 * np.linalg.norm(self.off_t):.1f} mm / {np.degrees(Rotation.from_matrix(self.off_R).magnitude()):.1f} deg")
-        msg = (f"fusions: blended {s['blend']}, picked one (disagree) {s['pick']}, one passing {s['single']}, "
-               f"held {s['hold']}; offset {off}; restarts first {s['restart'][0]}, second {s['restart'][1]}"
+        msg = (f"fusions: blended {s['blend']}, disagreeing {s['better']} (better fit) + {s['nearest']} (nearest), one alone "
+               f"{s['alone']} + {s['alone_late']} (other late), held {s['hold']} + {s['late_hold']} (one late); "
+               f"offset {off}; restarts first {s['restart'][0]}, second {s['restart'][1]}"
                + (f"; offset dropped {s['offset_drop']}" if s["offset_drop"] else ""))
-        self.stats = {"blend": 0, "pick": 0, "single": 0, "hold": 0, "restart": [0, 0], "offset_drop": 0}
+        self._zero_stats()
         return msg
