@@ -213,17 +213,26 @@ perception:
   camera_serial: null       # null = the extrinsics file's camera_serial; perception.py refuses any other camera
   extrinsics_second: deploy/calibration/extrinsics/right_camera_nov30_4pm.json
                             # a second camera's extrinsics (its serial from the file): FoundationPose on both, each in its
-                            #   own process (sharing the GPU through MPS, started by perception.py), every pose into a Kalman
-                            #   filter (deploy/perception/pose_filter.py) as it arrives. right_camera_nov30_4pm
+                            #   own process (sharing the GPU through MPS, started by perception.py), the poses fused in
+                            #   pairs (SymFuser, deploy/perception/fusion.py). right_camera_nov30_4pm
                             #   agrees with left_camera_nov7 within 7.1 mm / 2.9 deg (vs 17.0 mm / 3.8 deg for nov14).
                             #   Set null to revert to single-camera (left only).
-  fuse_lost_frames: 10      # a camera failing this many poses in a row while the other is fine: restarted from the filter.
-                            #   (one camera: failing this many frames in a row: re-register)
-  fuse_hold_s: 0.30         # no camera pose accepted: hold the last good pose up to this long, then stop publishing until re-registered
-  flip_check: true          # colour vote between the mesh's shape symmetries (copies the depth fit cannot tell apart), at
-                            #   registration (one camera: also every frame). deploy/perception/flip.py
+  pair_stale_s: 0.035       # two cameras: a fusion waits for a new pose from both; one that sent nothing for this long
+                            #   counts as failed and the other goes on alone (a camera frame is 0.017 s)
+  fuse_sigma_mm: 3.0        # each camera weighted quality / (sigma^2 + its own recent jitter^2), compared up to the
+                            #   mesh's shape symmetries, so the published pose never switches between look-alike copies
+  fuse_agree_mm: 20.0       # the cameras agree when within this distance (after the learned offset) ...
+  fuse_agree_deg: 15.0      # ... and this angle. Otherwise the camera nearer the last fused pose is published
+  fuse_lost_s: 0.3          # a camera failing, or disagreeing and not taken, for this long: restarted from the fused pose
+  fuse_both_s: 0.1          # both cameras failing the fit check for this long: re-register
+  fuse_lost_frames: 10      # one camera only: failing this many frames in a row: re-register
+  fuse_hold_s: 0.30         # no good pose: hold the last one up to this long, then stop publishing until one is found. Two
+                            #   cameras: held poses carry the newest capture time, so the policy sees the object as lost
+                            #   only max_age_s after the hold ends
+  flip_check: true          # one camera only: colour vote between the mesh's shape symmetries (copies the depth fit cannot
+                            #   tell apart), at registration and every frame. deploy/perception/flip.py
   flip_share: 0.3           # another copy must win by this share of the pixels that tell the copies apart ...
-  flip_frames: 3            # ... (one camera) on this many frames in a row before the pose is turned to it
+  flip_frames: 3            # ... on this many frames in a row before the pose is turned to it
   fit_check: true           # render mesh depth (nvdiffrast, ~0.8 ms/cam) to verify each camera's pose against observed depth
   fit_tol_mm: 10.0          # rendered vs observed depth agreement tolerance (mm)
   fit_min_inlier: 0.30      # min fraction of rendered pixels matching observed depth (rejects heavy occlusion / loss)
@@ -240,12 +249,6 @@ perception:
   register_iters: 5         # FoundationPose refine iterations at the first frame (upstream default)
   track_iters: 2            # ... at every later frame (upstream default)
   parallel_track: true      # several objects: track them at once, one thread + CUDA stream each; false = one by one
-  filter_sigma_mm: 5.0      # two cameras' filter: a camera pose's position noise ...
-  filter_sigma_deg: 3.0     # ... and rotation noise (both grown as the depth fit quality drops)
-  filter_q_acc: 2.0         # white acceleration noise (m^2/s^3): higher follows sudden moves faster but jitters more
-  filter_q_angacc: 100.0    # white angular acceleration noise (rad^2/s^3), the same for rotation
-  filter_gate_mm: 30.0      # a pose further than this from the prediction (plus 3 sigma) is not used ...
-  filter_gate_deg: 45.0     # ... or turned further than this (capped below half the angle between symmetric copies)
   image_hz: 10.0            # camera_image for the viewer (JPEG); 0 = off
   image_jpeg_quality: 80
   frame_stream: true        # also send every camera frame raw (camera_frame) for recorder.py record.camera

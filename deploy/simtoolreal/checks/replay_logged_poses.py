@@ -1,5 +1,5 @@
 """Run perception.py's tracking loop (track_camera) on a recording without a GPU, cameras or FoundationPose, to
-check the two-camera filter and the colour flip check (deploy/perception) on real images.
+check the two-camera fusion and the colour flip check (deploy/perception) on real images.
 
     .venv_deploy/bin/python deploy/simtoolreal/checks/replay_logged_poses.py <recording.jsonl> [--logs <dir>] \
         [--out <npz>] [--debug <dir>] [key=value config overrides, e.g. perception.flip_check=false]
@@ -15,9 +15,8 @@ What is real and what is replayed.
                    gets the same result)
   re-registration  turned off (it needs FoundationPose's registration)
   two cameras      perception.py's two tracking processes are replaced by ReplayWorker, which hands fuse_two_cameras
-                   one cam1 frame and the nearest cam2 frame per step, without waiting: every step gets both poses,
-                   where live they arrive one by one
-  everything else  perception.py as it is: registration flow, TwoCamFilter, FlipCheck, publishing
+                   one cam1 frame and the nearest cam2 frame per step, without waiting
+  everything else  perception.py as it is: registration flow, SymFuser, FlipCheck, publishing
 So the output shows what the current node would publish given the recorded run's per-camera trackers. It is open
 loop: a real restart changes later tracking, here it only changes the copy.
 
@@ -139,7 +138,7 @@ class ReplayWorker:
     def stop(self):
         pass
 
-    check = stop
+    check = request_stop = stop
 
     def restart(self, i, T_cam_obj):
         self.ests[i].restart(T_cam_obj)

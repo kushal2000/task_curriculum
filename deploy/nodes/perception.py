@@ -17,15 +17,15 @@ environment on the robot PC (needs its GPU), from the repo root:
      With two cameras (perception.extrinsics_second), each camera tracks in a child process of its own
      (CameraProcess), taking its newest frame as soon as it is done with the last one, and the processes share the
      GPU through an MPS daemon this node starts for itself and stops at the end (start_mps), so their GPU work
-     overlaps. Every pose from either camera goes into a Kalman filter as it arrives (TwoCamFilter,
-     deploy/perception/pose_filter.py: one track on one symmetric copy, the cameras averaged when both pass the fit
-     check), and the filtered pose is published. The status line prints each camera's rate and stage times and the
-     filter's counts.
+     overlaps. The main process waits until both cameras have a new pose and fuses the pair (SymFuser,
+     deploy/perception/fusion.py: blended when they agree, the passing one when the other fails its fit check); a camera
+     that sent nothing for pair_stale_s counts as failed and the other goes on alone. The status line prints each
+     camera's rate and stage times, the pair rate and the fusion's counts.
   Symmetry (deploy/perception). At startup each object's symmetry groups come from its mesh and texture
-     (which turns leave its shape the same, and which also leave its colours the same). perception.flip_check: a
-     colour vote picks which symmetric copy the cameras see. Two cameras: at the first registration only (the second
-     camera is turned onto the first's copy, and the filter then stays on that copy). One camera: at registration,
-     after re-registration and every frame (switching after flip_frames agreeing frames).
+     (which turns leave its shape the same, and which also leave its colours the same). Two cameras: the fused pose stays
+     on the shape copy the first camera registered, whatever its colours. One camera: perception.flip_check, a colour
+     vote that picks which copy the camera sees, at registration, after re-registration and every frame (switching
+     after flip_frames agreeing frames).
   3. With perception.frame_stream (default on), a thread sends every camera frame raw (camera_frame,
      camera_frame_port) at the camera's fps, whatever FoundationPose's speed; recorder.py
      record.camera=true encodes them to an mp4. Nothing listening: the frames are dropped.
@@ -119,7 +119,7 @@ def _track_camera(cfg, pub, cleanup: list) -> None:
     K = cam.K()  # intrinsics
     print(f"[perception] {cam.name} {cam.serial}, {p.camera_width}x{p.camera_height} at {p.camera_fps} fps, "
           f"extrinsics {calib_path.name}, meshes {[m.name for m in mesh_paths]}", flush=True)
-    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the poses go into one filter
+    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the poses are fused (SymFuser)
     second = None
     if p.get("extrinsics_second"):
         calib2_path = repo_path(p.extrinsics_second)
@@ -133,7 +133,7 @@ def _track_camera(cfg, pub, cleanup: list) -> None:
         second = {"cam": cam2, "K": cam2.K(), "T_base_cam": np.asarray(calib2["T_base_cam"], dtype=float),
                   "name": calib2_path.name}
         print(f"[perception] second camera {cam2.name} {cam2.serial}, extrinsics {calib2_path.name}; "
-              "one tracking process per camera, poses filtered (TwoCamFilter)", flush=True)
+              "one tracking process per camera, poses fused (SymFuser)", flush=True)
         start_mps()   # before anything uses CUDA: this process and its children join it when they first do
     parallel = p.parallel_track and len(names) > 1
     ests = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=parallel)
@@ -145,19 +145,16 @@ def _track_camera(cfg, pub, cleanup: list) -> None:
     from deploy.perception.flip import FlipCheck
     from deploy.perception.symmetry import Symmetry, canon
     syms = [Symmetry(m) for m in mesh_paths]
+    use_flip = bool(p.get("flip_check", True)) and second is None   # one camera only
     for name, sym in zip(names, syms):
         sm = sym.summary()
-        print(f"[perception] {name}: shape symmetries {sm['shape']}, look-alike {sm['appearance']}, "
-              f"colour vote between {sm['vote_set']}", flush=True)
-    use_flip = bool(p.get("flip_check", True))
+        print(f"[perception] {name}: shape symmetries {sm['shape']}"
+              + (f", look-alike {sm['appearance']}, colour vote between {sm['vote_set']}" if use_flip else ""), flush=True)
     flips = [FlipCheck(sym, share=float(p.get("flip_share", 0.3)), frames=int(p.get("flip_frames", 3))) for sym in syms]
 
-    def views_of(rgb_1, depth_1, rgb_2=None, depth_2=None) -> list:
-        """The cameras' images for the colour vote: (K, T_base_cam, rgb, depth, robot depth) per camera."""
-        v = [(K, T_base_cam, rgb_1, depth_1, None)]
-        if second is not None and rgb_2 is not None:
-            v.append((second["K"], second["T_base_cam"], rgb_2, depth_2, None))
-        return v
+    def views_of(rgb, depth) -> list:
+        """The camera's image for the colour vote: (K, T_base_cam, rgb, depth, robot depth)."""
+        return [(K, T_base_cam, rgb, depth, None)]
     debug = DebugRecorder(repo_path(p.debug_dir), names, mesh_paths, p.camera_fps) if p.get("debug_dir") else None
 
     if debug is not None:
@@ -265,14 +262,10 @@ def _track_camera(cfg, pub, cleanup: list) -> None:
             restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ T2_base)
         if use_flip:
             T1_base = T_base_cam @ T_cam_last[i]
-            T1_new = flips[i].at_registration(
-                T1_base, views_of(rgb, depth, *((rgb2, depth2) if second is not None else ())))
+            T1_new = flips[i].at_registration(T1_base, views_of(rgb, depth))
             if not np.allclose(T1_new, T1_base):
-                S = np.linalg.inv(T1_base) @ T1_new             # the symmetry the vote chose
                 T_cam_last[i] = np.linalg.inv(T_base_cam) @ T1_new
                 restart_tracker(est, T_cam_last[i])
-                if second is not None:
-                    restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ T2_base @ S)
                 print(f"[perception] {name}: colour vote turned the registered pose to another symmetric copy "
                       f"(votes {flips[i].last[0]}, {flips[i].last[1]} px)", flush=True)
     print(f"[perception] tracking{' in parallel' if parallel else ''}"
@@ -286,7 +279,7 @@ def _track_camera(cfg, pub, cleanup: list) -> None:
     held_warned = [False] * len(names)
 
     if second is not None:
-        # 2. two cameras: one tracking process each, every result filtered here as it arrives
+        # 2. two cameras: one tracking process each, their results fused here in pairs
         wake = threading.Event()
         workers = []
 
@@ -303,24 +296,15 @@ def _track_camera(cfg, pub, cleanup: list) -> None:
                                          detectors, planes, parallel, wake, mesh_paths, fp_dir))
         for w in workers:
             w.start()
-        from deploy.perception.pose_filter import TwoCamFilter
-        filters = []
-        for i, (name, sym) in enumerate(zip(names, syms)):
-            f = TwoCamFilter(sym.shape, sigma_mm=float(p.get("filter_sigma_mm", 5.0)),
-                             sigma_deg=float(p.get("filter_sigma_deg", 3.0)), q_acc=float(p.get("filter_q_acc", 2.0)),
-                             q_angacc=float(p.get("filter_q_angacc", 100.0)),
-                             gate_mm=float(p.get("filter_gate_mm", 30.0)), gate_deg=float(p.get("filter_gate_deg", 45.0)),
-                             lost_n=int(p.get("fuse_lost_frames", 10)))
-            f.reset(last_good[i], t)   # the first camera's registered pose (after the colour vote, if on)
-            filters.append(f)
-            warn = ("  WARNING: under 120 deg, a fast turn could land on the wrong copy"
-                    if f.margin_deg < 120 else "")
-            print(f"[perception] {name}: filter on {len(sym.shape)} symmetric copies, smallest angle between two "
-                  f"{f.margin_deg:.0f} deg (rotation gate capped at {np.degrees(f.gate_th_max):.0f} deg){warn}",
-                  flush=True)
-        print("[perception] each camera tracks in its own process; every pose goes into the filter as it "
-              "arrives", flush=True)
-        fuse_two_cameras(p, pub, names, workers, wake, filters, auto_rereg, rereg_period, hold_s, debug)
+        from deploy.perception.fusion import SymFuser
+        fusers = [SymFuser(sym.shape, sigma_mm=float(p.get("fuse_sigma_mm", 3.0)),
+                           agree_mm=float(p.get("fuse_agree_mm", 20.0)), agree_deg=float(p.get("fuse_agree_deg", 15.0)),
+                           lost_s=float(p.get("fuse_lost_s", 0.3)), both_s=float(p.get("fuse_both_s", 0.1)))
+                  for sym in syms]
+        for f, T in zip(fusers, last_good):
+            f.reset(T, 0)   # the first camera's registered pose: the copy it is on is the one published from here on
+        print("[perception] each camera tracks in its own process; their poses are fused in pairs", flush=True)
+        fuse_two_cameras(p, pub, names, workers, wake, fusers, t, auto_rereg, rereg_period, hold_s, debug)
         return
 
     # 2. one camera: track every new frame
@@ -824,34 +808,60 @@ def _child_register(i: int, ests: list, got, spec: dict) -> tuple:
     return i, bool(fit["ok"]), info, t, T_cam, fit
 
 
-def fuse_two_cameras(p, pub, names, workers, wake, filters, auto_rereg: bool, rereg_period: float, hold_s: float,
-                     debug) -> None:
-    """Two cameras, each tracked in its own process (CameraProcess). Each new pose from either camera goes into that
-    object's TwoCamFilter (deploy/perception/pose_filter.py) as soon as it arrives, and the filtered pose is published:
-    one track that stays on one symmetric copy of the object, averages the cameras when both pass the depth fit check
-    and follows the passing one otherwise. The filter's reports restart a lost camera's tracker from the filtered pose
-    and ask both cameras to re-register when neither has been accepted for a while. Until Ctrl-C."""
+def fuse_two_cameras(p, pub, names, workers, wake, fusers, t_start: float, auto_rereg: bool, rereg_period: float,
+                     hold_s: float, debug) -> None:
+    """Two cameras, each tracked in its own process (CameraProcess), fused in pairs, one SymFuser per object. Until
+    Ctrl-C.
+
+    When. A fusion waits until both cameras have a new result since the last one, and takes the newest of each. A camera
+    whose last result was captured more than pair_stale_s before the other's new one counts as failed, and the other is
+    fused alone. Results tracked before a restart are not used (CameraProcess.fresh).
+    After. A camera SymFuser reports lost restarts from the fused pose. When both have failed, both re-register: the
+    first result that passes the fit check is taken (on the same symmetric copy) and the other camera restarts from it.
+    Publish. A valid pose at the pair's newest capture time. While both fail, or neither sends anything (they are
+    re-registering), the last pose is held for up to hold_s after the last valid one, at the newest capture time; then
+    nothing is published."""
     n_obj = len(names)
     inv = [np.linalg.inv(w.T_base_cam) for w in workers]
+    stale_s = float(p.get("pair_stale_s", 0.035))
     last_rereg_t = [0.0] * n_obj
-    held_warned = [False] * n_obj
     rereg_count = [0] * n_obj
     rereg_open = [0] * n_obj       # re-registrations posted and not answered yet
     rereg_want = [False] * n_obj   # still looking for one (the first that passes the fit check is taken)
-    used = [None, None]            # seq of each camera's result given to the filters last
-    last_ev = [[None, None] for _ in range(n_obj)]   # each object's last filter report per camera (debug log)
-    t_new = filters[0].time()      # the newest capture time seen
-    seq, n, t_print, t_image, busy_s = 0, 0, time.time(), 0.0, 0.0
+    held_warned = [False] * n_obj
+    last_valid_t = [t_start] * n_obj
+    T_fused = [f.F for f in fusers]
+    used = [None, None]            # seq of each camera's last fused result
+    last_t = [t_start + 10.0] * 2   # its capture time; at the start, wait up to 10 s for a camera still loading
+    t_pub = t_start                # the newest capture time published
+    seq, n_pair, n_pub, n, t_print, t_image, busy_s = 0, 0, 0, 0, time.time(), 0.0, 0.0
     steps0 = [w.steps for w in workers]
     stages = StageTimes()
 
+    def publish(t: float) -> None:
+        """The fused poses at capture time t, unless an object has had no valid pose for hold_s."""
+        nonlocal seq, n_pub, t_pub
+        for i in range(n_obj):
+            held = t - last_valid_t[i]
+            if held > hold_s and not held_warned[i]:
+                print(f"[perception] {names[i]}: no camera has a good pose for {1000 * held:.0f} ms; pausing publish until "
+                      f"one finds it again (or auto re-registration)", flush=True)
+            held_warned[i] = held > hold_s
+        if t <= t_pub or any(held_warned):
+            return
+        send_object_poses(pub, seq, t, names, np.array([T[:3, 3] for T in T_fused]),
+                          np.array([matrix_to_quat_wxyz(T[:3, :3]) for T in T_fused]))
+        t_pub = t
+        seq += 1
+        n_pub += 1
+
     while True:
-        wake.wait(0.05)
+        woken = wake.wait(1.0 / p.camera_fps)
         wake.clear()
         for w in workers:
             w.check()
 
-        # re-registration answers: the first that passes the fit check restarts the filter (on the same copy)
+        # re-registration answers: the first that passes the fit check restarts the fusion (on the same copy)
         for c, w in enumerate(workers):
             for reg in w.take_regs():
                 i = reg.i
@@ -859,75 +869,68 @@ def fuse_two_cameras(p, pub, names, workers, wake, filters, auto_rereg: bool, re
                 if not (rereg_want[i] and reg.ok):
                     continue
                 rereg_want[i] = False
-                T_pub = filters[i].reset(reg.T_base, reg.t)
+                T_fused[i] = fusers[i].reset(reg.T_base, c)
+                last_valid_t[i] = max(last_valid_t[i], reg.t)
                 other = 1 - c   # the other camera starts from the registered pose too
-                workers[other].restart(i, inv[other] @ T_pub)
+                workers[other].restart(i, inv[other] @ fusers[i].cam_pose(other))
                 rereg_count[i] += 1
                 print(f"[perception] {names[i]}: auto re-registered on {w.name} camera ({reg.info}, "
-                      f"inlier={reg.fit['inlier']:.2f}, bg={reg.fit['bg']:.2f}); filter restarted, other camera synced",
-                      flush=True)
+                      f"inlier={reg.fit['inlier']:.2f}, bg={reg.fit['bg']:.2f}); other camera synced", flush=True)
 
-        # every new camera result -> the filters
+        # pair the cameras' new results
         res = [w.latest() for w in workers]
-        new = False
+        res = [r if r is not None and r.seq != used[c] and w.fresh(r) else None
+               for c, (w, r) in enumerate(zip(workers, res))]
+        t_new = max((r.t for r in res if r is not None), default=None)
+        t_cam = t_new if woken else max(w.cam.latest_color()[1] for w in workers)   # nothing sent for a frame: the clock
+        if t_new is None:                                                           # goes on with the cameras' frames
+            if not woken and None not in used and t_cam - max(last_t) > stale_s:
+                publish(t_cam)   # neither sends anything: hold the last pose
+            continue
+        if any(r is None and t_cam - last_t[c] <= stale_s for c, r in enumerate(res)):
+            continue   # the other camera's is on its way
         t0 = time.perf_counter()
         stages.start()
-        for c, (w, r) in enumerate(zip(workers, res)):
-            if r is None or r.seq == used[c] or not w.fresh(r):
-                continue   # nothing new, or tracked from the pose before a restart
-            used[c], new = r.seq, True
-            t_new = max(t_new, r.t)
-            for i in range(n_obj):
-                ev = filters[i].add(c, r.t, r.T_base[i], r.fit[i] if r.fit is not None else None)
-                last_ev[i][c] = ev
-                if ev["lost"] is not None:   # this camera kept failing while the other was fine: restart it
-                    k = ev["lost"]
-                    workers[k].restart(i, inv[k] @ filters[i].pose())
-                    print(f"[perception] {names[i]}: the {workers[k].name} camera lost it; restarted from the filter",
-                          flush=True)
-                if ev["reset"]:
-                    print(f"[perception] {names[i]}: both cameras agree but the filter did not; filter restarted at "
-                          f"their average", flush=True)
-                if (ev["both"] and auto_rereg and rereg_open[i] == 0 and r.t - last_rereg_t[i] >= rereg_period):
-                    last_rereg_t[i] = r.t
-                    rereg_want[i] = True
-                    rereg_open[i] = len(workers)
-                    for wk in workers:   # both try at once; the first that passes is taken
-                        wk.reregister(i)
-        if not new:
-            continue
-        stages.mark("filter")
+        A, B = res
+        for c, r in enumerate(res):
+            if r is not None:
+                used[c], last_t[c] = r.seq, r.t
+        n_pair += A is not None and B is not None
 
-        T_base_objs = [f.pose() for f in filters]
-        t = max(f.time() for f in filters)
-        held = [t_new - f.last_accepted() for f in filters]   # how long since a camera pose was accepted
-        valid_objs = [h <= filters[0].idle_s for h in held]
+        valid = [False] * n_obj
         for i in range(n_obj):
-            if held[i] > hold_s and not held_warned[i]:
-                print(f"[perception] {names[i]}: no camera pose accepted for {1000 * held[i]:.0f} ms; "
-                      f"pausing publish until a camera finds it again (or auto re-registration)", flush=True)
-                held_warned[i] = True
-            elif held[i] <= hold_s:
-                held_warned[i] = False
-        if debug is not None and all(r is not None for r in res):
-            A_res, B_res = res
-            debug.put({"t": A_res.t, "t2": B_res.t, "ms": dict(stages.cur), "base1": A_res.T_base,
-                       "base2": B_res.T_base, "fused": T_base_objs, "w2": None, "fit1": A_res.fit, "fit2": B_res.fit,
-                       "valid": valid_objs, "filter": [[_ev_log(e) for e in evs] for evs in last_ev],
-                       "cam1": (A_res.rgb, workers[0].K, A_res.T_cam,
-                                [inv[0] @ T if ok else None for T, ok in zip(T_base_objs, valid_objs)]),
-                       "cam2": (B_res.rgb, workers[1].K, B_res.T_cam, None)})
-        stages.mark("debug")
-        pos = np.array([T[:3, 3] for T in T_base_objs])
-        if all(h <= hold_s for h in held):   # stop publishing once no camera pose was accepted for hold_s
-            send_object_poses(pub, seq, t, names, pos,
-                              np.array([matrix_to_quat_wxyz(T[:3, :3]) for T in T_base_objs]))
-            seq += 1
-        A_res = res[0]
-        if A_res is not None and p.image_hz > 0 and A_res.t - t_image >= 1.0 / p.image_hz:   # JPEG: a few ms
-            send(pub, "camera_image", {"seq": seq, "t": A_res.t, "jpeg": encode_jpeg(A_res.rgb, p.image_jpeg_quality)})
-            t_image = A_res.t
+            T_fused[i], lost, valid[i] = fusers[i].fuse(
+                *(r.T_base[i] if r is not None else None for r in res),
+                *(r.fit[i] if r is not None and r.fit is not None else None for r in res), t_new)
+            if valid[i]:
+                last_valid_t[i] = max(last_valid_t[i], t_new)
+            if lost in (0, 1):
+                workers[lost].restart(i, inv[lost] @ fusers[i].cam_pose(lost))
+                print(f"[perception] {names[i]}: the {workers[lost].name} camera lost it; restarted from the fused pose",
+                      flush=True)
+            elif lost == "both" and auto_rereg and rereg_open[i] == 0 and t_new - last_rereg_t[i] >= rereg_period:
+                last_rereg_t[i] = t_new
+                rereg_want[i] = True
+                rereg_open[i] = len(workers)
+                for w in workers:   # both try at once; the first that passes is taken
+                    w.reregister(i)
+        stages.mark("fuse")
+        publish(t_new)
         stages.mark("publish")
+
+        if debug is not None:
+            debug.put({"t": A.t if A is not None else t_new, "t2": B.t if B is not None else None,
+                       "ms": dict(stages.cur), "base1": A.T_base if A is not None else None,
+                       "base2": B.T_base if B is not None else None, "fused": list(T_fused),
+                       "w2": [f.w2 for f in fusers], "fit1": A.fit if A is not None else None,
+                       "fit2": B.fit if B is not None else None, "valid": valid,
+                       "cam1": (A.rgb, workers[0].K, A.T_cam,
+                                [inv[0] @ T if ok else None for T, ok in zip(T_fused, valid)]) if A is not None else None,
+                       "cam2": (B.rgb, workers[1].K, B.T_cam, None) if B is not None else None})
+        if A is not None and p.image_hz > 0 and A.t - t_image >= 1.0 / p.image_hz:   # JPEG: a few ms
+            send(pub, "camera_image", {"seq": seq, "t": A.t, "jpeg": encode_jpeg(A.rgb, p.image_jpeg_quality)})
+            t_image = A.t
+        stages.mark("image+debug")
         stages.end()
         busy_s += time.perf_counter() - t0
         n += 1
@@ -935,27 +938,18 @@ def fuse_two_cameras(p, pub, names, workers, wake, filters, auto_rereg: bool, re
         if time.time() - t_print > 5.0:
             dt = time.time() - t_print
             hz = [(w.steps - s0) / dt for w, s0 in zip(workers, steps0)]
-            status_tag = "" if all(valid_objs) else " [LOST/HOLD]"
-            print(f"[perception] published {n / dt:.1f} Hz (cameras {hz[0]:.1f} / {hz[1]:.1f} Hz), "
-                  f"filter+publish {1000 * busy_s / max(n, 1):.1f} ms/step, pos {np.round(pos, 3).tolist()}, "
-                  f"latency {1000 * (time.time() - t):.0f} ms{status_tag}", flush=True)
+            print(f"[perception] published {n_pub / dt:.1f} Hz, pairs {n_pair / dt:.1f} Hz (cameras {hz[0]:.1f} / "
+                  f"{hz[1]:.1f} Hz), fuse+publish {1000 * busy_s / n:.1f} ms/step, "
+                  f"pos {np.round([T[:3, 3] for T in T_fused], 3).tolist()}, latency {1000 * (time.time() - t_new):.0f} ms"
+                  f"{'' if all(valid) else ' [LOST/HOLD]'}", flush=True)
             print(f"[perception] ms/step: {workers[0].name} camera {workers[0].report()} || {workers[1].name} camera "
                   f"{workers[1].report()} || fusion {stages.report()}", flush=True)
-            msg = "; ".join(f"{nm}: {f.report()}" for nm, f in zip(names, filters))
+            msg = "; ".join(f"{nm}: {f.report()}" for nm, f in zip(names, fusers))
             if sum(rereg_count):
                 msg += f"; auto_rereg {rereg_count}"
             print(f"[perception] {msg}", flush=True)
-            n, t_print, busy_s = 0, time.time(), 0.0
+            n_pair, n_pub, n, t_print, busy_s = 0, 0, 0, time.time(), 0.0
             steps0 = [w.steps for w in workers]
-
-
-def _ev_log(ev: dict | None) -> dict | None:
-    """A filter report, for the debug log."""
-    if ev is None:
-        return None
-    return {"accepted": bool(ev["accepted"]), "reason": ev["reason"],
-            "y_mm": None if ev["y_mm"] is None else round(float(ev["y_mm"]), 1),
-            "y_deg": None if ev["y_deg"] is None else round(float(ev["y_deg"]), 1)}
 
 
 class StageTimes:
@@ -1056,8 +1050,6 @@ class DebugRecorder:
                 o["w2"] = None if w2 is None else round(float(w2), 3)
                 if item.get("valid") is not None:
                     o["valid"] = bool(item["valid"][i])
-                if item.get("filter") is not None:   # TwoCamFilter's last report per camera: accepted, reason, y
-                    o["filter"] = item["filter"][i]
                 for fk, fkey in (("fit1", "fit1"), ("fit2", "fit2")):
                     if item.get(fkey) is not None:
                         f = item[fkey][i]
@@ -1088,8 +1080,12 @@ class DebugRecorder:
                     self.videos[cam] = None
 
     def close(self) -> None:
-        self.q.put(None)
-        self.thread.join(timeout=30)
+        import queue
+        try:
+            self.q.put(None, timeout=5)   # full: the thread is still writing, or it stopped on an error
+        except queue.Full:
+            print("[perception] debug recording: the writer is stuck, its last frames are lost", flush=True)
+        self.thread.join(timeout=5 if self.q.full() else 30)
         self.log.close()
         for v in self.videos.values():
             if v is not None:
