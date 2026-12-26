@@ -14,19 +14,18 @@ environment on the robot PC (needs its GPU), from the repo root:
      policy's); with a list in object.name, object_poses also carries every tracked object. Each object
      costs one FoundationPose step per frame; perception.parallel_track runs them in threads, one CUDA
      stream each, so they overlap on the GPU. The status line prints the tracking time per frame.
-     With two cameras (perception.async_cameras, default true), each camera tracks in a child process of its own
-     (CameraProcess, perception.camera_workers=process; =thread: a thread and CUDA stream of this process,
-     CameraWorker), taking its newest frame as soon as it is done with the last one. Every pose from either
-     camera goes into a Kalman filter as it arrives (TwoCamFilter, deploy/perception/pose_filter.py: one track on one
-     symmetric copy, the cameras averaged when both pass the fit check), and the filtered pose is published. The
-     status line prints each camera's rate and stage times and the filter's counts. The colour flip check runs only
-     at the first registration. async_cameras=false: the old loop, second camera tracked after the first, SymFuser.
+     With two cameras (perception.extrinsics_second), each camera tracks in a child process of its own
+     (CameraProcess), taking its newest frame as soon as it is done with the last one, and the processes share the
+     GPU through an MPS daemon this node starts for itself and stops at the end (start_mps), so their GPU work
+     overlaps. Every pose from either camera goes into a Kalman filter as it arrives (TwoCamFilter,
+     deploy/perception/pose_filter.py: one track on one symmetric copy, the cameras averaged when both pass the fit
+     check), and the filtered pose is published. The status line prints each camera's rate and stage times and the
+     filter's counts.
   Symmetry (deploy/perception). At startup each object's symmetry groups come from its mesh and texture
-     (which turns leave its shape the same, and which also leave its colours the same). With two cameras,
-     SymFuser fuses them comparing poses only up to the turns that look the same, and at registration the
-     second camera is turned onto the first camera's copy. perception.flip_check: a colour vote picks which
-     symmetric copy the cameras see, at registration, after re-registration and every frame (switching after
-     flip_frames agreeing frames).
+     (which turns leave its shape the same, and which also leave its colours the same). perception.flip_check: a
+     colour vote picks which symmetric copy the cameras see. Two cameras: at the first registration only (the second
+     camera is turned onto the first's copy, and the filter then stays on that copy). One camera: at registration,
+     after re-registration and every frame (switching after flip_frames agreeing frames).
   3. With perception.frame_stream (default on), a thread sends every camera frame raw (camera_frame,
      camera_frame_port) at the camera's fps, whatever FoundationPose's speed; recorder.py
      record.camera=true encodes them to an mp4. Nothing listening: the frames are dropped.
@@ -78,7 +77,22 @@ def publish_fake(cfg, pub) -> None:
 
 
 def track_camera(cfg, pub) -> None:
-    """RealSense -> FoundationPose, until Ctrl-C."""
+    """RealSense -> FoundationPose, until Ctrl-C. Everything that runs on its own (cameras, threads, processes) is put
+    in `cleanup` as it starts, and stopped here in the opposite order, whenever Ctrl-C comes, also while loading."""
+    cleanup: list = []
+    try:
+        _track_camera(cfg, pub, cleanup)
+    finally:
+        CtrlC.ignore()
+        for name, stop in reversed(cleanup):
+            try:
+                stop()
+            except Exception as e:   # one failing must not keep the others running
+                if not CtrlC.asked:
+                    print(f"[perception] stopping {name}: {type(e).__name__}: {e}", flush=True)
+
+
+def _track_camera(cfg, pub, cleanup: list) -> None:
     from deploy.calibration.realsense import RealSense
 
     p = cfg.perception
@@ -100,12 +114,13 @@ def track_camera(cfg, pub) -> None:
         raise SystemExit(f"[perception] perception.camera_serial={serial}, but {calib_path.name} is for "
                          f"camera {calib_serial}")
     cam = RealSense(serial=serial, width=p.camera_width, height=p.camera_height, fps=p.camera_fps)
+    cleanup.append(("the first camera", cam.stop))
     cam.start()
     K = cam.K()  # intrinsics
     print(f"[perception] {cam.name} {cam.serial}, {p.camera_width}x{p.camera_height} at {p.camera_fps} fps, "
           f"extrinsics {calib_path.name}, meshes {[m.name for m in mesh_paths]}", flush=True)
-    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the two poses fused (SymFuser)
-    second, workers = None, []
+    # perception.extrinsics_second: a second camera, its own FoundationPose per object; the poses go into one filter
+    second = None
     if p.get("extrinsics_second"):
         calib2_path = repo_path(p.extrinsics_second)
         calib2 = json.loads(calib2_path.read_text())
@@ -113,19 +128,21 @@ def track_camera(cfg, pub) -> None:
         if serial2 is None or serial2 == serial:
             raise SystemExit(f"[perception] {calib2_path.name}: camera_serial {serial2}, it must be another camera")
         cam2 = RealSense(serial=serial2, width=p.camera_width, height=p.camera_height, fps=p.camera_fps)
+        cleanup.append(("the second camera", cam2.stop))
         cam2.start()
         second = {"cam": cam2, "K": cam2.K(), "T_base_cam": np.asarray(calib2["T_base_cam"], dtype=float),
                   "name": calib2_path.name}
         print(f"[perception] second camera {cam2.name} {cam2.serial}, extrinsics {calib2_path.name}; "
-              f"poses fused (SymFuser: up to the object's symmetry, learned offset, jitter-weighted blend)",
-              flush=True)
+              "one tracking process per camera, poses filtered (TwoCamFilter)", flush=True)
+        start_mps()   # before anything uses CUDA: this process and its children join it when they first do
     parallel = p.parallel_track and len(names) > 1
     ests = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=parallel)
     if second is not None:
         second["ests"] = load_foundationpose(fp_dir, mesh_paths, own_rasterizer=parallel)   # its own glctx either way
-    tracker = ParallelTracker(ests) if parallel else None
+    tracker = ParallelTracker(ests) if parallel and second is None else None   # two cameras: the children's own
+    if tracker is not None:
+        cleanup.append(("the tracker", tracker.close))
     from deploy.perception.flip import FlipCheck
-    from deploy.perception.fusion import SymFuser
     from deploy.perception.symmetry import Symmetry, canon
     syms = [Symmetry(m) for m in mesh_paths]
     for name, sym in zip(names, syms):
@@ -141,8 +158,17 @@ def track_camera(cfg, pub) -> None:
         if second is not None and rgb_2 is not None:
             v.append((second["K"], second["T_base_cam"], rgb_2, depth_2, None))
         return v
-    stop_frames = threading.Event()
     debug = DebugRecorder(repo_path(p.debug_dir), names, mesh_paths, p.camera_fps) if p.get("debug_dir") else None
+
+    if debug is not None:
+        cleanup.append(("the debug recorder", debug.close))
+    stop_frames, streams = threading.Event(), []   # the threads sending the cameras' frames (stream_frames)
+
+    def end_streams() -> None:   # they read the cameras, and must not be sending while Python exits (zmq aborts)
+        stop_frames.set()
+        for th in streams:
+            th.join(timeout=2.0)
+    cleanup.append(("the frame streams", end_streams))
 
     # Foam pad geometry (used by workspace bounds check and depth-mask auto re-registration)
     foam_cfg = cfg.robot.sim.get("foam") if cfg.get("robot") and cfg.robot.get("sim") else None
@@ -168,8 +194,9 @@ def track_camera(cfg, pub) -> None:
 
     if p.frame_stream:
         depth_K = K if p.get("frame_depth", False) else None
-        threading.Thread(target=stream_frames, args=(cam, cfg.bus[FRAME_PORT], stop_frames, depth_K),
-                         daemon=True).start()
+        streams.append(threading.Thread(target=stream_frames, args=(cam, cfg.bus[FRAME_PORT], stop_frames, depth_K),
+                                        daemon=True))
+        streams[-1].start()
         if second is not None:
             # the second camera's frames on its `cameras` entry's port (matched by serial), so recorder.py
             # record.extra_cameras=[<name>] records it; camera_stream.py cannot open a camera this process holds
@@ -177,351 +204,240 @@ def track_camera(cfg, pub) -> None:
             if match:
                 port2 = cfg.cameras[match[0]].port
                 depth_K2 = second["K"] if p.get("frame_depth", False) else None
-                threading.Thread(target=stream_frames, args=(second["cam"], port2, stop_frames, depth_K2),
-                                 daemon=True).start()
+                streams.append(threading.Thread(target=stream_frames,
+                                                args=(second["cam"], port2, stop_frames, depth_K2), daemon=True))
+                streams[-1].start()
                 print(f"[perception] second camera's frames -> port {port2} (record.extra_cameras=[{match[0]}])",
                       flush=True)
             else:
                 print(f"[perception] second camera {second['cam'].serial}: not in `cameras`, its frames are not "
                       "streamed (nothing to record)", flush=True)
-    try:
-        # 1. register on the first frame (and fit each camera's foam pad plane for automatic recovery)
-        T_cam_last = [None] * len(names)   # each object's newest T_cam_obj
-        for i, (name, est) in enumerate(zip(names, ests)):
-            rgb, depth, t = cam.latest_rgbd()
-            if detectors is not None and planes1[i] is None:
-                planes1[i] = detectors[i].fit_plane(depth, K, T_base_cam)
-            mask = None
-            if auto_reg and detectors is not None and planes1[i] is not None:
-                mask, dinfo = detectors[i].detect(depth, K, T_base_cam, planes1[i])
-                if mask is not None:
-                    print(f"[perception] {name}: auto-detected mask on first camera ({dinfo})", flush=True)
-                else:
-                    print(f"[perception] {name}: auto-detection found no object on the pad: "
-                          f"{'; '.join(dinfo.get('rejected', [])) or dinfo}", flush=True)
-            elif auto_reg and detectors is not None:
-                print(f"[perception] {name}: auto-detection: no pad found in depth (fewer than 1500 points "
-                      "at the pad's place and height): extrinsics off, or the pad moved", flush=True)
-            if mask is None:
-                print(f"[perception] object {i + 1}/{len(names)}: {name}. Click 4 corners of a box around it.",
-                      flush=True)
-                mask = select_mask(rgb)
-            t0 = time.time()
-            T_cam_last[i] = est.register(K=K, rgb=rgb, depth=depth, ob_mask=mask, iteration=p.register_iters)
-            fit_msg = ""
-            if fit_checker is not None:
-                fc = fit_checker.check(i, est, T_cam_last[i], T_base_cam @ T_cam_last[i], depth, K)
-                fit_msg = f" (fit ok={fc['ok']} inlier={fc['inlier']:.2f} bg={fc['bg']:.2f})"
-            print(f"[perception] {name} registered in {time.time() - t0:.2f} s{fit_msg}.", flush=True)
-            if second is not None:
-                rgb2, depth2, _ = second["cam"].latest_rgbd()
-                if detectors is not None and planes2[i] is None:
-                    planes2[i] = detectors[i].fit_plane(depth2, second["K"], second["T_base_cam"])
-                mask2 = None
-                if auto_reg and detectors is not None and planes2[i] is not None:
-                    mask2, dinfo2 = detectors[i].detect(depth2, second["K"], second["T_base_cam"], planes2[i])
-                    if mask2 is not None:
-                        print(f"[perception] {name}: auto-detected mask on second camera ({dinfo2})", flush=True)
-                if mask2 is None:
-                    print(f"[perception] {name}, SECOND camera ({second['name']}): click 4 corners of a box around it.",
-                          flush=True)
-                    mask2 = select_mask(rgb2)
-                T2_init = second["ests"][i].register(K=second["K"], rgb=rgb2, depth=depth2, ob_mask=mask2,
-                                                     iteration=p.register_iters)
-                fit_msg2 = ""
-                if fit_checker is not None:
-                    fc2 = fit_checker.check(i, second["ests"][i], T2_init, second["T_base_cam"] @ T2_init, depth2, second["K"])
-                    fit_msg2 = f" (fit ok={fc2['ok']} inlier={fc2['inlier']:.2f} bg={fc2['bg']:.2f})"
-                print(f"[perception] {name} registered on the second camera{fit_msg2}.", flush=True)
-                # turn the second camera's pose onto the first camera's copy (over the shape symmetries)
-                T2_base = canon(second["T_base_cam"] @ T2_init, T_base_cam @ T_cam_last[i], syms[i].shape)
-                restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ T2_base)
-            if use_flip:
-                T1_base = T_base_cam @ T_cam_last[i]
-                T1_new = flips[i].at_registration(
-                    T1_base, views_of(rgb, depth, *((rgb2, depth2) if second is not None else ())))
-                if not np.allclose(T1_new, T1_base):
-                    S = np.linalg.inv(T1_base) @ T1_new             # the symmetry the vote chose
-                    T_cam_last[i] = np.linalg.inv(T_base_cam) @ T1_new
-                    restart_tracker(est, T_cam_last[i])
-                    if second is not None:
-                        restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ T2_base @ S)
-                    print(f"[perception] {name}: colour vote turned the registered pose to another symmetric copy "
-                          f"(votes {flips[i].last[0]}, {flips[i].last[1]} px)", flush=True)
-        print(f"[perception] tracking{' in parallel' if parallel else ''}"
-              f"{' with both cameras' if second is not None else ''}"
-              f"{' [depth fit + auto-recovery]' if use_fit else ''}. Ctrl-C stops.", flush=True)
-        fusers = ([SymFuser(sym.app, sigma_mm=float(p.get("fuse_sigma_mm", 3.0)),
-                            agree_mm=float(p.get("fuse_agree_mm", 20.0)), agree_deg=float(p.get("fuse_agree_deg", 15.0)),
-                            lost_frames=int(p.get("fuse_lost_frames", 10))) for sym in syms]
-                  if second is not None else None)
-        last_good = [T_base_cam @ T for T in T_cam_last]
-        last_valid_t = [t] * len(names)
-        last_rereg_t = [0.0] * len(names)
-        single_bad = [0] * len(names)
-        rereg_count = [0] * len(names)
-        held_warned = [False] * len(names)
-
-        if second is not None and p.get("async_cameras", True):
-            # 2. two cameras: one tracking process (CameraProcess) or thread (CameraWorker) each, every result
-            #    filtered here as it arrives
-            import torch
-            torch.cuda.synchronize()   # registration's poses are ready before the workers' own streams read them
-            wake = threading.Event()
-            detectors2 = ([PadObjectDetector(m, pad_center=pad_center, pad_size=pad_size) for m in mesh_paths]
-                          if detectors is not None else None)   # their own: PadObjectDetector caches per instance
-            # perception.camera_workers: process (default) = each camera's FoundationPose in a child process of its
-            # own (CameraProcess); thread = on a thread of this process (CameraWorker; hangs with torch 2.0.0)
-            in_process = str(p.get("camera_workers", "process")) == "process"
-            if in_process:
-                from functools import partial
-                Worker = partial(CameraProcess, mesh_paths=mesh_paths, fp_dir=fp_dir)
+    # 1. register on the first frame (and fit each camera's foam pad plane for automatic recovery)
+    T_cam_last = [None] * len(names)   # each object's newest T_cam_obj
+    for i, (name, est) in enumerate(zip(names, ests)):
+        rgb, depth, t = cam.latest_rgbd()
+        if detectors is not None and planes1[i] is None:
+            planes1[i] = detectors[i].fit_plane(depth, K, T_base_cam)
+        mask = None
+        if auto_reg and detectors is not None and planes1[i] is not None:
+            mask, dinfo = detectors[i].detect(depth, K, T_base_cam, planes1[i])
+            if mask is not None:
+                print(f"[perception] {name}: auto-detected mask on first camera ({dinfo})", flush=True)
             else:
-                Worker = CameraWorker
-            workers = [Worker("first", cam, K, T_base_cam, ests, p.track_iters, p.register_iters, fit_checker,
-                              detectors, planes1, tracker, wake),
-                       Worker("second", second["cam"], second["K"], second["T_base_cam"], second["ests"],
-                              p.track_iters, p.register_iters, fit_checker, detectors2, planes2,
-                              ParallelTracker(second["ests"]) if parallel else None, wake)]
-            tracker = None   # the first worker owns it now
-            for w in workers:
-                w.start()
-            from deploy.perception.pose_filter import TwoCamFilter
-            filters = []
-            for i, (name, sym) in enumerate(zip(names, syms)):
-                f = TwoCamFilter(sym.shape, sigma_mm=float(p.get("filter_sigma_mm", 5.0)),
-                                 sigma_deg=float(p.get("filter_sigma_deg", 3.0)), q_acc=float(p.get("filter_q_acc", 2.0)),
-                                 q_angacc=float(p.get("filter_q_angacc", 100.0)),
-                                 gate_mm=float(p.get("filter_gate_mm", 30.0)), gate_deg=float(p.get("filter_gate_deg", 45.0)),
-                                 lost_n=int(p.get("fuse_lost_frames", 10)))
-                f.reset(last_good[i], t)   # the first camera's registered pose (after the colour vote, if on)
-                filters.append(f)
-                warn = ("  WARNING: under 120 deg, a fast turn could land on the wrong copy"
-                        if f.margin_deg < 120 else "")
-                print(f"[perception] {name}: filter on {len(sym.shape)} symmetric copies, smallest angle between two "
-                      f"{f.margin_deg:.0f} deg (rotation gate capped at {np.degrees(f.gate_th_max):.0f} deg){warn}",
-                      flush=True)
-            print(f"[perception] each camera tracks in its own {'process' if in_process else 'thread'}; every pose "
-                  "goes into the filter as it arrives", flush=True)
-            fuse_two_cameras(p, pub, names, workers, wake, filters, auto_rereg, rereg_period, hold_s, debug)
-            return
-
-        # 2. track every new frame
-        seq, last_t, n, t_print, t_image, track_s = 0, t, 0, time.time(), 0.0, 0.0
-        stages = StageTimes()
-        while True:
-            rgb, depth, t = cam.latest_rgbd()
-            if t == last_t:            # no new camera frame yet
-                time.sleep(0.002)
-                continue
-            last_t = t
-            t0 = time.perf_counter()
-            stages.start()
-            if tracker is not None:
-                T_cam_last = tracker.track(rgb, depth, K, p.track_iters)
-            else:
-                T_cam_last = [est.track_one(rgb=rgb, depth=depth, K=K, iteration=p.track_iters) for est in ests]
-            T_base_objs = [T_base_cam @ T for T in T_cam_last]
-            stages.mark("track1")
-            fit1 = ([fit_checker.check(i, ests[i], T_cam_last[i], T_base_objs[i], depth, K) for i in range(len(names))]
-                    if fit_checker is not None else None)
-            stages.mark("fit1")
-            base1, T2, T2_cam, _t2, w2, fit2 = list(T_base_objs), None, None, None, None, None
-            valid_objs = [True] * len(names)
-
-            if second is not None:
-                rgb2, depth2, _t2 = second["cam"].latest_rgbd()
-                stages.mark("grab2")
-                T2_cam = [est.track_one(rgb=rgb2, depth=depth2, K=second["K"], iteration=p.track_iters)
-                          for est in second["ests"]]
-                T2 = [second["T_base_cam"] @ T for T in T2_cam]
-                stages.mark("track2")
-                fit2 = ([fit_checker.check(i, second["ests"][i], T2_cam[i], T2[i], depth2, second["K"])
-                         for i in range(len(names))] if fit_checker is not None else None)
-                stages.mark("fit2")
-                fused = []
-                for i, (A, B) in enumerate(zip(T_base_objs, T2)):
-                    fA = fit1[i] if fit1 is not None else None
-                    fB = fit2[i] if fit2 is not None else None
-                    F, lost, is_valid = fusers[i].fuse(A, B, fA, fB)
-                    if is_valid:
-                        last_good[i] = F
-                        last_valid_t[i] = t
-                        held_warned[i] = False
-                        fused.append(F)
-                        valid_objs[i] = True
-                        if lost in (0, 1):   # restart the failing/lost camera ONLY from the passing one
-                            T_base_cam_lost = T_base_cam if lost == 0 else second["T_base_cam"]
-                            est_lost = ests[i] if lost == 0 else second["ests"][i]
-                            restart_tracker(est_lost, np.linalg.inv(T_base_cam_lost) @ fusers[i].cam_pose(lost))
-                            print(f"[perception] {names[i]}: the {('first', 'second')[lost]} camera lost it; "
-                                  f"restarted from the passing camera", flush=True)
-                    else:
-                        valid_objs[i] = False
-                        fused.append(last_good[i])
-                        if not held_warned[i] and (t - last_valid_t[i]) > hold_s:
-                            print(f"[perception] {names[i]}: BOTH cameras failed fit check "
-                                  f"(c1 in={fA['inlier']:.2f}/bg={fA['bg']:.2f}, c2 in={fB['inlier']:.2f}/bg={fB['bg']:.2f}); "
-                                  f"holding/pausing publish until auto re-registration", flush=True)
-                            held_warned[i] = True
-                        if auto_rereg and lost == "both" and (t - last_rereg_t[i]) >= rereg_period:
-                            last_rereg_t[i] = t
-                            # Try camera 1 first, then camera 2; accept only if depth fit check passes!
-                            for c_idx, (c_rgb, c_depth, c_K, c_Tbc, c_est, c_plane) in enumerate((
-                                (rgb, depth, K, T_base_cam, ests[i], planes1[i]),
-                                (rgb2, depth2, second["K"], second["T_base_cam"], second["ests"][i], planes2[i]),
-                            )):
-                                if c_plane is None:
-                                    continue
-                                m_auto, minfo = detectors[i].detect(c_depth, c_K, c_Tbc, c_plane)
-                                if m_auto is None:
-                                    continue
-                                T_new_cam = c_est.register(K=c_K, rgb=c_rgb, depth=c_depth, ob_mask=m_auto,
-                                                           iteration=p.register_iters)
-                                T_new_base = c_Tbc @ T_new_cam
-                                fc_new = fit_checker.check(i, c_est, T_new_cam, T_new_base, c_depth, c_K)
-                                if fc_new["ok"]:
-                                    if use_flip:   # which symmetric copy, by colour in both cameras
-                                        T_flip = flips[i].at_registration(T_new_base, views_of(rgb, depth, rgb2, depth2))
-                                        if not np.allclose(T_flip, T_new_base):
-                                            T_new_base = T_flip
-                                            restart_tracker(c_est, np.linalg.inv(c_Tbc) @ T_new_base)
-                                    F_new = fusers[i].reset(T_new_base, c_idx)
-                                    # Immediately sync the other camera to the newly registered pose
-                                    other = 1 - c_idx
-                                    T_bc_other = second["T_base_cam"] if other == 1 else T_base_cam
-                                    est_other = second["ests"][i] if other == 1 else ests[i]
-                                    restart_tracker(est_other, np.linalg.inv(T_bc_other) @ fusers[i].cam_pose(other))
-                                    last_good[i] = F_new
-                                    last_valid_t[i] = t
-                                    held_warned[i] = False
-                                    fused[-1] = F_new
-                                    valid_objs[i] = True
-                                    rereg_count[i] += 1
-                                    print(f"[perception] {names[i]}: auto re-registered on {('first', 'second')[c_idx]} "
-                                          f"camera ({minfo}, inlier={fc_new['inlier']:.2f}, bg={fc_new['bg']:.2f}); "
-                                          f"synced both trackers", flush=True)
-                                    break
-                w2 = [f.w2 for f in fusers]
-                T_base_objs = fused
-            elif fit1 is not None:
-                # Single-camera mode with depth fit check & automatic re-registration
-                for i in range(len(names)):
-                    if fit1[i]["ok"]:
-                        last_good[i] = T_base_objs[i]
-                        last_valid_t[i] = t
-                        single_bad[i] = 0
-                        held_warned[i] = False
-                        valid_objs[i] = True
-                    else:
-                        single_bad[i] += 1
-                        valid_objs[i] = False
-                        T_base_objs[i] = last_good[i]
-                        if not held_warned[i] and (t - last_valid_t[i]) > hold_s:
-                            print(f"[perception] {names[i]}: lost (inlier={fit1[i]['inlier']:.2f}, bg={fit1[i]['bg']:.2f}); "
-                                  f"pausing publish until auto re-registration", flush=True)
-                            held_warned[i] = True
-                        if auto_rereg and single_bad[i] >= int(p.get("fuse_lost_frames", 10)) and (t - last_rereg_t[i]) >= rereg_period and planes1[i] is not None:
-                            last_rereg_t[i] = t
-                            m_auto, minfo = detectors[i].detect(depth, K, T_base_cam, planes1[i])
-                            if m_auto is not None:
-                                T_new_cam = ests[i].register(K=K, rgb=rgb, depth=depth, ob_mask=m_auto,
-                                                             iteration=p.register_iters)
-                                T_new_base = T_base_cam @ T_new_cam
-                                fc_new = fit_checker.check(i, ests[i], T_new_cam, T_new_base, depth, K)
-                                if fc_new["ok"]:
-                                    if use_flip:   # which symmetric copy, by colour
-                                        T_flip = flips[i].at_registration(T_new_base, views_of(rgb, depth))
-                                        if not np.allclose(T_flip, T_new_base):
-                                            T_new_base = T_flip
-                                            restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ T_new_base)
-                                    last_good[i] = T_new_base
-                                    last_valid_t[i] = t
-                                    single_bad[i] = 0
-                                    held_warned[i] = False
-                                    T_base_objs[i] = T_new_base
-                                    valid_objs[i] = True
-                                    rereg_count[i] += 1
-                                    print(f"[perception] {names[i]}: auto re-registered ({minfo}, "
-                                          f"inlier={fc_new['inlier']:.2f}, bg={fc_new['bg']:.2f})", flush=True)
-
-            stages.mark("fuse")   # fusion, restarts and re-registration (or the one-camera hold logic)
-            if use_flip:
-                # every frame: switch to another symmetric copy when the colour vote clearly prefers it
-                v = views_of(rgb, depth, *((rgb2, depth2) if second is not None else ()))
-                for i in range(len(names)):
-                    if not valid_objs[i]:
-                        flips[i].reset()
-                        continue
-                    T_new = flips[i].step(T_base_objs[i], v)
-                    if T_new is None:
-                        continue
-                    print(f"[perception] {names[i]}: colour vote turned the pose to another symmetric copy "
-                          f"(votes {flips[i].last[0]}, {flips[i].last[1]} px)", flush=True)
-                    T_base_objs[i] = last_good[i] = T_new
-                    if second is not None:
-                        fusers[i].reset(T_new, 0)
-                        restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ fusers[i].cam_pose(0))
-                        restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ fusers[i].cam_pose(1))
-                    else:
-                        restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ T_new)
-
-            stages.mark("flip")
-            if debug is not None:
-                inv1 = np.linalg.inv(T_base_cam)
-                debug.put({"t": t, "t2": _t2, "ms": dict(stages.cur), "base1": base1, "base2": T2, "fused": T_base_objs,
-                           "w2": w2, "fit1": fit1, "fit2": fit2, "valid": valid_objs,
-                           "cam1": (rgb, K, T_cam_last,
-                                    [inv1 @ T if v else None for T, v in zip(T_base_objs, valid_objs)] if second is not None else None),
-                           "cam2": (rgb2, second["K"], T2_cam, None) if second is not None else None})
-            stages.mark("debug")
-            track_s += time.perf_counter() - t0
-            pos = np.array([T[:3, 3] for T in T_base_objs])
-            # Publish object_pose while valid OR within the brief hold_s bridge; stop publishing if lost > hold_s
-            can_publish = all(v or (t - lv) <= hold_s for v, lv in zip(valid_objs, last_valid_t))
-            if can_publish:
-                send_object_poses(pub, seq, t, names, pos, np.array([matrix_to_quat_wxyz(T[:3, :3]) for T in T_base_objs]))
-                seq += 1
-            if p.image_hz > 0 and t - t_image >= 1.0 / p.image_hz:   # JPEG costs a few ms per frame
-                send(pub, "camera_image", {"seq": seq, "t": t, "jpeg": encode_jpeg(rgb, p.image_jpeg_quality)})
-                t_image = t
-            stages.mark("publish")
-            stages.end()
-
-            n += 1
-            if time.time() - t_print > 5.0:
-                status_tag = "" if all(valid_objs) else " [LOST/HOLD]"
-                print(f"[perception] {n / (time.time() - t_print):.1f} Hz, track {1000 * track_s / n:.1f} ms/frame, "
-                      f"pos {np.round(pos, 3).tolist()}, latency {1000 * (time.time() - t):.0f} ms{status_tag}", flush=True)
-                print(f"[perception] ms/step: {stages.report()}", flush=True)
-                msg = ("; ".join(f"{nm}: {f.report()}" for nm, f in zip(names, fusers) if f.stats["blend"] + f.stats["pick"]
-                                 + f.stats["single"] + f.stats["hold"]) if fusers is not None else "")
-                if msg:
-                    if sum(rereg_count):
-                        msg += f"; auto_rereg {rereg_count}"
-                    print(f"[perception] {msg}", flush=True)
-                n, t_print, track_s = 0, time.time(), 0.0
-    finally:
-        for w in workers:   # before the cameras and the debug recorder they feed
-            w.stop()
-        if debug is not None:
-            debug.close()
-        if tracker is not None:
-            tracker.close()
-        stop_frames.set()
-        cam.stop()
+                print(f"[perception] {name}: auto-detection found no object on the pad: "
+                      f"{'; '.join(dinfo.get('rejected', [])) or dinfo}", flush=True)
+        elif auto_reg and detectors is not None:
+            print(f"[perception] {name}: auto-detection: no pad found in depth (fewer than 1500 points "
+                  "at the pad's place and height): extrinsics off, or the pad moved", flush=True)
+        if mask is None:
+            print(f"[perception] object {i + 1}/{len(names)}: {name}. Click 4 corners of a box around it.",
+                  flush=True)
+            mask = select_mask(rgb)
+        t0 = time.time()
+        T_cam_last[i] = est.register(K=K, rgb=rgb, depth=depth, ob_mask=mask, iteration=p.register_iters)
+        fit_msg = ""
+        if fit_checker is not None:
+            fc = fit_checker.check(i, est, T_cam_last[i], T_base_cam @ T_cam_last[i], depth, K)
+            fit_msg = f" (fit ok={fc['ok']} inlier={fc['inlier']:.2f} bg={fc['bg']:.2f})"
+        print(f"[perception] {name} registered in {time.time() - t0:.2f} s{fit_msg}.", flush=True)
         if second is not None:
-            second["cam"].stop()
+            rgb2, depth2, _ = second["cam"].latest_rgbd()
+            if detectors is not None and planes2[i] is None:
+                planes2[i] = detectors[i].fit_plane(depth2, second["K"], second["T_base_cam"])
+            mask2 = None
+            if auto_reg and detectors is not None and planes2[i] is not None:
+                mask2, dinfo2 = detectors[i].detect(depth2, second["K"], second["T_base_cam"], planes2[i])
+                if mask2 is not None:
+                    print(f"[perception] {name}: auto-detected mask on second camera ({dinfo2})", flush=True)
+            if mask2 is None:
+                print(f"[perception] {name}, SECOND camera ({second['name']}): click 4 corners of a box around it.",
+                      flush=True)
+                mask2 = select_mask(rgb2)
+            T2_init = second["ests"][i].register(K=second["K"], rgb=rgb2, depth=depth2, ob_mask=mask2,
+                                                 iteration=p.register_iters)
+            fit_msg2 = ""
+            if fit_checker is not None:
+                fc2 = fit_checker.check(i, second["ests"][i], T2_init, second["T_base_cam"] @ T2_init, depth2, second["K"])
+                fit_msg2 = f" (fit ok={fc2['ok']} inlier={fc2['inlier']:.2f} bg={fc2['bg']:.2f})"
+            print(f"[perception] {name} registered on the second camera{fit_msg2}.", flush=True)
+            # turn the second camera's pose onto the first camera's copy (over the shape symmetries)
+            T2_base = canon(second["T_base_cam"] @ T2_init, T_base_cam @ T_cam_last[i], syms[i].shape)
+            restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ T2_base)
+        if use_flip:
+            T1_base = T_base_cam @ T_cam_last[i]
+            T1_new = flips[i].at_registration(
+                T1_base, views_of(rgb, depth, *((rgb2, depth2) if second is not None else ())))
+            if not np.allclose(T1_new, T1_base):
+                S = np.linalg.inv(T1_base) @ T1_new             # the symmetry the vote chose
+                T_cam_last[i] = np.linalg.inv(T_base_cam) @ T1_new
+                restart_tracker(est, T_cam_last[i])
+                if second is not None:
+                    restart_tracker(second["ests"][i], np.linalg.inv(second["T_base_cam"]) @ T2_base @ S)
+                print(f"[perception] {name}: colour vote turned the registered pose to another symmetric copy "
+                      f"(votes {flips[i].last[0]}, {flips[i].last[1]} px)", flush=True)
+    print(f"[perception] tracking{' in parallel' if parallel else ''}"
+          f"{' with both cameras' if second is not None else ''}"
+          f"{' [depth fit + auto-recovery]' if use_fit else ''}. Ctrl-C stops.", flush=True)
+    last_good = [T_base_cam @ T for T in T_cam_last]
+    last_valid_t = [t] * len(names)
+    last_rereg_t = [0.0] * len(names)
+    single_bad = [0] * len(names)
+    rereg_count = [0] * len(names)
+    held_warned = [False] * len(names)
 
+    if second is not None:
+        # 2. two cameras: one tracking process each, every result filtered here as it arrives
+        wake = threading.Event()
+        workers = []
 
-_REGISTER_LOCK = threading.Lock()   # one register at a time: both cameras' estimators share the scorer
+        def end_workers() -> None:
+            for w in workers:   # both at once: each takes a second or two to end
+                w.request_stop()
+            for w in workers:
+                w.stop()
+        cleanup.append(("the tracking processes", end_workers))
+        for name, c, K_c, T_bc, es, planes in (
+                ("first", cam, K, T_base_cam, ests, planes1),
+                ("second", second["cam"], second["K"], second["T_base_cam"], second["ests"], planes2)):
+            workers.append(CameraProcess(name, c, K_c, T_bc, es, p.track_iters, p.register_iters, fit_checker,
+                                         detectors, planes, parallel, wake, mesh_paths, fp_dir))
+        for w in workers:
+            w.start()
+        from deploy.perception.pose_filter import TwoCamFilter
+        filters = []
+        for i, (name, sym) in enumerate(zip(names, syms)):
+            f = TwoCamFilter(sym.shape, sigma_mm=float(p.get("filter_sigma_mm", 5.0)),
+                             sigma_deg=float(p.get("filter_sigma_deg", 3.0)), q_acc=float(p.get("filter_q_acc", 2.0)),
+                             q_angacc=float(p.get("filter_q_angacc", 100.0)),
+                             gate_mm=float(p.get("filter_gate_mm", 30.0)), gate_deg=float(p.get("filter_gate_deg", 45.0)),
+                             lost_n=int(p.get("fuse_lost_frames", 10)))
+            f.reset(last_good[i], t)   # the first camera's registered pose (after the colour vote, if on)
+            filters.append(f)
+            warn = ("  WARNING: under 120 deg, a fast turn could land on the wrong copy"
+                    if f.margin_deg < 120 else "")
+            print(f"[perception] {name}: filter on {len(sym.shape)} symmetric copies, smallest angle between two "
+                  f"{f.margin_deg:.0f} deg (rotation gate capped at {np.degrees(f.gate_th_max):.0f} deg){warn}",
+                  flush=True)
+        print("[perception] each camera tracks in its own process; every pose goes into the filter as it "
+              "arrives", flush=True)
+        fuse_two_cameras(p, pub, names, workers, wake, filters, auto_rereg, rereg_period, hold_s, debug)
+        return
+
+    # 2. one camera: track every new frame
+    seq, last_t, n, t_print, t_image, track_s = 0, t, 0, time.time(), 0.0, 0.0
+    stages = StageTimes()
+    while True:
+        rgb, depth, t = cam.latest_rgbd()
+        if t == last_t:            # no new camera frame yet
+            time.sleep(0.002)
+            continue
+        last_t = t
+        t0 = time.perf_counter()
+        stages.start()
+        if tracker is not None:
+            T_cam_last = tracker.track(rgb, depth, K, p.track_iters)
+        else:
+            T_cam_last = [est.track_one(rgb=rgb, depth=depth, K=K, iteration=p.track_iters) for est in ests]
+        T_base_objs = [T_base_cam @ T for T in T_cam_last]
+        stages.mark("track1")
+        fit1 = ([fit_checker.check(i, ests[i], T_cam_last[i], T_base_objs[i], depth, K) for i in range(len(names))]
+                if fit_checker is not None else None)
+        stages.mark("fit1")
+        base1 = list(T_base_objs)
+        valid_objs = [True] * len(names)
+
+        if fit1 is not None:
+            # depth fit check & automatic re-registration
+            for i in range(len(names)):
+                if fit1[i]["ok"]:
+                    last_good[i] = T_base_objs[i]
+                    last_valid_t[i] = t
+                    single_bad[i] = 0
+                    held_warned[i] = False
+                    valid_objs[i] = True
+                else:
+                    single_bad[i] += 1
+                    valid_objs[i] = False
+                    T_base_objs[i] = last_good[i]
+                    if not held_warned[i] and (t - last_valid_t[i]) > hold_s:
+                        print(f"[perception] {names[i]}: lost (inlier={fit1[i]['inlier']:.2f}, bg={fit1[i]['bg']:.2f}); "
+                              f"pausing publish until auto re-registration", flush=True)
+                        held_warned[i] = True
+                    if auto_rereg and single_bad[i] >= int(p.get("fuse_lost_frames", 10)) and (t - last_rereg_t[i]) >= rereg_period and planes1[i] is not None:
+                        last_rereg_t[i] = t
+                        m_auto, minfo = detectors[i].detect(depth, K, T_base_cam, planes1[i])
+                        if m_auto is not None:
+                            T_new_cam = ests[i].register(K=K, rgb=rgb, depth=depth, ob_mask=m_auto,
+                                                         iteration=p.register_iters)
+                            T_new_base = T_base_cam @ T_new_cam
+                            fc_new = fit_checker.check(i, ests[i], T_new_cam, T_new_base, depth, K)
+                            if fc_new["ok"]:
+                                if use_flip:   # which symmetric copy, by colour
+                                    T_flip = flips[i].at_registration(T_new_base, views_of(rgb, depth))
+                                    if not np.allclose(T_flip, T_new_base):
+                                        T_new_base = T_flip
+                                        restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ T_new_base)
+                                last_good[i] = T_new_base
+                                last_valid_t[i] = t
+                                single_bad[i] = 0
+                                held_warned[i] = False
+                                T_base_objs[i] = T_new_base
+                                valid_objs[i] = True
+                                rereg_count[i] += 1
+                                print(f"[perception] {names[i]}: auto re-registered ({minfo}, "
+                                      f"inlier={fc_new['inlier']:.2f}, bg={fc_new['bg']:.2f})", flush=True)
+
+        stages.mark("hold")   # hold and re-registration
+        if use_flip:
+            # every frame: switch to another symmetric copy when the colour vote clearly prefers it
+            v = views_of(rgb, depth)
+            for i in range(len(names)):
+                if not valid_objs[i]:
+                    flips[i].reset()
+                    continue
+                T_new = flips[i].step(T_base_objs[i], v)
+                if T_new is None:
+                    continue
+                print(f"[perception] {names[i]}: colour vote turned the pose to another symmetric copy "
+                      f"(votes {flips[i].last[0]}, {flips[i].last[1]} px)", flush=True)
+                T_base_objs[i] = last_good[i] = T_new
+                restart_tracker(ests[i], np.linalg.inv(T_base_cam) @ T_new)
+
+        stages.mark("flip")
+        if debug is not None:
+            debug.put({"t": t, "t2": None, "ms": dict(stages.cur), "base1": base1, "base2": None,
+                       "fused": T_base_objs, "w2": None, "fit1": fit1, "fit2": None, "valid": valid_objs,
+                       "cam1": (rgb, K, T_cam_last, None), "cam2": None})
+        stages.mark("debug")
+        track_s += time.perf_counter() - t0
+        pos = np.array([T[:3, 3] for T in T_base_objs])
+        # Publish object_pose while valid OR within the brief hold_s bridge; stop publishing if lost > hold_s
+        can_publish = all(v or (t - lv) <= hold_s for v, lv in zip(valid_objs, last_valid_t))
+        if can_publish:
+            send_object_poses(pub, seq, t, names, pos, np.array([matrix_to_quat_wxyz(T[:3, :3]) for T in T_base_objs]))
+            seq += 1
+        if p.image_hz > 0 and t - t_image >= 1.0 / p.image_hz:   # JPEG costs a few ms per frame
+            send(pub, "camera_image", {"seq": seq, "t": t, "jpeg": encode_jpeg(rgb, p.image_jpeg_quality)})
+            t_image = t
+        stages.mark("publish")
+        stages.end()
+
+        n += 1
+        if time.time() - t_print > 5.0:
+            status_tag = "" if all(valid_objs) else " [LOST/HOLD]"
+            print(f"[perception] {n / (time.time() - t_print):.1f} Hz, track {1000 * track_s / n:.1f} ms/frame, "
+                  f"pos {np.round(pos, 3).tolist()}, latency {1000 * (time.time() - t):.0f} ms{status_tag}", flush=True)
+            print(f"[perception] ms/step: {stages.report()}", flush=True)
+            if sum(rereg_count):
+                print(f"[perception] auto_rereg {rereg_count}", flush=True)
+            n, t_print, track_s = 0, time.time(), 0.0
 
 
 @dataclass
 class CamResult:
-    """One camera's tracking of one frame (CameraWorker)."""
+    """One camera's tracking of one frame (CameraProcess)."""
     seq: int                 # the worker's step count: a new result has a new seq
-    gen: int                 # commands the worker had run before tracking this frame (CameraWorker.fresh)
+    gen: int                 # commands the worker had run before tracking this frame (CameraProcess.fresh)
     t: float                 # the frame's capture time
     rgb: np.ndarray
     depth: np.ndarray
@@ -532,7 +448,7 @@ class CamResult:
 
 @dataclass
 class RegResult:
-    """A re-registration a CameraWorker ran on its newest frame. ok: an object was detected and the registered pose
+    """A re-registration a CameraProcess ran on its newest frame. ok: an object was detected and the registered pose
     passes the depth fit check."""
     i: int
     ok: bool
@@ -545,144 +461,42 @@ class RegResult:
     depth: np.ndarray | None = None
 
 
-class CameraWorker:
-    """One camera's FoundationPose on its own thread and CUDA stream. It takes the camera's newest frame, tracks every
-    object on it (track_one, then the depth fit check), keeps the result as latest(), wakes the fusion thread, and
-    takes the next newest frame. The two cameras' workers run at the same time, each at its own rate.
+def start_mps() -> None:
+    """Start an MPS daemon for this process and its children, so the two cameras' processes use the GPU at the same
+    time instead of taking turns (tracking + fit check 15 -> 10.6 ms per frame, RTX 5090). Call it before the first
+    use of CUDA.
 
-    Only the worker touches its estimators. The fusion thread changes them through commands (restart, reregister),
-    which the worker runs between frames on its own stream. Each command bumps gen, and fresh(result) says whether a
-    result was tracked after every command posted so far (a result tracked from the pose before a restart is not)."""
-
-    def __init__(self, name: str, cam, K: np.ndarray, T_base_cam: np.ndarray, ests: list, track_iters: int,
-                 register_iters: int, fit_checker=None, detectors=None, planes=None, tracker=None,
-                 wake: threading.Event | None = None) -> None:
-        import torch
-        self.name, self.cam, self.K, self.T_base_cam, self.ests = name, cam, K, T_base_cam, ests
-        self.iters, self.reg_iters = track_iters, register_iters
-        self.fit_checker, self.detectors, self.planes, self.tracker = fit_checker, detectors, planes, tracker
-        self.wake = wake if wake is not None else threading.Event()
-        self.stream = torch.cuda.Stream()
-        self.stages = StageTimes()
-        self.steps = 0              # frames tracked
-        self.error: BaseException | None = None
-        self._lock = threading.Lock()
-        self._cmds: list = []
-        self._regs: list = []
-        self._latest: CamResult | None = None
-        self._gen = 0               # commands run (worker thread)
-        self._posted = 0            # commands posted (fusion thread)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name=f"track-{name}", daemon=True)
-
-    # the fusion thread's side
-    def start(self) -> None:
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=5.0)
-        if self.tracker is not None:
-            self.tracker.close()
-
-    def restart(self, i: int, T_cam_obj: np.ndarray) -> None:
-        """Restart object i's tracker at T_cam_obj (restart_tracker), before the worker's next frame."""
-        self._post(("restart", i, np.array(T_cam_obj, dtype=float)))
-
-    def reregister(self, i: int) -> None:
-        """Detect object i on the pad and register it on the newest frame; the answer comes from take_regs()."""
-        self._post(("reregister", i))
-
-    def _post(self, cmd: tuple) -> None:
-        with self._lock:
-            self._cmds.append(cmd)
-            self._posted += 1
-
-    def latest(self) -> CamResult | None:
-        with self._lock:
-            return self._latest
-
-    def fresh(self, res: CamResult) -> bool:
-        with self._lock:
-            return res.gen >= self._posted
-
-    def take_regs(self) -> list:
-        with self._lock:
-            regs, self._regs = self._regs, []
-        return regs
-
-    def check(self) -> None:
-        """Raise the worker thread's error, if it stopped on one."""
-        if self.error is not None:
-            raise RuntimeError(f"[perception] the {self.name} camera's tracking thread failed") from self.error
-
-    def report(self) -> str:
-        with self._lock:
-            return self.stages.report()
-
-    # the worker thread
-    def _run(self) -> None:
-        import torch
-        last_t = None
-        try:
-            with torch.cuda.stream(self.stream):
-                while not self._stop.is_set():
-                    self._run_commands(torch)
-                    if self.cam.latest_color()[1] == last_t:   # no new camera frame yet (latest_rgbd copies depth)
-                        time.sleep(0.002)
-                        continue
-                    rgb, depth, t = self.cam.latest_rgbd()
-                    last_t = t
-                    gen = self._gen
-                    self.stages.start()
-                    if self.tracker is not None:
-                        T_cam = self.tracker.track(rgb, depth, self.K, self.iters)
-                    else:
-                        T_cam = [est.track_one(rgb=rgb, depth=depth, K=self.K, iteration=self.iters)
-                                 for est in self.ests]
-                    T_base = [self.T_base_cam @ T for T in T_cam]
-                    self.stages.mark("track")
-                    fit = ([self.fit_checker.check(i, self.ests[i], T_cam[i], T_base[i], depth, self.K)
-                            for i in range(len(self.ests))] if self.fit_checker is not None else None)
-                    self.stages.mark("fit")
-                    with self._lock:
-                        self.stages.end()
-                        self.steps += 1
-                        self._latest = CamResult(self.steps, gen, t, rgb, depth, T_cam, T_base, fit)
-                    self.wake.set()
-        except BaseException as e:   # noqa: BLE001 (re-raised in the fusion thread by check())
-            self.error = e
-            self.wake.set()
-
-    def _run_commands(self, torch) -> None:
-        with self._lock:
-            cmds, self._cmds = self._cmds, []
-        if not cmds:
-            return
-        for cmd in cmds:
-            if cmd[0] == "restart":
-                restart_tracker(self.ests[cmd[1]], cmd[2])
-            else:
-                reg = self._register(cmd[1])
-                with self._lock:
-                    self._regs.append(reg)
-            self._gen += 1
-        torch.cuda.current_stream().synchronize()   # the new poses are ready for a ParallelTracker's own streams
-        self.wake.set()
-
-    def _register(self, i: int) -> RegResult:
-        if self.detectors is None or self.fit_checker is None or self.planes[i] is None:
-            return RegResult(i, False, {"rejected": ["no pad plane, detector or fit check on this camera"]})
-        rgb, depth, t = self.cam.latest_rgbd()
-        mask, info = self.detectors[i].detect(depth, self.K, self.T_base_cam, self.planes[i])
-        if mask is None:
-            return RegResult(i, False, info, t)
-        with _REGISTER_LOCK:
-            T_cam = self.ests[i].register(K=self.K, rgb=rgb, depth=depth, ob_mask=mask, iteration=self.reg_iters)
-        T_base = self.T_base_cam @ T_cam
-        fit = self.fit_checker.check(i, self.ests[i], T_cam, T_base, depth, self.K)
-        return RegResult(i, bool(fit["ok"]), info, t, T_cam, T_base, fit, rgb, depth)
+    The daemon is private: its own pipe folder, which only this process's environment names, so no other program on
+    the GPU joins it. It cannot be stopped from here (this process stays its client until it exits), so a small shell
+    waits for this process to end, however it ends, then stops the daemon and removes the folder. Without a working
+    daemon the cameras still track, only slower: a warning, not an error."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    exe = shutil.which("nvidia-cuda-mps-control")
+    if exe is None:
+        print("[perception] WARNING: no nvidia-cuda-mps-control: tracking without MPS (about 5 ms slower)", flush=True)
+        return
+    folder = tempfile.mkdtemp(prefix="perception_mps_")   # short: the pipe is a unix socket (path under 108 bytes)
+    mps_env = {"CUDA_MPS_PIPE_DIRECTORY": folder, "CUDA_MPS_LOG_DIRECTORY": folder}
+    env = {**os.environ, **mps_env}
+    try:
+        r = subprocess.run([exe, "-d"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=10, start_new_session=True)
+        ok = r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if not ok:
+        print("[perception] WARNING: the MPS daemon did not start: tracking without it (about 5 ms slower)", flush=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        return
+    subprocess.Popen(["/bin/sh", "-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.5; done; '
+                      'echo "quit -t 5" | "$2"; rm -rf -- "$3"', "sh", str(os.getpid()), exe, folder],
+                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)   # its own session: Ctrl-C does not reach it
+    os.environ.update(mps_env)
+    print("[perception] MPS daemon started for the tracking processes", flush=True)
 
 
 class _FrameBuffer:
@@ -752,12 +566,9 @@ class _StageMeans:
 
 
 class CameraProcess:
-    """CameraWorker's interface (fuse_two_cameras uses either), with the camera's FoundationPose in a child process of
-    its own (perception.camera_workers=process, the default). Two FoundationPose trackers on two threads of one
-    process hang or corrupt the heap (torch 2.0.0 + nvdiffrast 0.4.0: two threads that only call track_one, each with
-    its own estimator, networks and rasterizer, deadlock in the refiner; with the depth fit check the process aborts
-    on a heap corruption). A child process has its own CUDA context and Python interpreter, so nothing is shared and
-    the two cameras' Python work runs in parallel as well.
+    """One camera's FoundationPose in a child process of its own, tracking the camera's newest frame, then taking the
+    next newest. The two cameras' processes run at the same time, each at its own rate. A child has its own CUDA
+    context and Python interpreter, so nothing is shared between the cameras but the GPU (through MPS: start_mps).
 
         parent                                            child (spawned, one per camera)
           camera -> feeder thread -> shared memory  --->    newest frame -> track_one -> depth fit check
@@ -765,21 +576,23 @@ class CameraProcess:
           reader thread <- results, registrations   <---    capture time, T_cam per object, fit, stage ms
           restart / reregister / stop               --->    run between frames
 
-    Same arguments as CameraWorker, plus mesh_paths and fp_dir, from which the child loads FoundationPose
-    (load_foundationpose). ests gives each object's starting pose (its tracker's pose now, after registration); a
-    tracker (ParallelTracker, several objects) makes the child track its objects with its own ParallelTracker. A
-    result's CamResult carries the parent's own copy of that frame (rgb, depth), as with CameraWorker."""
+    ests gives each object's starting pose (its tracker's pose now, after registration); the child loads its own
+    FoundationPose from mesh_paths and fp_dir. parallel (several objects): the child tracks them with a
+    ParallelTracker. A result's CamResult carries the parent's own copy of that frame (rgb, depth).
+
+    The estimators are changed through commands (restart, reregister), which the child runs between frames. Each
+    command bumps gen, and fresh(result) says whether a result was tracked after every command posted so far (a
+    result tracked from the pose before a restart is not)."""
 
     def __init__(self, name: str, cam, K: np.ndarray, T_base_cam: np.ndarray, ests: list, track_iters: int,
-                 register_iters: int, fit_checker=None, detectors=None, planes=None, tracker=None,
-                 wake: threading.Event | None = None, *, mesh_paths: list, fp_dir) -> None:
+                 register_iters: int, fit_checker, detectors, planes, parallel: bool, wake: threading.Event,
+                 mesh_paths: list, fp_dir) -> None:
         import collections
         import multiprocessing as mp
         self.name, self.cam, self.K, self.T_base_cam = name, cam, K, T_base_cam
-        self.wake = wake if wake is not None else threading.Event()
+        self.wake = wake
         self.steps = 0
         self.error: BaseException | None = None
-        self._parent_tracker = tracker
         self._lock = threading.Lock()
         self._latest: CamResult | None = None
         self._regs: list = []
@@ -794,7 +607,7 @@ class CameraProcess:
         spec = {"name": name, "K": np.asarray(K, float), "T_base_cam": np.asarray(T_base_cam, float),
                 "mesh_paths": [str(m) for m in mesh_paths], "fp_dir": str(fp_dir), "track_iters": int(track_iters),
                 "register_iters": int(register_iters), "fit_checker": fit_checker, "detectors": detectors,
-                "planes": planes, "parallel": tracker is not None, "T0": [_pose_of(est) for est in ests],
+                "planes": planes, "parallel": parallel, "T0": [_pose_of(est) for est in ests],
                 "shm": self._buf.shm.name, "H": self._buf.H, "W": self._buf.W}
         self._proc = ctx.Process(target=_camera_process_main, args=(spec, self._cmd_q, self._res_q),
                                  name=f"track-{name}", daemon=True)
@@ -807,12 +620,14 @@ class CameraProcess:
         self._feeder.start()
         self._reader.start()
 
-    def stop(self) -> None:
-        self._stop.set()
-        try:
+    def request_stop(self) -> None:
+        """Ask the child to end, without waiting for it."""
+        if not self._stop.is_set():
+            self._stop.set()
             self._cmd_q.put(("stop",))
-        except (OSError, ValueError):
-            pass
+
+    def stop(self) -> None:
+        self.request_stop()
         self._proc.join(timeout=5.0)
         if self._proc.is_alive():
             self._proc.terminate()
@@ -824,8 +639,6 @@ class CameraProcess:
         for q in (self._cmd_q, self._res_q):
             q.close()
             q.cancel_join_thread()
-        if self._parent_tracker is not None:
-            self._parent_tracker.close()
 
     def restart(self, i: int, T_cam_obj: np.ndarray) -> None:
         """Restart object i's tracker at T_cam_obj (restart_tracker), before the child's next frame."""
@@ -928,7 +741,8 @@ def _pose_of(est) -> np.ndarray:
 
 def _camera_process_main(spec: dict, cmd_q, res_q) -> None:
     """CameraProcess's child: load FoundationPose, start every object at its pose, then track the newest frame in the
-    shared memory (and run commands between frames) until 'stop'."""
+    shared memory (and run commands between frames) until 'stop', or until the parent is gone (killed: no 'stop')."""
+    import multiprocessing as mp
     import queue
     import signal
     import traceback
@@ -965,6 +779,8 @@ def _camera_process_main(spec: dict, cmd_q, res_q) -> None:
                 break
             got = buf.read(last)
             if got is None:
+                if not mp.parent_process().is_alive():
+                    break
                 time.sleep(0.0005)
                 continue
             t0 = time.perf_counter()
@@ -1010,7 +826,7 @@ def _child_register(i: int, ests: list, got, spec: dict) -> tuple:
 
 def fuse_two_cameras(p, pub, names, workers, wake, filters, auto_rereg: bool, rereg_period: float, hold_s: float,
                      debug) -> None:
-    """Two cameras, each tracked on its own thread (CameraWorker). Each new pose from either camera goes into that
+    """Two cameras, each tracked in its own process (CameraProcess). Each new pose from either camera goes into that
     object's TwoCamFilter (deploy/perception/pose_filter.py) as soon as it arrives, and the filtered pose is published:
     one track that stays on one symmetric copy of the object, averages the cameras when both pass the depth fit check
     and follows the passing one otherwise. The filter's reports restart a lost camera's tracker from the filtered pose
@@ -1567,8 +1383,33 @@ def check_perception(cfg) -> None:
                              f"that object needs its own perception node")
 
 
+class CtrlC:
+    """Ctrl-C stops the node (KeyboardInterrupt) until its cleanup starts; from then on it is ignored, since it would
+    cut the cleanup short and leave threads sending while Python exits. Not ignored before that: a library can swallow
+    the interrupt (kornia's lazy imports do), and the next Ctrl-C must still work. The cleanup's waits have timeouts."""
+    asked = False
+
+    @classmethod
+    def install(cls) -> None:
+        import signal
+        signal.signal(signal.SIGINT, cls._on_sigint)
+
+    @classmethod
+    def _on_sigint(cls, _sig, _frame) -> None:
+        if not cls.asked:
+            print("\n[perception] stopping (a few seconds) ...", flush=True)
+        cls.asked = True
+        raise KeyboardInterrupt
+
+    @staticmethod
+    def ignore() -> None:
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 def main() -> None:
     cfg = load_config()
+    CtrlC.install()
     check_perception(cfg)
     if cfg.perception.source not in ("camera", "fake"):
         raise SystemExit(f"[perception] perception.source={cfg.perception.source}: camera | fake")
@@ -1577,8 +1418,13 @@ def main() -> None:
         (publish_fake if cfg.perception.source == "fake" else track_camera)(cfg, pub)
     except KeyboardInterrupt:
         pass
+    except Exception:
+        if not CtrlC.asked:   # else: an interrupted import or call failing on the way out
+            raise
     finally:
+        CtrlC.ignore()
         pub.close(linger=0)
+        print("[perception] stopped", flush=True)
 
 
 if __name__ == "__main__":

@@ -212,20 +212,18 @@ perception:
   extrinsics: deploy/calibration/extrinsics/left_camera_nov7.json   # T_base_cam from calibrate_compare.py (D415 821312062243)
   camera_serial: null       # null = the extrinsics file's camera_serial; perception.py refuses any other camera
   extrinsics_second: deploy/calibration/extrinsics/right_camera_nov30_4pm.json
-                            # a second camera's extrinsics (its serial from the file): FoundationPose on both, poses fused
-                            #   (SymFuser in deploy/perception/fusion.py + per-camera depth fit check). right_camera_nov30_4pm
+                            # a second camera's extrinsics (its serial from the file): FoundationPose on both, each in its
+                            #   own process (sharing the GPU through MPS, started by perception.py), every pose into a Kalman
+                            #   filter (deploy/perception/pose_filter.py) as it arrives. right_camera_nov30_4pm
                             #   agrees with left_camera_nov7 within 7.1 mm / 2.9 deg (vs 17.0 mm / 3.8 deg for nov14).
                             #   Set null to revert to single-camera (left only).
-  fuse_sigma_mm: 3.0        # two cameras (SymFuser): each weighted quality / (sigma^2 + its own recent jitter^2), compared
-                            #   up to the mesh's appearance symmetries, so two cameras on look-alike copies still blend
-  fuse_agree_mm: 20.0       # the cameras agree when within this distance (after the learned offset) ...
-  fuse_agree_deg: 15.0      # ... and this angle. Otherwise the better-fitting camera is published
-  fuse_lost_frames: 10      # disagreeing this many frames: the worse camera lost it, restarted from the other
-  fuse_hold_s: 0.30         # when BOTH cameras fail the depth fit check: hold last good pose up to this long, then stop publishing until re-registered
+  fuse_lost_frames: 10      # a camera failing this many poses in a row while the other is fine: restarted from the filter.
+                            #   (one camera: failing this many frames in a row: re-register)
+  fuse_hold_s: 0.30         # no camera pose accepted: hold the last good pose up to this long, then stop publishing until re-registered
   flip_check: true          # colour vote between the mesh's shape symmetries (copies the depth fit cannot tell apart), at
-                            #   registration and every frame. deploy/perception/flip.py
+                            #   registration (one camera: also every frame). deploy/perception/flip.py
   flip_share: 0.3           # another copy must win by this share of the pixels that tell the copies apart ...
-  flip_frames: 3            # ... on this many frames in a row before the pose is turned to it
+  flip_frames: 3            # ... (one camera) on this many frames in a row before the pose is turned to it
   fit_check: true           # render mesh depth (nvdiffrast, ~0.8 ms/cam) to verify each camera's pose against observed depth
   fit_tol_mm: 10.0          # rendered vs observed depth agreement tolerance (mm)
   fit_min_inlier: 0.30      # min fraction of rendered pixels matching observed depth (rejects heavy occlusion / loss)
@@ -242,12 +240,7 @@ perception:
   register_iters: 5         # FoundationPose refine iterations at the first frame (upstream default)
   track_iters: 2            # ... at every later frame (upstream default)
   parallel_track: true      # several objects: track them at once, one thread + CUDA stream each; false = one by one
-  async_cameras: true       # two cameras: each tracks on its own thread at its own rate, and every pose goes into a
-                            #   Kalman filter (deploy/perception/pose_filter.py) as it arrives; false = one loop, second
-                            #   camera tracked after the first, fused by SymFuser (the fuse_* keys above, flip_check)
-  camera_workers: process   # async_cameras: each camera's FoundationPose in its own process; thread = threads of one
-                            #   process (two FoundationPose trackers on threads hang or crash with torch 2.0.0)
-  filter_sigma_mm: 5.0      # async_cameras filter: a camera pose's position noise ...
+  filter_sigma_mm: 5.0      # two cameras' filter: a camera pose's position noise ...
   filter_sigma_deg: 3.0     # ... and rotation noise (both grown as the depth fit quality drops)
   filter_q_acc: 2.0         # white acceleration noise (m^2/s^3): higher follows sudden moves faster but jitters more
   filter_q_angacc: 100.0    # white angular acceleration noise (rad^2/s^3), the same for rotation

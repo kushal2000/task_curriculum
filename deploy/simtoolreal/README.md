@@ -91,6 +91,8 @@ $PY $D/run.py robot.mode=free_drive $ARM       # or: move it by hand; prints how
 
 # 2. perception (FoundationPose env): click 4 corners of a box around the object, then it tracks
 ~/miniconda3/envs/foundationpose/bin/python $D/perception.py
+#    two cameras (perception.extrinsics_second): one tracking process each, sharing the GPU through an MPS daemon that
+#    perception.py starts for itself and stops when it ends
 #    several objects: object.name=[a,b] (one box to click per object; the policy sees the first;
 #    give run.py the same object.name so the viewer draws them all)
 
