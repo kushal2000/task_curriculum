@@ -218,18 +218,28 @@ def load_debug(run: dict, logs: Path | None = None) -> dict | None:
     if best is None:
         return None
     d, rows = best
-    out = {"dir": d, "t": [], "cam1": [], "cam2": [], "fused": [], "w2": [], "valid": [], "fit1": [], "fit2": []}
+    out = {"dir": d, "t": [], "stamp": [], "cam1": [], "cam2": [], "fused": [], "w2": [], "valid": [], "why": [],
+           "fit1": [], "fit2": []}
     for r in rows:
         o = r["objects"].get(run["object"]) or next(iter(r["objects"].values()))
         out["t"].append(r["t"])
+        out["stamp"].append(max(r["t"], r.get("t2") or 0.0))
         for k in ("cam1", "cam2", "fused"):
             v = o.get(k)
             out[k].append(T_from(v[:3], v[3:7]) if v else None)
         out["w2"].append(o.get("w2"))
         out["valid"].append(o.get("valid"))
+        out["why"].append(o.get("why"))
         out["fit1"].append(o.get("fit1"))
         out["fit2"].append(o.get("fit2"))
     out["t"] = np.array(out["t"])
+    # stamp: the t each row's object_pose was published with. The newer of the two images' times, or cam1's in runs
+    # from before the pair fusion (2026-12-26): whichever this run's published poses have.
+    pub = run["pub_t"]
+    if len(pub):
+        found = [sum(abs(pub[nearest(pub, x)] - x) < 1e-3 for x in ts) for ts in (out["stamp"], out["t"])]
+        if found[1] > found[0]:
+            out["stamp"] = list(out["t"])
     return out
 
 
@@ -358,20 +368,42 @@ def latest(times: np.ndarray, t: float) -> int:
     return int(np.searchsorted(times, t, side="right")) - 1
 
 
+#: fusion.WHY in words
+WHY_TEXT = {"blend": "blend", "better": "cameras disagree, the clearly better fit", "nearest": "cameras disagree, no clearly "
+            "better fit: nearest the last pose", "alone": "one camera, the other failed its fit check",
+            "alone_late": "one camera, the other's frame is late", "late_hold": "last pose held, one camera is late and "
+            "the other's fit is poor", "hold": "last pose held, neither camera passes"}
+
+
+def why_text(row: dict) -> str:
+    """How the fusion chose this frame's pose, with the weights."""
+    why, w2 = row.get("why"), row["w2"]
+    share = "" if w2 is None else f" (cam1 {100 * (1 - w2):.0f}%, cam2 {100 * w2:.0f}%)"
+    return ("not in this log" if why is None else WHY_TEXT.get(why, why)) + share
+
+
 def poses_at_t(run: dict, t: float, replay: str = "none") -> tuple[dict, dict]:
-    """{name: T_base_obj or None} at time t (published, cam1, cam2, fused, replay), and the debug row (or {})."""
+    """{name: T_base_obj or None} at time t (published, cam1, cam2, fused, replay), and the debug row (or {}).
+    published: the pose published from the debug row's own pair of images. It carries the newer image's time, often a
+    few ms after cam1's, so the last one up to t would be the frame before. That one is taken without a debug row, or
+    when nothing was published for it; row["pub_age"] is then how old it is (s), else 0."""
     out = {k: None for k in ("published", "cam1", "cam2", "fused", "replay")}
     i = latest(run["pub_t"], t)
-    if i >= 0:
-        out["published"] = run["pub_T"][i]
     row = {}
     dbg = run["dbg"]
     if dbg is not None:
         j = nearest(dbg["t"], t)
         if abs(dbg["t"][j] - t) < 0.2:
-            row = {k: dbg[k][j] for k in ("cam1", "cam2", "fused", "w2", "valid", "fit1", "fit2")}
+            row = {k: dbg[k][j] for k in ("cam1", "cam2", "fused", "w2", "valid", "why", "fit1", "fit2")}
             for k in ("cam1", "cam2", "fused"):
                 out[k] = row[k]
+            if len(run["pub_t"]):
+                n = nearest(run["pub_t"], dbg["stamp"][j])
+                own = abs(run["pub_t"][n] - dbg["stamp"][j]) < 1e-3
+                i = n if own else i
+                row["pub_age"] = 0.0 if own or i < 0 else float(t - run["pub_t"][i])
+    if i >= 0:
+        out["published"] = run["pub_T"][i]
     if replay != "none" and replay in run["replays"]:
         rt, rT = run["replays"][replay]
         j = latest(rt, t)
@@ -461,7 +493,7 @@ def export(run: dict, replay: str, out_stem: str) -> None:
                    "poses": {n: pose_json(T) for n, T in poses.items() if T is not None}}
             status = f"t {t - t_all[0]:6.2f} s  frame {k1}"
             if row:
-                rec.update({"w2": row["w2"], "valid": row["valid"], "fit1": row["fit1"], "fit2": row["fit2"]})
+                rec.update({"w2": row["w2"], "valid": row["valid"], "why": row["why"], "fit1": row["fit1"], "fit2": row["fit2"]})
                 if "cam2" in cams:
                     status += f"  w2 {row['w2']}"
                 else:
@@ -798,7 +830,11 @@ def main() -> None:
             lines.append(f"{where} (policy {p0 - cams['cam1']['times'][0]:.2f} - {p1 - cams['cam1']['times'][0]:.2f} s, "
                          f"{run_dd.value.split(' | ')[-1]})")
         if row:
+            if "cam2" in cams:
+                lines.append(f"fusion: {why_text(row)}")
             lines.append(f"fusion weight w2 = {row['w2']}, valid = {row['valid']}")
+            if row.get("pub_age", 0.0) > 0.0:
+                lines.append(f"**nothing published for this frame**: showing the last one, {1000 * row['pub_age']:.0f} ms old")
             lines.append(f"cam1 fit: {fit_text(row['fit1'])}")
             lines.append(f"cam2 fit: {fit_text(row['fit2'])}")
             if row["cam1"] is not None and row["cam2"] is not None:
