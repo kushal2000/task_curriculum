@@ -1,0 +1,39 @@
+# probe_world (2026-12-23): the world of physics_probe.py. One fixed split sheet (split_d0_a100, 15 cm, 1 mm plates, 5 mm
+# contact shell) at the table centre, every DR off, no termination (the probe watches the sheet itself). The hinge
+# stiffness, damping, armature and the plates' mass are written per env by the probe; the values here are placeholders.
+base: rigid_cloth_right_wuji
+
+env:
+  episode_length_s: 1000.0
+  cloth:
+    start_height: 0.17
+    goal_angle_deg: [180.0, 180.0]
+  multi_finger:
+    progress_weights: [1.0]          # on only so the backend measures each finger's force on each half
+  rigid_cloth:
+    density: 1.0
+    joint_damping: 6.0e-4
+    joint_stiffness: 1.6e-2
+    contact_margin: 0.005
+  physx_chain:
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+  fold_pool:
+    shapes: [split_d0_a100]
+    one_shape_per_env: true
+    size_range: [0.15, 0.15]
+    reach_shift: [0.0, 0.0]
+    park_spacing: 0.5
+    thickness_range: [0.001, 0.001]
+  termination:
+    success_steps: 1000000
+    sheet_off_table: false
+    max_finger_penetration: 0.005    # > 0 only for the contact readout ...
+    finger_penetration_steps: 1000000  # ... it never ends an episode
+  domain_randomization:
+    cloth:
+      mass_scale: [1.0, 1.0]
+      hinge_stiffness: [0.0, 0.0]
+      hinge_damping_scale: [1.0, 1.0]
+      hinge_yield_deg: [0.0, 0.0]
+      contact_margin_offset: [0.0, 0.0]

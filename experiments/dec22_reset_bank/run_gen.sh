@@ -1,0 +1,7 @@
+#!/bin/bash
+# Scripted initial states (gen_plate2.py), one GPU:
+#   cluster/submit.sh --time=01:00:00 --job-name=reset_bank experiments/dec22_reset_bank/run_gen.sh [--n_fingers 1] [--out <dir>]
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export PYTHONUNBUFFERED=1 OMNI_KIT_ACCEPT_EULA=YES PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+exec .venv_isaacsim/bin/python experiments/dec22_reset_bank/gen_plate2.py --headless "$@"

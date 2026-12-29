@@ -1,0 +1,40 @@
+# bank_keypoint (2026-12-27): fold the square split sheet all the way, keypoint observation, with part of the episodes started
+# from the scripted reset bank (bank/merged.pt; mdp/reset_bank.py). split_angle's world (dec21_angle_progress) with:
+#
+#   sheet     split_d0_a100 only, 10-25 cm: the one shape the bank holds
+#   hinges    the new plate physics (dec26_new_plate_physics): hinge_from_geometry, stiffness 0.5-1.5 x lift-off,
+#             damping 1.5-3 x critical; density 1-10 kg/m^2 and 120 Hz are the base's
+#   progress  per degree of the crease, not paid while the stationary half is tilted over 30 deg
+#   starts    reset.bank: groups "pinch" / "lift" by group_weights; within a group its families and the start from home
+#             by their fold rates, equal shares at first; home at a fixed share
+#   success   the fold held 30 steps in a row, no finger condition (as dec26_new_plate_physics; Yibo, 12-27)
+#   goals     all four directions (no sector)
+# launch.sh sets the group weights, the hand's action (absolute | velocity) and the prior of each run.
+base: experiments/dec21_angle_progress/split_angle.yaml
+
+env:
+  multi_finger:
+    hold_fingers: 0
+  termination:
+    success_steps: 30
+  reward:
+    fold_progress: angle
+    progress_max_tilt_deg: 30.0
+  fold_pool:
+    families: null
+    family_designs: null
+    shapes: [split_d0_a100]
+    one_shape_per_env: true
+  reset:
+    bank:
+      path: experiments/dec22_reset_bank/bank/merged.pt
+      group_weights: {pinch: 0.5, lift: 0.5}
+      home_share: 0.25                 # fixed (Yibo, 12-27: the goal is the start from home)
+  domain_randomization:
+    cloth:
+      hinge_from_geometry: true
+      hinge_stiffness_ratio: [0.5, 1.5]
+      hinge_damping_ratio: [1.5, 3.0]
+      hinge_stiffness: [0.0, 0.0]
+      hinge_stiffness_log: false
+      hinge_damping_scale: [1.0, 1.0]

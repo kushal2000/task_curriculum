@@ -1,0 +1,21 @@
+# The RL seeds from the distilled student, with the student and its keypoint teacher, in the distillation world (d0 / d1, crease
+# 90 +- 60 deg, point-cloud DR and delays on, drift gate 6 cm). A point-cloud policy stays first: the env is built from the first entry.
+# cluster/submit.sh --time=06:00:00 --job-name=viewer experiments/viewer.sh rigidbody_flat --policies experiments/dec22_goal180_angle_pc/viewer_rl.yml env.fold_pool.one_shape_per_env=true env.fold_pool.shapes=[] env.fold_pool.goal_task.mode=off env.cloth.keypoint_tolerance=0.004 env.termination.success_steps=120
+"RL seed 1 ep4000":
+  checkpoint: outputs/2026-12-23/12-35-48/0_pcrl_goal180_angle_pcrl_split_d0to4_sector120_from_student_noise0.5_novaluehead_to6000_s1_460901/nn/snap_0_pcrl_goal180_angle_pcrl_split_d0to4_sector120_from_student_noise0.5_novaluehead_to6000_s1_460901_ep_4000.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml
+"RL seed 2 ep4000":
+  checkpoint: outputs/2026-12-23/11-12-13/0_pcrl_goal180_angle_pcrl_split_d0to4_sector120_from_student_noise0.5_to6000_s2_460881/nn/snap_0_pcrl_goal180_angle_pcrl_split_d0to4_sector120_from_student_noise0.5_to6000_s2_460881_ep_4000.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml
+"RL seed 3 ep4000":
+  checkpoint: outputs/2026-12-23/12-10-56/0_pcrl_goal180_angle_pcrl_split_d0to4_sector120_from_student_noise0.5_novaluehead_to6000_s3_460893/nn/snap_0_pcrl_goal180_angle_pcrl_split_d0to4_sector120_from_student_noise0.5_novaluehead_to6000_s3_460893_ep_4000.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml
+"RL seed 1 ep3000 (best in evaluation)":
+  checkpoint: outputs/2026-12-23/02-15-50/0_pcrl_goal180_angle_pcrl_split_d0to4_sector120_from_student_noise0.5_novaluehead_s1_460730/nn/snap_0_pcrl_goal180_angle_pcrl_split_d0to4_sector120_from_student_noise0.5_novaluehead_s1_460730_ep_3000.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml
+"student: point cloud, distilled from goal180_angle s2 ep7200":
+  checkpoint: outputs/distill/goal180_angle_pc_s1_460623/student_last.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml
+"teacher: keypoints, goal180_angle s2 ep7200":
+  checkpoint: outputs/2026-12-22/11-47-01/0_pxpool_split_d0d1_goal180_angle_continue_s2_460509/nn/snap_0_pxpool_split_d0d1_goal180_angle_continue_s2_460509_ep_7200.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml

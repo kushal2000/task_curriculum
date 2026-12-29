@@ -1,0 +1,14 @@
+# The four round-2 RL runs from the point-cloud Play prior (no teacher), in their training world (d0-d4, crease 90 +- 60 deg).
+# cluster/submit.sh --time=06:00:00 --job-name=viewer experiments/viewer.sh rigidbody_flat --port 8082 --policies experiments/dec22_goal180_angle_pc/viewer_rl_from_play.yml env.fold_pool.one_shape_per_env=true env.fold_pool.shapes=[] env.fold_pool.goal_task.mode=off env.cloth.keypoint_tolerance=0.004 env.termination.success_steps=120
+"mean pieces seed 1 ep9000":
+  checkpoint: outputs/2026-12-23/20-26-28/0_pcrl_goal180_pcrl_split_sector120_tilt30_faredge_meanpieces_to9000_s1_461260/nn/snap_0_pcrl_goal180_pcrl_split_sector120_tilt30_faredge_meanpieces_to9000_s1_461260_ep_9000.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc_rl.yaml
+"mean pieces seed 2 ep9000":
+  checkpoint: outputs/2026-12-23/21-03-38/0_pcrl_goal180_pcrl_split_sector120_tilt30_faredge_meanpieces_to9000_s2_461341/nn/snap_0_pcrl_goal180_pcrl_split_sector120_tilt30_faredge_meanpieces_to9000_s2_461341_ep_9000.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc_rl.yaml
+"lagging piece seed 1 ep9000":
+  checkpoint: outputs/2026-12-23/20-27-53/0_pcrl_goal180_pcrl_split_sector120_tilt30_faredge_lagging_to9000_s1_461262/nn/snap_0_pcrl_goal180_pcrl_split_sector120_tilt30_faredge_lagging_to9000_s1_461262_ep_9000.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc_rl.yaml
+"lagging piece seed 2 ep9000":
+  checkpoint: outputs/2026-12-23/20-34-32/0_pcrl_goal180_pcrl_split_sector120_tilt30_faredge_lagging_to9000_s2_461263/nn/snap_0_pcrl_goal180_pcrl_split_sector120_tilt30_faredge_lagging_to9000_s2_461263_ep_9000.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc_rl.yaml

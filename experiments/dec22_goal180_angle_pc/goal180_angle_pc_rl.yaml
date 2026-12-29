@@ -1,0 +1,36 @@
+# goal180_angle_pc_rl (2026-12-22): goal180_angle (dec21_angle_progress) trained by RL on the point cloud, from the
+# point-cloud Play prior, without a teacher. Rewards, success, hinges, hand and frictions are goal180_angle's; the
+# observation, its DR and the delays are the distillation's (goal180_angle_pc.yaml). What differs from that recipe:
+#
+#   sheet     all five split designs (d0-d4), not only d0 and d1
+#   gate      12 -> 2 cm by stages, as goal180_angle, not fixed at 6 cm
+#   trainer   24576 envs on one GPU, lr 8.8e-6 as the earlier point-cloud runs from this prior
+#
+# launch_rl.sh sets the goal directions (90 +- 60 deg here, or all) and the run without the hold reward.
+base: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml
+
+env:
+  scene:
+    num_envs: 24576
+  fold_pool:
+    family_designs: null
+    merged_view: true
+    per_shape_reasons: false        # per-shape counts go to <run>/shape_stats.jsonl (train.py --shape_stats_every)
+  termination:
+    max_in_place_dist: .inf
+    gate_curriculum:
+      max_in_place_dist:   [0.12, 0.09, 0.06, 0.04, 0.03, 0.02]
+      slide_penalty_scale: [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0]
+      advance_rate: 0.5
+      window_episodes: 50000
+  obs:
+    pointcloud:
+      compile_pointnet: true
+
+agent:
+  params:
+    config:
+      learning_rate: 8.8e-6
+      max_epochs: 3000
+      snapshot_every: 500
+      best_save_min_interval_s: 1800

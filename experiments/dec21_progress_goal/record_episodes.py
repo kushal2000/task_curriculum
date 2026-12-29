@@ -53,7 +53,7 @@ def patch(env_mod):
         if not hasattr(self, "rec_scene"):
             self.rec_scene = PhysxScene(self)
             self.rec = {w: {"frames": [], "start": None} for w in envs}
-            self.rec_idx = [(k, torch.as_tensor([inst[w] for w in envs if w in inst], device=self.device), {w: j for j, w in enumerate(x for x in envs if x in inst)})
+            self.rec_idx = [(k, torch.as_tensor([inst[w] for w in envs if w in inst], device=self.device, dtype=torch.long), {w: j for j, w in enumerate(x for x in envs if x in inst)})
                             for k, (_a, _r, inst, _b) in enumerate(self.rec_scene.assets)]
         sc = self.rec_scene
         length = self.episode_length_buf[envs].cpu().numpy()

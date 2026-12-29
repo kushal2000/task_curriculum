@@ -1,0 +1,38 @@
+# goal180_angle_pc (2026-12-22): the world a point-cloud student is distilled in from the keypoint policy goal180_angle
+# seed 2 (dec21_angle_progress), on folds towards the robot only. The teacher's sheets, hand, frictions and fold
+# criterion (split_angle.yaml); what differs:
+#
+#   goals         the moving half travels within 60 deg of 90 deg (towards the robot)
+#   in-place gate fixed at 6 cm, the stage the teacher was in
+#   observation   64 live + 64 goal points (the folded goal sheet, frozen at step 12), one PointNet each
+#   DR            block pointcloud (cloud 0-8 steps late, depth noise 1-4 mm, 0-30 % dropped), proprioception
+#                 0-3 and actions 0-2 steps late
+base: experiments/dec21_angle_progress/split_angle.yaml
+dr: [pointcloud]
+
+env:
+  scene:
+    num_envs: 4096
+  reward:
+    fold_progress: angle
+  fold_pool:
+    goal_task: {mode: "off", sector_deg: 120.0, sector_centre_deg: 90.0}
+  termination:
+    max_in_place_dist: 0.06
+    gate_curriculum: {max_in_place_dist: [], slide_penalty_scale: []}
+  obs:
+    object: pointcloud
+    pointcloud:
+      n_points: 64
+      n_cloth_cand: 768
+      manipuland_only: true
+      use_warp: true
+      goal: goal_fixed
+      ref_step: 12
+      n_ref: 64
+      labels: false
+      split_goal: true
+      pointnet_widths: [32, 64, 128]
+  domain_randomization:
+    proprio: {delay_max: 3}
+    action: {delay_max: 2}

@@ -1,0 +1,32 @@
+# strips_diag_keypoint (2026-12-28): fold a sheet whose halves bend, all the way, from home, from the flat sheet's edge and from
+# pinched lifted states. bank_keypoint's world with:
+#
+#   sheet      strips d2 (8 strips) or center_precise_diag d1 (one shape per size bin), square, 10-25 cm: launch_strips_diag.sh
+#   starts     home 25 %, flat states 25 %, lifted pinch states 50 % (by their fold rates); no low states
+#   approach   four fingers to 2 cm beyond the far edge at the flat sheet's height, the thumb to the middle of the far edge
+#   gate       12 cm and no slide penalty at first; tightened for every start once 50 % of the HOME starts fold
+#   progress   as split's: the centre crease's hinge, 250 from flat to 180 deg (these sheets have one such hinge)
+#   actions    the hand's action is an absolute position
+# The sheet, the curriculum, the pinch reward and the prior of each run are in launch_strips_diag.sh.
+base: experiments/dec27_agentReset/bank_keypoint.yaml
+
+env:
+  reward:
+    approach_target: pinch_start
+    pinch_start_dist: 0.02
+  reset:
+    bank:
+      group_weights: {pinch: 1.0}
+      home_share: 0.25
+      flat_share: 0.25
+      curricula_from_home_only: true
+  termination:
+    gate_curriculum:
+      max_in_place_dist:   [0.12, 0.09, 0.06, 0.04, 0.03, 0.02]
+      slide_penalty_scale: [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0]
+      advance_rate: 0.5
+
+agent:
+  params:
+    config:
+      max_epochs: 9000

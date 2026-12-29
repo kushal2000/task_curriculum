@@ -1,6 +1,7 @@
 """Which finger turns the plates over: eval.py with one .jsonl line ($PROBE_OUT) per env's first episode. For every finger, the work its contact
 force does on the plates' tilting: (fingertip - plate origin) x force, times the plate's turn about a horizontal axis since the last step (sliding and
-in-plane turning do not count). Summed separately while a plate stands at 3-90 deg and past 90 deg. Fingers in RobotSpec.fingertip_link_names order."""
+in-plane turning do not count). Also which half turns over: the largest crease angle, the largest while the stationary half is within 30 deg of flat,
+the stationary half's largest tilt, and how the episode ended. Work is summed separately while a plate stands at 3-90 deg and past 90 deg. Fingers in RobotSpec.fingertip_link_names order."""
 
 import json
 import os
@@ -52,7 +53,8 @@ def patch(env_mod):
             pos[envs, : idx.numel()] = x
             normal[envs, : idx.numel()] = torch.stack((2 * (a * c + w * b_), 2 * (b_ * c - w * a), 1 - 2 * (a * a + b_ * b_)), -1)
         if not hasattr(self, "pt"):
-            self.pt = {"work": torch.zeros(n, 5, 2, device=dev), "dir": torch.zeros(n, device=dev), "force": torch.zeros(n, 5, device=dev)}
+            self.pt = {"work": torch.zeros(n, 5, 2, device=dev), "dir": torch.zeros(n, device=dev), "force": torch.zeros(n, 5, device=dev),
+                       **{k: torch.zeros(n, device=dev) for k in ("angle_best", "angle_level", "stationary_tilt")}}
             self.pt_left, self.pt_prev = torch.ones(n, dtype=torch.bool, device=dev), normal
         new = self.episode_length_buf <= 1
         g = task.geometry
@@ -75,6 +77,10 @@ def patch(env_mod):
         tilt = torch.rad2deg(torch.acos(normal[..., 2].clamp(-1, 1)))
         for k, on in enumerate(((tilt > 3) & (tilt <= 90), tilt > 90)):
             self.pt["work"][..., k] = torch.where(new[:, None], 0.0, self.pt["work"][..., k] + (dW * on[:, None]).sum(-1))
+        angle = torch.rad2deg(torch.nan_to_num(task.crease_angle))
+        flat = torch.rad2deg(torch.acos(view.frame_r[:, 2, 2].clamp(-1, 1)))
+        for key, now in (("angle_best", angle), ("angle_level", torch.where(flat < 30.0, angle, 0.0)), ("stationary_tilt", flat)):
+            self.pt[key] = torch.where(new, 0.0, torch.maximum(self.pt[key], now))
         ids = ((terminated | truncated) & self.pt_left & ~new).nonzero(as_tuple=False).squeeze(1)
         if ids.numel():
             r = task.termination_reasons
@@ -83,6 +89,8 @@ def patch(env_mod):
                 for i in ids.tolist():
                     f.write(json.dumps({"dir": float(self.pt["dir"][i]), "side": float(task.sheet_size()[i]), "len": int(self.episode_length_buf[i]),
                                         "angle": float(piece[i]), "fold": bool(r["fold"][i]), "drift": float(task.drift[i]),
+                                        **{k: round(float(self.pt[k][i]), 2) for k in ("angle_best", "angle_level", "stationary_tilt")},
+                                        "end": [k for k, v in r.items() if bool(v[i])],
                                         "work": [[round(float(v), 5) for v in x] for x in self.pt["work"][i]]}) + "\n")
             self.pt_left[ids] = False
         return terminated, truncated

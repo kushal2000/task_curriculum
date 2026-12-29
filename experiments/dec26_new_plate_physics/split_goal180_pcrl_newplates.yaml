@@ -1,0 +1,27 @@
+# split_goal180_pcrl_newplates (2026-12-26): goal180_angle_pc_rl (dec22_goal180_angle_pc) on the new plate physics: every hinge
+# is set from the weight it carries (dec23_hinge_bounce, "Final parameters"). Point-cloud RL from the point-cloud Play prior.
+# launch.sh sets the goal directions and the success condition of each run. What differs from the base recipe:
+#
+#   hinges    hinge_from_geometry: stiffness 0.5-1.5 x lift-off, damping 1.5-3 x critical, armature = carried inertia
+#             (density 1-10 kg/m^2 and 120 Hz are the base's already)
+#   progress  not paid while the stationary half is tilted over 30 deg (else this prior turns over the wrong half)
+#   approach  the moving half's centre, all five fingertips (the base's; Yibo, 12-26)
+base: experiments/dec22_goal180_angle_pc/goal180_angle_pc_rl.yaml
+
+env:
+  reward:
+    progress_max_tilt_deg: 30.0
+    approach_target: moving_centre
+  domain_randomization:
+    cloth:
+      hinge_from_geometry: true
+      hinge_stiffness_ratio: [0.5, 1.5]
+      hinge_damping_ratio: [1.5, 3.0]
+      hinge_stiffness: [0.0, 0.0]          # replaced by hinge_from_geometry: back to the defaults
+      hinge_stiffness_log: false
+      hinge_damping_scale: [1.0, 1.0]
+
+agent:
+  params:
+    config:
+      max_epochs: 6000

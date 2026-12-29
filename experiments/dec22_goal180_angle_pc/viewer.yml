@@ -1,0 +1,9 @@
+# The distilled point-cloud student beside its keypoint teacher, in the distillation world (d0 / d1, crease 90 +- 60 deg,
+# point-cloud DR and delays on). The student stays first: the env is built from the first entry, and only then has the cloud.
+# cluster/submit.sh --time=06:00:00 --job-name=viewer experiments/viewer.sh rigidbody_flat --policies experiments/dec22_goal180_angle_pc/viewer.yml env.fold_pool.one_shape_per_env=true env.fold_pool.shapes=[] env.fold_pool.goal_task.mode=off env.cloth.keypoint_tolerance=0.004 env.termination.success_steps=120
+"student: point cloud, distilled from goal180_angle s2 ep7200":
+  checkpoint: outputs/distill/goal180_angle_pc_s1_460623/student_last.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml
+"teacher: keypoints, goal180_angle s2 ep7200":
+  checkpoint: outputs/2026-12-22/11-47-01/0_pxpool_split_d0d1_goal180_angle_continue_s2_460509/nn/snap_0_pxpool_split_d0d1_goal180_angle_continue_s2_460509_ep_7200.pth
+  recipe: experiments/dec22_goal180_angle_pc/goal180_angle_pc.yaml

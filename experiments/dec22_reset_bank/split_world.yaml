@@ -1,0 +1,44 @@
+# split_world (2026-12-22): the world of gen_split.py, the scripted initial states on a split sheet. One fixed
+# sheet, every DR off, the physics at the middle of dec21's split_angle training world:
+#
+#   sheet      split_d0_a100 (two moving pieces r1 / r2, the stationary side l2 + l1), 15 cm square, 1 mm plates,
+#              at the table centre, contact shell 5 mm (split_angle: 5 +- 5 mm)
+#   hinge      elastic towards flat, 1.6e-2 N m/rad (split_angle: 5e-3 .. 5e-2, log), damping 6e-4. Set as
+#              rigid_cloth.joint_stiffness: a hinge_stiffness DR range with equal ends is never written to the sim.
+#   failures   split_angle's
+#   readout    multi_finger on (progress_weights) only so the backend measures each finger's force on each half
+base: rigid_cloth_right_wuji
+
+env:
+  episode_length_s: 20.0
+  cloth:
+    start_height: 0.17
+    goal_angle_deg: [180.0, 180.0]
+  multi_finger:
+    progress_weights: [1.0]
+  rigid_cloth:
+    density: 1.0
+    joint_damping: 6.0e-4
+    joint_stiffness: 1.6e-2
+    contact_margin: 0.005
+  physx_chain:
+    contact_offset_margin: 0.002
+    contact_offset_follows_rest: true
+  fold_pool:
+    shapes: [split_d0_a100]
+    one_shape_per_env: true
+    size_range: [0.15, 0.15]
+    reach_shift: [0.0, 0.0]
+    park_spacing: 0.5
+    thickness_range: [0.001, 0.001]
+  termination:
+    max_finger_penetration: 0.005
+    finger_penetration_steps: 10
+    sheet_airborne_height: 0.01
+  domain_randomization:
+    cloth:
+      mass_scale: [1.0, 1.0]
+      hinge_stiffness: [0.0, 0.0]
+      hinge_damping_scale: [1.0, 1.0]
+      hinge_yield_deg: [0.0, 0.0]
+      contact_margin_offset: [0.0, 0.0]
