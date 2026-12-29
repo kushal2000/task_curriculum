@@ -521,6 +521,12 @@ class FoldGeometry:
         as a copy of the sheet, from the same construction as the scored targets."""
         return self.folded_w(view.frame_r, view.frame_c, self._goal_rest(self.mv_folded_rest, self.moving_idx))
 
+    def moving_half_error(self, view: FoldView) -> torch.Tensor:
+        """``(N,)`` the largest distance [m] of any grid point of the moving half from where it belongs when folded
+        (``FoldView.fold_error`` is that of the half's four corners only)."""
+        points = view.points_w[:, self.moving_idx]
+        return (points - self.folded_half_w(view)).norm(dim=-1).amax(dim=-1)
+
     def folded_half_topology(self) -> list[int]:
         """Triangle indices for :meth:`folded_half_w`. Winding reversed: a fold is a reflection, and
         the rest winding would leave every folded triangle facing down (rendered as a black back face)."""

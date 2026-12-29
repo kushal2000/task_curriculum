@@ -130,11 +130,11 @@ class ClothCfg:
     ``termination.success: fold_error``). The draw stops at the angle the plates can close to
     (``ClothBackend.closable_fold_angle``; a sheet that cannot reach ``lo`` gets that angle). The plates
     of a sheet with a contact shell (``rigid_cloth.contact_margin`` > 0) do not collide with each other
-    and close to 180 deg, so ``[180, 180]`` is the full fold. The criterion is then the keypoints within tolerance alone,
+    and close to 180 deg, so ``[180, 180]`` is the full fold. The criterion is then every grid point of the moving half within tolerance,
     held for ``termination.success_steps``. ``None``: the full fold (180 deg)."""
 
     keypoint_tolerance_deg: float = 0.0
-    """With ``goal_angle_deg``: the keypoint tolerance is at least the chord the moving half's far
+    """With ``goal_angle_deg``: the tolerance is at least the chord the moving half's far
     corners travel in this angle [deg], so a large sheet is not held to a tighter angle than a small
     one (``keypoint_tolerance`` 1.5 cm is 17 deg on a 10 cm sheet, 6 deg on a 30 cm one). 0: off."""
 

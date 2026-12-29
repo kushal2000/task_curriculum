@@ -44,8 +44,12 @@ reported (``fold_designated``), not acted on; the fold progress reward stays the
 **A goal angle** (``cloth.goal_angle_deg: [lo, hi]``, rigid pool). The goal is the moving half turned
 about the crease by an angle drawn per episode, instead of the full fold (``FoldGeometry.
 enable_goal_angle``): the keypoint targets, the goal pose and the goal sheet all follow it. The
-criterion is then the keypoints alone, within :meth:`ClothTask.goal_angle_tolerance`, and with the
-in-place gate the stationary half's ``drift`` under ``max_in_place_dist``.
+criterion is then every grid point of the moving half within :meth:`ClothTask.goal_angle_tolerance` of its
+place in the goal, and with the in-place gate the stationary half's ``drift`` under ``max_in_place_dist``.
+Its four corners are not enough: on a split sheet with three moving pieces all four are on the outer two, and
+the middle one could stay flat. Every piece reaches the far edge, so with ``cloth.keypoint_tolerance_deg: 5``
+this asks each piece of the crease for 175 deg. The crease hinges' angle itself is not used: where the
+halves bend (strips, diagonal creases) a good fold is round at the crease and that hinge stops well short.
 
 **The finger count** (``multi_finger``, rigid pool; ``mdp/multi_finger.py``). The fold done with several
 fingers: ``hold_fingers`` asks for that many on the sheet for a step to count towards the fold, and
@@ -332,7 +336,7 @@ class ClothTask:
                 folded = folded & (self.in_place_dist < max_in_place)
             return folded
         if self.geometry.goal_angle is not None:
-            folded = view.fold_error < self.goal_angle_tolerance()
+            folded = self.geometry.moving_half_error(view) < self.goal_angle_tolerance()
             max_in_place, _ = self.gate()
             if max_in_place < float("inf"):
                 folded = folded & (self.drift < max_in_place)
@@ -354,7 +358,7 @@ class ClothTask:
         return ((view.designated_error < tol) & (view.footprint < c.max_folded_footprint)) | (view.lookalike_error < tol)
 
     def goal_angle_tolerance(self) -> torch.Tensor:
-        """``(N,)`` the keypoint tolerance [m] with a goal angle: ``cloth.keypoint_tolerance``, or where
+        """``(N,)`` the moving half's tolerance [m] with a goal angle: ``cloth.keypoint_tolerance``, or where
         larger the chord a far corner of the moving half (half a side from the crease) travels in
         ``cloth.keypoint_tolerance_deg``. The footprint is not asked: it is halved only at 180 deg."""
         tolerance = torch.full((self.num_envs,), float(self.cfg.cloth.keypoint_tolerance), device=self.device)
