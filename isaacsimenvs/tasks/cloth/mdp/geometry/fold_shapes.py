@@ -140,6 +140,38 @@ StartPose = tuple[tuple[str, ...], ...]
 
 
 @dataclass(frozen=True)
+class HingeLoad:
+    """What a hinge carries (``FoldShape.hinge_loads``), per unit of areal density [kg/m^2].
+
+    Multiply by the density: ``first_moment x g`` is the weight torque on the hinge when its plates
+    lie flat, ``second_moment`` their inertia about the hinge line. They grow with the sheet side
+    cubed and to the fourth power."""
+
+    first_moment: float
+    """Sum over the carried plates of area x centroid distance to the hinge line [m^3]."""
+    second_moment: float
+    """Sum over the carried plates of the integral of distance^2 over their area [m^4]."""
+
+
+def _moments_about_line(polygon: np.ndarray, line_start, line_end) -> tuple[float, float]:
+    """``(first, second)`` moment of a convex polygon's signed distance to the line: the integrals
+    of distance and of distance^2 over its area, summed over a fan of triangles."""
+    line_start = np.asarray(line_start, dtype=float)
+    direction = np.asarray(line_end, dtype=float) - line_start
+    direction /= np.linalg.norm(direction)
+    offset = polygon - line_start
+    distance = offset[:, 0] * direction[1] - offset[:, 1] * direction[0]       # per corner
+    first = second = 0.0
+    for i in range(1, len(polygon) - 1):
+        edge1, edge2 = polygon[i] - polygon[0], polygon[i + 1] - polygon[0]
+        triangle_area = 0.5 * (edge1[0] * edge2[1] - edge1[1] * edge2[0])
+        d0, d1, d2 = distance[0], distance[i], distance[i + 1]
+        first += triangle_area * (d0 + d1 + d2) / 3.0
+        second += triangle_area * (d0 * d0 + d1 * d1 + d2 * d2 + d0 * d1 + d1 * d2 + d0 * d2) / 6.0
+    return first, second
+
+
+@dataclass(frozen=True)
 class FoldShape:
     name: str
     label: str
@@ -308,6 +340,51 @@ class FoldShape:
         if child in self.stiffness_factor:
             return float(self.stiffness_factor[child])
         return self.hinge_material_factor(child)
+
+    def hinge_loads(self) -> dict[str, HingeLoad]:
+        """``{child: HingeLoad}``: what each hinge carries, at this shape's ``size``
+        (``domain_randomization.cloth.hinge_from_geometry``).
+
+        Which plates a hinge carries:
+
+        * A hinge on the centre crease (it joins a plate left of x = 0 to one right of it) carries
+          the right-hand plate and the plates that hang on it on the right. When one right-hand
+          plate has several hinges on the crease (a split sheet), they share its load by length.
+        * Any other hinge carries its child and every plate beyond it.
+        """
+        polygon = {plate.name: np.asarray(plate.polygon, dtype=float) for plate in self.plates}
+        is_right = {name: float(corners[:, 0].mean()) > 0.0 for name, corners in polygon.items()}
+        children_of = {name: [h.child for h in self.hinges if h.parent == name] for name in polygon}
+
+        def plate_and_descendants(name: str, right_only: bool) -> list[str]:
+            out = [name]
+            for child in children_of[name]:
+                if is_right[child] or not right_only:
+                    out += plate_and_descendants(child, right_only)
+            return out
+
+        # Hinges that share one load: the centre-crease hinges of one right-hand plate; else one hinge alone.
+        hinges_sharing_load: dict[tuple[str, bool], list[Hinge]] = {}
+        for hinge in self.hinges:
+            on_centre_crease = is_right[hinge.child] != is_right[hinge.parent]
+            if on_centre_crease:
+                right_plate = hinge.child if is_right[hinge.child] else hinge.parent
+                hinges_sharing_load.setdefault((right_plate, True), []).append(hinge)
+            else:
+                hinges_sharing_load[(hinge.child, False)] = [hinge]
+
+        loads = {}
+        for (first_plate, on_centre_crease), hinges in hinges_sharing_load.items():
+            carried = plate_and_descendants(first_plate, right_only=on_centre_crease)
+            line_start, line_end = hinges[0].a, hinges[0].b      # every hinge of the group lies on this line
+            moments = [_moments_about_line(polygon[name], line_start, line_end) for name in carried]
+            first_moment = abs(sum(first for first, _second in moments))
+            second_moment = sum(second for _first, second in moments)
+            lengths = [float(np.linalg.norm(np.subtract(h.b, h.a))) for h in hinges]
+            for hinge, length in zip(hinges, lengths):
+                share = length / sum(lengths)
+                loads[hinge.child] = HingeLoad(share * first_moment, share * second_moment)
+        return loads
 
     # --- kinematics
 

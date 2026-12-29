@@ -267,3 +267,59 @@ def test_hinge_material_factor(fold_shapes, pool):
     assert f("2vert_hinge-L80-R80", "s3") == pytest.approx(2.5)
     small = fold_shapes.sized("2vert_hinge-L35-R65", 0.13, 0.001)
     assert small.hinge_material_factor("s3") == pytest.approx(f("2vert_hinge-L35-R65", "s3"))
+
+
+# --- hinge_loads: what each hinge carries (domain_randomization.cloth.hinge_from_geometry)
+
+
+def _fs():
+    return load_module("isaacsimenvs/tasks/cloth/mdp/geometry/fold_shapes.py", "fold_shapes")
+
+
+def test_hinge_loads_box2_is_the_half_sheet():
+    """One crease, a 15 cm sheet: the right half (15 x 7.5 cm) about its edge. k1 at 1 kg/m^2 is the
+    1.32e-3 N m/rad measured in experiments/dec23_hinge_bounce (S = 1 is where the sheet starts to open)."""
+    side = 0.15
+    load, = _fs().sized("box2_d0_a100", side, 0.001).hinge_loads().values()
+    assert load.first_moment == pytest.approx(side * (side / 2) ** 2 / 2)       # area x centroid distance
+    assert load.second_moment == pytest.approx(side * (side / 2) ** 3 / 3)
+    assert 9.81 * load.first_moment / math.pi == pytest.approx(1.32e-3, rel=5e-3)
+    assert load.second_moment == pytest.approx(2.11e-5, rel=5e-3)
+
+
+def test_hinge_loads_scale_with_the_side():
+    fs = _fs()
+    small, big = (fs.sized("corner_flaps_d2_a100", s, 0.001).hinge_loads() for s in (0.10, 0.25))
+    for child, load in small.items():
+        assert big[child].first_moment == pytest.approx(load.first_moment * 2.5**3)
+        assert big[child].second_moment == pytest.approx(load.second_moment * 2.5**4)
+
+
+def test_hinge_loads_split_crease_shares_by_length():
+    """split: the pieces of the centre crease one right-hand plate has share that plate's load by their
+    length, and all pieces together carry the whole right half."""
+    side = 0.15
+    sh = _fs().sized("split_d3_a100", side, 0.001)
+    loads = sh.hinge_loads()
+    crease = [h for h in sh.hinges if abs(h.a[0]) < 1e-9 and abs(h.b[0]) < 1e-9]
+    assert sum(loads[h.child].first_moment for h in crease) == pytest.approx(side * (side / 2) ** 2 / 2)
+    by_plate = {}
+    for h in crease:
+        right_plate = h.child if sh.plate(h.child).centroid[0] > 0 else h.parent
+        by_plate.setdefault(right_plate, []).append((abs(h.b[1] - h.a[1]), loads[h.child].first_moment))
+    assert any(len(v) > 1 for v in by_plate.values())
+    for pieces in by_plate.values():
+        per_length = [first_moment / length for length, first_moment in pieces]
+        assert per_length == pytest.approx([per_length[0]] * len(per_length))
+
+
+def test_hinge_loads_inner_hinge_carries_what_is_beyond_it():
+    """strips: a hinge that is not on the centre crease carries its child and every strip after it."""
+    sh = _fs().sized("strips_d1_a100", 0.15, 0.001)
+    loads = sh.hinge_loads()
+    assert set(loads) == {h.child for h in sh.hinges}
+    assert all(load.first_moment > 0 and load.second_moment > 0 for load in loads.values())
+    has_child = {h.parent for h in sh.hinges}
+    outer = next(h for h in sh.hinges if h.child not in has_child and h.a[0] * sh.plate(h.child).centroid[0] > 0)
+    outer_strip = sh.plate(outer.child)
+    assert loads[outer.child].first_moment == pytest.approx(outer_strip.area * abs(outer_strip.centroid[0] - outer.a[0]))

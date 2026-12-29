@@ -523,6 +523,26 @@ class ClothDRCfg:
     crease of every shape is then the same cloth, unless a design sets ``hinge_stiffness_factor`` (its
     own stiffness factor per hinge; damping keeps the geometric one). Off: every hinge gets the drawn
     values as they are."""
+    hinge_from_geometry: bool = False
+    """Set every hinge from the weight it carries (``FoldShape.hinge_loads``), per env at every reset:
+
+    * stiffness = ``hinge_stiffness_ratio`` x lift-off stiffness. The lift-off stiffness is the
+      spring that just lifts the hinge's plates off a full fold:
+      density x g x first moment / pi.
+    * armature = the carried plates' inertia about the hinge: density x second moment.
+    * damping = ``hinge_damping_ratio`` x critical damping, 2 sqrt(stiffness x (inertia + armature)).
+
+    The two ratios are drawn uniformly, once per env. The density is ``rigid_cloth.density`` x the
+    env's ``mass_scale`` draw and the sheet side is the env's own, so one ratio means the same on
+    every sheet and every hinge. Replaces ``hinge_stiffness``, ``hinge_damping_scale``,
+    ``hinge_from_material`` and the centre / other scales, which must stay at their defaults.
+    Measured in ``experiments/dec23_hinge_bounce`` (there: S and zeta)."""
+    hinge_stiffness_ratio: tuple[float, float] = (0.5, 1.5)
+    """``hinge_from_geometry``: stiffness / lift-off stiffness (S). Below 1 a folded sheet stays
+    folded, above 1.1 it springs open."""
+    hinge_damping_ratio: tuple[float, float] = (1.5, 3.0)
+    """``hinge_from_geometry``: damping / critical damping (zeta). No swing from 1.5; at 5 a sheet
+    takes 3-5 s to open."""
     centre_hinge_stiffness_scale: tuple[float, float] = (1.0, 1.0)
     """Log-uniform factor per episode on the STIFFNESS of the half-fold hinge(s) (the shape's
     ``half: ...`` fold), on top of what the draw above gives them (material x factor with

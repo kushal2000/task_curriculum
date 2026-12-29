@@ -1,6 +1,7 @@
 """The sheet's physics DR on the plates (``domain_randomization.cloth``), redrawn per env at every
 reset: contact margin (and, with ``physx_chain.contact_offset_follows_rest``, the contact offset
-with it), hinge damping and stiffness, mass. Friction (``cloth_min``) is drawn once at
+with it), hinge damping and stiffness (or, with ``hinge_from_geometry``, every hinge's stiffness, damping
+and armature from the weight it holds), mass. Friction (``cloth_min``) is drawn once at
 startup, in ``contacts.py``."""
 
 from __future__ import annotations
@@ -16,6 +17,9 @@ from isaacsimenvs.tasks.cloth.mdp.geometry.fold_shapes import HALF_FOLD
 #: The per-episode hinge factors: centre = the half-fold hinge(s), other = every other hinge. Each name
 #: is also the cloth DR field ``<name>_scale`` (its log-uniform range) and a key of ``self.sample``.
 CENTRE_AND_OTHER_HINGE_FACTORS = ("centre_hinge_stiffness", "centre_hinge_damping", "other_hinge_stiffness", "other_hinge_damping")
+
+#: [m/s^2], as the simulation's.
+GRAVITY = 9.81
 
 __all__ = ["PlateRandomization"]
 
@@ -49,6 +53,8 @@ class PlateRandomization:
             self.sample["robot_friction"] = b.friction_robot.to(b.device)
             self.sample["table_friction"] = b.friction_table.to(b.device)
         self.sample["hinge_stiffness"] = torch.zeros(n, device=b.device)
+        self.sample["hinge_stiffness_ratio"] = torch.zeros(n, device=b.device)   # hinge_from_geometry only
+        self.sample["hinge_damping_ratio"] = torch.zeros(n, device=b.device)
         for k in CENTRE_AND_OTHER_HINGE_FACTORS:
             self.sample[k] = torch.ones(n, device=b.device)
         # The per-episode centre / other hinge factors draw from a stream of their own: turning them
@@ -92,6 +98,27 @@ class PlateRandomization:
                 ),
                 flush=True,
             )
+        # hinge_from_geometry: per articulation, what each joint carries at the shape's own size
+        # (FoldShape.hinge_loads); draw() scales it to each env's sheet side and density.
+        self.from_geometry = bool(rd.hinge_from_geometry)
+        self.hinge_first_moment, self.hinge_second_moment = [], []      # per articulation: (J,) [m^3], [m^4]
+        if self.from_geometry:
+            replaced = dict(hinge_stiffness=(0.0, 0.0), hinge_damping_scale=(1.0, 1.0),
+                            **{k + "_scale": (1.0, 1.0) for k in CENTRE_AND_OTHER_HINGE_FACTORS})
+            not_default = [name for name, default in replaced.items()
+                           if tuple(float(v) for v in getattr(rd, name)) != default]
+            if self.material:
+                not_default.append("hinge_from_material")
+            if not_default:
+                raise ValueError(f"hinge_from_geometry sets every hinge itself: leave {not_default} at the default")
+            for sh, art in zip(b.shapes, b.arts):
+                loads = sh.hinge_loads()
+                per_joint = [loads[name[len(fsa.JOINT_PREFIX):]] for name in art.joint_names]
+                self.hinge_first_moment.append(torch.tensor([ld.first_moment for ld in per_joint], device=b.device, dtype=torch.float32))
+                self.hinge_second_moment.append(torch.tensor([ld.second_moment for ld in per_joint], device=b.device, dtype=torch.float32))
+            print(f"[rigid_cloth] hinge_from_geometry, per hinge and env: stiffness = {tuple(rd.hinge_stiffness_ratio)} x "
+                  f"lift-off stiffness, damping = {tuple(rd.hinge_damping_ratio)} x critical, armature = the carried "
+                  "plates' inertia", flush=True)
         self.contact_offset_follows_rest = bool(b.cfg.physx_chain.contact_offset_follows_rest)
         self.contact_offset_margin = float(b.cfg.physx_chain.contact_offset_margin)
         if self.contact_offset_follows_rest and self.contact_offset_margin <= 0.0:
@@ -226,9 +253,10 @@ class PlateRandomization:
                     f = per_hinge(fac, cen, keep, "centre_hinge_stiffness", "other_hinge_stiffness")
                     art.write_joint_stiffness_to_sim(k_.unsqueeze(1) * f, env_ids=local)
             self.sample["hinge_stiffness"][ids] = stiff
+        mass_scale = torch.ones(n, device=b.device)
         if varies(rd.mass_scale):
-            scale = uni(rd.mass_scale)
-            s_cpu = scale.cpu()
+            mass_scale = uni(rd.mass_scale)
+            s_cpu = mass_scale.cpu()
             for art, m0, i0, masses, inertias, (keep, local, l_cpu) in zip(
                 arts, mass_base, inertia_base, mass_now, inertia_now, rows
             ):
@@ -240,4 +268,27 @@ class PlateRandomization:
                 inertias[l_cpu.long()] = i0[l_cpu.long()] * sc.view(-1, 1, 1)
                 view.set_masses(masses, l_cpu)
                 view.set_inertias(inertias, l_cpu)
-            self.sample["mass"][ids] = scale
+            self.sample["mass"][ids] = mass_scale
+        if self.from_geometry:
+            stiffness_ratio = uni(rd.hinge_stiffness_ratio)     # x the lift-off stiffness
+            damping_ratio = uni(rd.hinge_damping_ratio)         # x the critical damping
+            density = float(r.density) * mass_scale                                   # (n,) [kg/m^2]
+            for k, art, (keep, local, _l) in zip(todo, arts, rows):
+                if local.numel() == 0:
+                    continue
+                # (rows, 1) per env x (1, J) per hinge -> (rows, J)
+                side_ratio = (sel(b.env_size[ids], keep) / float(b.shapes[k].size)).unsqueeze(1)
+                env_density = sel(density, keep).unsqueeze(1)
+                first_moment = self.hinge_first_moment[k].unsqueeze(0) * side_ratio**3
+                second_moment = self.hinge_second_moment[k].unsqueeze(0) * side_ratio**4
+                liftoff_stiffness = env_density * GRAVITY * first_moment / math.pi     # holds the plates' weight at 180 deg
+                inertia = env_density * second_moment
+                armature = inertia
+                stiffness = sel(stiffness_ratio, keep).unsqueeze(1) * liftoff_stiffness
+                critical_damping = 2.0 * torch.sqrt(stiffness * (inertia + armature))
+                damping = sel(damping_ratio, keep).unsqueeze(1) * critical_damping
+                art.write_joint_stiffness_to_sim(stiffness, env_ids=local)
+                art.write_joint_damping_to_sim(damping, env_ids=local)
+                art.write_joint_armature_to_sim(armature, env_ids=local)
+            self.sample["hinge_stiffness_ratio"][ids] = stiffness_ratio
+            self.sample["hinge_damping_ratio"][ids] = damping_ratio
