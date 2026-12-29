@@ -35,6 +35,10 @@ class PlateRandomization:
         # reads back differs from what was written by float round-off, up to ~1e-8 kg).
         self.mass_now = [m.clone() for m in self.mass_base]
         self.inertia_now = [i.clone() for i in self.inertia_base]
+        # The same for the contact margin draw: nothing else writes these offsets, and reading them back
+        # at every reset took 0.5 s of a 10 s epoch (24576 envs).
+        self.rest_offsets_now = [a.root_physx_view.get_rest_offsets().clone() for a in b.arts]
+        self.contact_offsets_now = [a.root_physx_view.get_contact_offsets().clone() for a in b.arts]
         self.contact_margin = contacts.contact_margin(b)
         self.sample = {
             k: torch.ones(n, device=b.device) for k in ("slat_friction", "robot_friction", "hinge_damping", "mass")
@@ -141,6 +145,8 @@ class PlateRandomization:
         inertia_base = [self.inertia_base[k] for k in todo]
         mass_now = [self.mass_now[k] for k in todo]
         inertia_now = [self.inertia_now[k] for k in todo]
+        rest_offsets_now = [self.rest_offsets_now[k] for k in todo]
+        contact_offsets_now = [self.contact_offsets_now[k] for k in todo]
         rows = []
         for k in todo:
             keep, local = b.pool_rows(k, ids)
@@ -152,11 +158,10 @@ class PlateRandomization:
         if varies(rd.contact_margin_offset) and self.contact_margin > 0.0:
             margin = (self.contact_margin + uni(rd.contact_margin_offset)).clamp(min=0.0)
             m_cpu = margin.cpu().unsqueeze(1)
-            for art, (keep, local, l_cpu) in zip(arts, rows):
+            for art, rest, contact, (keep, local, l_cpu) in zip(arts, rest_offsets_now, contact_offsets_now, rows):
                 if local.numel() == 0:
                     continue
                 view = art.root_physx_view
-                rest = view.get_rest_offsets()
                 instances = l_cpu.long()
                 new_rest = sel(m_cpu, keep).expand(-1, rest.shape[1])
                 if not self.contact_offset_follows_rest:
@@ -167,7 +172,6 @@ class PlateRandomization:
                 # Contact offset = rest offset + margin, per env. PhysX keeps rest < contact at every
                 # write, so: contact up to cover both the old and the new rest, rest, contact down.
                 new_contact = new_rest + self.contact_offset_margin
-                contact = view.get_contact_offsets()
                 contact[instances] = torch.maximum(contact[instances], new_contact)
                 view.set_contact_offsets(contact, l_cpu)
                 rest[instances] = new_rest
