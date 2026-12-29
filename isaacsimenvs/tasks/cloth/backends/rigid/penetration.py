@@ -98,6 +98,9 @@ class FingerPenetration:
         #: (N, 5) [N] the vertical part of the moving half's force on each finger: > 0 the plate pushes the
         #: finger up (the finger presses down on it), < 0 the finger carries it from below. Evaluation only.
         self.finger_force_z = torch.zeros(b.num_envs, len(self.finger_prefixes), device=b.device)
+        #: (N, 5, 3) [N] the moving half's force on each finger as a vector, world frame, summed over the
+        #: finger's links and the moving half's plates. Two fingers that pinch a plate get opposite vectors.
+        self.finger_force_vector = torch.zeros(b.num_envs, len(self.finger_prefixes), 3, device=b.device)
 
     def _finger_of(self, link_name: str) -> int:
         """The finger a finger link belongs to: the fingertip whose name prefix it shares."""
@@ -179,9 +182,9 @@ class FingerPenetration:
         return depth
 
     def _read_forces(self) -> None:
-        """``finger_force`` and ``finger_force_z`` of this physics step."""
+        """``finger_force``, ``finger_force_z`` and ``finger_force_vector`` of this physics step."""
         force = torch.zeros_like(self.finger_force)
-        force_z = torch.zeros_like(self.finger_force_z)
+        force_vector = torch.zeros_like(self.finger_force_vector)
         for view, sensor_env, sensor_finger, plate_moving in self.views:
             # (sensors, plates, 3): each finger link's net force against each plate.
             link_force = view.get_contact_force_matrix(dt=self.physics_dt).to(self.b.device)
@@ -190,9 +193,10 @@ class FingerPenetration:
             on_stationary = (magnitude * ~plate_moving).sum(dim=-1)
             rows = (sensor_env, sensor_finger)
             force.index_put_(rows, torch.stack((on_moving, on_stationary), dim=-1), accumulate=True)
-            force_z.index_put_(rows, (link_force[..., 2] * plate_moving).sum(dim=-1), accumulate=True)
+            force_vector.index_put_(rows, (link_force * plate_moving.unsqueeze(-1)).sum(dim=1), accumulate=True)
         self.finger_force = torch.nan_to_num(force, nan=0.0, posinf=0.0)
-        self.finger_force_z = torch.nan_to_num(force_z, nan=0.0, posinf=0.0, neginf=0.0)
+        self.finger_force_vector = torch.nan_to_num(force_vector, nan=0.0, posinf=0.0, neginf=0.0)
+        self.finger_force_z = self.finger_force_vector[..., 2]
 
     def _read_depth(self) -> torch.Tensor:
         """``(N,)`` [m] the deepest finger-in-plate penetration of this physics step."""

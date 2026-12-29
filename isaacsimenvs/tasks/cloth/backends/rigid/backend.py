@@ -194,7 +194,7 @@ class RigidBackend(ClothBackend):
         if self._finger_link_names is not None:
             self.penetration = FingerPenetration(
                 self, self._finger_link_names, self.cfg.termination.max_finger_penetration,
-                measure_force=self.cfg.multi_finger.on,
+                measure_force=self.cfg.multi_finger.on or float(self.cfg.reward.pinch_rew) > 0.0,
             )
         self.shape_weights = self.shape_weights.to(self.device)
         pool_scene.init_start_folds(self)
@@ -336,6 +336,11 @@ class RigidBackend(ClothBackend):
         if self.penetration is None or not self.penetration.measure_force:
             return None
         return self.penetration.finger_force
+
+    def finger_contact_force_vector(self) -> torch.Tensor | None:
+        if self.penetration is None or not self.penetration.measure_force:
+            return None
+        return self.penetration.finger_force_vector
 
     def closable_fold_angle(self, env_ids: torch.Tensor) -> torch.Tensor | None:
         """The two plates' contact shells (``contact_margin`` each, the rest offset this episode drew)

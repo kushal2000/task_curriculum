@@ -4,7 +4,7 @@ back tensors; the backend writes what it draws.
 
 Reward::
 
-    reward = fingertip_approach + fold_progress + fold_bonus + hold - arm_joint_speed - hand_joint_speed - slide
+    reward = fingertip_approach + fold_progress + fold_bonus + hold + pinch - arm_joint_speed - hand_joint_speed - slide
 
 * ``fingertip_approach``: pay for every fingertip getting closer to its target than it has been
   this episode (``distance_delta_rew_scale``), until the sheet is lifted. The target
@@ -19,6 +19,7 @@ Reward::
 * ``fold_bonus``: ``reach_goal_bonus`` on the step the fold criterion is met;
 * ``hold``: ``hold_rew`` on every step that makes the unbroken hold of the fold criterion longer
   than any before it this episode (0 by default);
+* ``pinch``: ``pinch_rew`` once per episode, the first time the moving half is pinched (below; 0 by default);
 * the joint-speed penalties: L1 joint velocity, arm and hand (``*_actions_penalty_scale``);
 * ``slide``: the stationary half's in-plane travel this step, past a deadband and capped per step
   (``slide_penalty_scale`` per metre, ``slide_deadband`` m/s, ``slide_step_cap`` m; 0 by default).
@@ -47,6 +48,13 @@ in-place gate the stationary half's ``drift`` under ``max_in_place_dist``.
 **The finger count** (``multi_finger``, rigid pool; ``mdp/multi_finger.py``). The fold done with several
 fingers: ``hold_fingers`` asks for that many on the sheet for a step to count towards the fold, and
 ``progress_weights`` scales the fold progress by how many there are.
+
+**The pinch** (``reward.pinch_rew`` > 0, rigid pool). The moving half is pinched when the thumb and at least
+``pinch_fingers`` of the other fingers each press on it with ``pinch_force`` or more, from opposite faces: the
+half's force on such a finger points within 60 deg of opposite to its force on the thumb (fingers that push an
+edge sideways while the thumb presses on top are at 90 deg, and do not count). Which of them is underneath is
+not prescribed. It pays once the pinch has lasted ``pinch_steps`` policy steps in a row, once per episode, and not
+in an episode that starts from a lifted state of the reset bank, where the sheet is pinched already.
 
 **Airborne** (``termination.sheet_airborne_height`` > 0). The sheet's lowest point is latched once it
 has landed (``drift_settle_steps``); the episode ends as a failure (``airborne``) when the lowest point
@@ -91,6 +99,10 @@ from .geometry import quat
 from .multi_finger import FingerCount
 from .robot import NUM_FINGERTIPS, RobotLayout
 from .state import FoldView, SheetLayout, SimState
+
+#: Two fingers press on opposite faces of a plate when the cosine between its forces on them is at most this
+#: (their directions at least 120 deg apart). A finger that pushes the plate's edge sideways is at about 90 deg.
+OPPOSITE_FACES_MAX_COS = -0.5
 
 __all__ = ["HELD_FOLD_STEPS", "REWARD_SANITY_LIMIT", "ClothTask", "apply_local_offset", "keypoints_world"]
 
@@ -219,6 +231,13 @@ class ClothTask:
         self.aligned_yaw = torch.zeros(n, device=dev)
         #: The old criterion (``fold_error``), reported for comparison when ``surface`` decides.
         self.designated_folded = torch.zeros(n, dtype=torch.bool, device=dev)
+        # The pinch (module doc).
+        #: (N, 5, 3) [N] the moving half's force on each finger this step.
+        self.finger_force_vector: torch.Tensor | None = None
+        #: (N,) how many steps in a row the moving half has been pinched.
+        self.steps_pinched = torch.zeros(n, dtype=torch.long, device=dev)
+        #: (N,) whether this episode can still earn the pinch reward.
+        self.can_earn_pinch = torch.ones(n, dtype=torch.bool, device=dev)
         # The two curricula (module doc), each stepped by the fold rate.
         gate = self.cfg.termination.gate_curriculum
         self.gate_curriculum = StagedCurriculum(
@@ -402,6 +421,8 @@ class ClothTask:
         self.closest_fold_err[env_ids] = -1.0
         self.best_crease_angle[env_ids] = -1.0
         self.fold_bonus_mask[env_ids] = False
+        self.steps_pinched[env_ids] = 0
+        self.can_earn_pinch[env_ids] = True
         self.drift_anchored[env_ids] = False
         self.slide_step[env_ids] = 0.0
         self.drift[env_ids] = 0.0
@@ -587,13 +608,15 @@ class ClothTask:
     def compute_dones(
         self, state: SimState, view: FoldView, episode_length_buf, max_episode_length,
         failures: dict[str, torch.Tensor] | None = None, finger_force: torch.Tensor | None = None,
-        crease_angle: torch.Tensor | None = None,
+        crease_angle: torch.Tensor | None = None, finger_force_vector: torch.Tensor | None = None,
     ):
         """``(terminated, truncated)``; sets ``termination_reasons``, ``fold_bonus_mask`` and ``successes``.
         ``failures``: the backend's own failure checks this step, reason -> (N,) bool
         (``finger_penetration``, ``off_table``). A flagged env ends this step as a failure, and no
-        fold counts for it, even one entered on this step. ``finger_force``: ``ClothBackend.finger_contact_force``."""
+        fold counts for it, even one entered on this step. ``finger_force``: ``ClothBackend.finger_contact_force``;
+        ``finger_force_vector``: ``ClothBackend.finger_contact_force_vector`` (the pinch reward)."""
         failures = failures or {}
+        self.finger_force_vector = finger_force_vector
         if self.angle_progress and crease_angle is None:
             raise RuntimeError("reward.fold_progress: angle -- the backend reads no crease angle (rigid backend only)")
         self.crease_angle = crease_angle
@@ -688,6 +711,10 @@ class ClothTask:
         hold = (self.fold_hold > self.longest_fold_hold).float() * float(reward_cfg.hold_rew)
         self.longest_fold_hold = torch.maximum(self.longest_fold_hold, self.fold_hold)
         reward = reward + hold
+        pinch_rew = float(reward_cfg.pinch_rew)
+        if pinch_rew > 0.0:
+            pinch = self._first_pinch().float() * pinch_rew
+            reward = reward + pinch
         reward = self._guard_reward(reward)
         self.reward_terms = {
             "fingertip_delta_rew": fingertip_approach,
@@ -699,6 +726,8 @@ class ClothTask:
             "hold_rew": hold,
             "total_reward": reward,
         }
+        if pinch_rew > 0.0:
+            self.reward_terms["pinch_rew"] = pinch
         self.extras["fold_rate"] = float(self.fold_bonus_mask.float().mean())
         if self.surface:
             # Means over the envs whose goal is frozen (the others have no distance yet).
@@ -710,6 +739,31 @@ class ClothTask:
             self.extras["in_place_dist_mean"] = float(torch.where(frozen, self.in_place_dist, 0.0).sum() / n_frozen)
             self.extras["fold_designated_rate"] = float(self.designated_folded.float().mean())
         return reward
+
+    def pinched(self) -> torch.Tensor:
+        """``(N,)`` bool: this step the thumb and at least ``pinch_fingers`` other fingers press on the moving
+        half from opposite faces (module doc)."""
+        if self.finger_force_vector is None:
+            raise RuntimeError("reward.pinch_rew: the backend measures no finger contact force "
+                               "(rigid backend with termination.max_finger_penetration > 0)")
+        reward_cfg = self.cfg.reward
+        force = self.finger_force_vector                                        # (N, 5, 3)
+        thumb_force = force[:, self.thumb].unsqueeze(1)                         # (N, 1, 3)
+        is_pressing = force.norm(dim=-1) >= float(reward_cfg.pinch_force)       # (N, 5)
+        cos_to_thumb = torch.cosine_similarity(force, thumb_force, dim=-1)      # (N, 5), the thumb's own is 1
+        is_opposite_thumb = cos_to_thumb <= OPPOSITE_FACES_MAX_COS
+        num_opposite_fingers = (is_pressing & is_opposite_thumb).sum(dim=-1)
+        return is_pressing[:, self.thumb] & (num_opposite_fingers >= int(reward_cfg.pinch_fingers))
+
+    def _first_pinch(self) -> torch.Tensor:
+        """``(N,)`` bool: the envs that earn the pinch reward this step: the half has been pinched for
+        ``pinch_steps`` steps in a row, for the first time this episode."""
+        is_pinched = self.pinched()
+        self.steps_pinched = torch.where(is_pinched, self.steps_pinched + 1, 0)
+        earned = self.can_earn_pinch & (self.steps_pinched >= int(self.cfg.reward.pinch_steps))
+        self.can_earn_pinch = self.can_earn_pinch & ~earned
+        self.extras["pinched_rate"] = float(is_pinched.float().mean())
+        return earned
 
     def _fold_progress(self, view: FoldView) -> torch.Tensor:
         """``(N,)`` this step's fold progress reward before the finger count's share. Ratcheted on the best

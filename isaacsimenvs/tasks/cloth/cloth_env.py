@@ -176,6 +176,7 @@ class ClothEnv(DirectRLEnv):
             state, view, self.episode_length_buf, self.max_episode_length, failures=self._backend_failures(),
             finger_force=self.backend.finger_contact_force(),
             crease_angle=self.backend.crease_angle(self.cfg.reward.angle_pieces),
+            finger_force_vector=self.backend.finger_contact_force_vector(),
         )
         self.backend.add_termination_reasons(self.task.termination_reasons)
         return dones

@@ -193,12 +193,25 @@ class RewardCfg:
     """Where the fingertip approach reward leads the fingertips. ``moving_centre``: all five to the
     centre of the moving half's four corners. ``far_edge``: the four fingers to the middle of the moving
     half's far edge (where it is lifted from); the thumb gets no approach reward."""
+    pinch_rew: float = 0.0
+    """Paid once per episode, the first time the moving half is pinched (``ClothTask`` module doc); 0: off.
+    Not paid in an episode that starts from a lifted state of the reset bank. Rigid backend, needs
+    ``termination.max_finger_penetration`` > 0 (the contact readout)."""
+    pinch_force: float = 0.1
+    """[N] the thumb and each counted finger press on the moving half with at least this."""
+    pinch_fingers: int = 2
+    """How many of the four fingers must press against the thumb."""
+    pinch_steps: int = 5
+    """Policy steps in a row the pinch must last before it is paid."""
 
     def check(self) -> None:
         if self.fold_progress not in ("keypoint_error", "angle"):
             raise ValueError(f"reward.fold_progress must be keypoint_error or angle, got {self.fold_progress!r}")
         if self.approach_target not in ("moving_centre", "far_edge"):
             raise ValueError(f"reward.approach_target must be moving_centre or far_edge, got {self.approach_target!r}")
+        if float(self.pinch_rew) < 0.0 or int(self.pinch_steps) < 1 or not 1 <= int(self.pinch_fingers) <= 4:
+            raise ValueError(f"reward.pinch_rew must be >= 0, pinch_steps >= 1 and pinch_fingers in 1..4, got "
+                             f"{self.pinch_rew}, {self.pinch_steps}, {self.pinch_fingers}")
         if self.angle_pieces not in ("lagging", "mean"):
             raise ValueError(f"reward.angle_pieces must be lagging or mean, got {self.angle_pieces!r}")
         if not 0.0 <= float(self.progress_max_tilt_deg) <= 180.0:
