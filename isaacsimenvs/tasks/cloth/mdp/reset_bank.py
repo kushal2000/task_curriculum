@@ -84,10 +84,13 @@ class ResetBank:
         self.is_flat = ends_with("flat")
         self.is_low = ends_with("low")
         self.is_lifted = ends_with("lifted")
-        groups = sorted(self.cfg.group_weights)
-        unknown = {family["group"] for family in families} - set(groups)
+        groups_in_bank = {family["group"] for family in families}
+        unknown = groups_in_bank - set(self.cfg.group_weights)
         if unknown:
             raise ValueError(f"reset.bank.group_weights has no weight for the bank's groups {sorted(unknown)}")
+        # A recipe's weights are merged with the default ones, so they can name a group this bank does not have. Drawing
+        # it could only give a start from home, on top of home_share.
+        groups = sorted(groups_in_bank)
         self.group_weights = torch.tensor([float(self.cfg.group_weights[group]) for group in groups], device=self.device)
         # (groups, 1 + families) bool: a group draws from its own families and home.
         self.in_group = torch.tensor(

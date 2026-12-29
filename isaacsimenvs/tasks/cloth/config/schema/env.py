@@ -235,7 +235,7 @@ class ResetBankCfg:
     """The merged bank (experiments/dec22_reset_bank/merge_bank.py)."""
     group_weights: dict = {"pinch": 0.5, "lift": 0.5}
     """Share of the resets per group of families; within a group its families and the usual start from home are drawn
-    by their fold rates (equal shares at first)."""
+    by their fold rates (equal shares at first). A group without a family in the bank is not drawn."""
     home_share: float | None = None
     """Share of the resets that start from home as usual, fixed; None: home is one more family, drawn by its fold rate."""
     flat_share: float | None = None
@@ -380,7 +380,7 @@ class TerminationCfg:
     the stationary half's drift below it. Neither: not allowed."""
     drift_settle_steps: int = MISSING
     """Policy steps into the episode at which the stationary half's anchor is latched; its drift and
-    yaw (logged) and the slide penalty start there."""
+    yaw (logged) and the slide penalty start there. An episode from the reset bank: at its first step."""
     gate_curriculum: GateCurriculumCfg = GateCurriculumCfg()
     max_finger_penetration: float = MISSING
     """End the episode as a failure once a finger link has been deeper than this inside a plate [m]

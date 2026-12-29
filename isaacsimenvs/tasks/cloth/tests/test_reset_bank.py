@@ -8,7 +8,7 @@ import torch
 
 from isaacsimenvs.tasks.cloth.mdp.reset_bank import HOME, START_FLAT, START_HOME, START_LIFTED, ResetBank
 from isaacsimenvs.tasks.cloth.tests.test_pinch import UP, _forces, _pinch_task
-from isaacsimenvs.tasks.cloth.tests.test_surface_success import N, _flat, _task, cfg  # noqa: F401
+from isaacsimenvs.tasks.cloth.tests.test_surface_success import N, _flat, _steps, _task, _view, cfg  # noqa: F401
 
 
 def test_bank_is_off_by_default(cfg):  # noqa: F811
@@ -104,3 +104,23 @@ def test_bank_fixed_shares(cfg, tmp_path):  # noqa: F811
     assert abs(float(bank.shares()[HOME]) - 0.25) < 1e-6 and abs(float(bank.shares()[1]) - 0.375) < 1e-6
     with pytest.raises(ValueError):
         _bank(cfg, path, ["a"] * 8, home_share=0.5, flat_share=0.5)
+
+
+def test_group_without_a_family_gets_no_share(cfg, tmp_path):  # noqa: F811
+    """A recipe's ``{pinch: 1.0}`` comes merged with the default ``lift: 0.5``; the bank holds no lift family."""
+    weights = {"pinch": 1.0, "lift": 0.5}
+    bank = _bank(cfg, _bank_file(tmp_path, ["a"]), ["a"] * 20000, home_share=0.25, flat_share=0.25, group_weights=weights)
+    assert torch.allclose(bank.shares(), torch.tensor([0.25, 0.25, 0.5]), atol=1e-6)
+    ids = torch.arange(20000)
+    bank.draw(ids)
+    drawn = torch.bincount(bank.start_kind(ids), minlength=3) / 20000
+    assert torch.allclose(drawn, torch.tensor([0.25, 0.25, 0.5]), atol=0.02)
+
+
+def test_drift_of_a_bank_start_counts_from_its_first_step(cfg):  # noqa: F811
+    task = _task(cfg, _flat())
+    task.set_start_kind(torch.arange(N), torch.tensor([START_HOME, START_FLAT, START_LIFTED]))
+    task._update_drift(_view(_flat()), _steps(1))
+    task._update_drift(_view(_flat() + torch.tensor([0.03, 0.04, 0.0])), _steps(2))
+    expected = torch.tensor([0.0, 0.05, 0.05])                       # from home the sheet is still landing
+    assert torch.allclose(task.drift, expected, atol=1e-6) and torch.allclose(task.slide_step, expected, atol=1e-6)

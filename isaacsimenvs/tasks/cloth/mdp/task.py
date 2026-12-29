@@ -67,7 +67,8 @@ has landed (``drift_settle_steps``); the episode ends as a failure (``airborne``
 is more than that height above the latch: the whole sheet picked up off the table.
 
 **Drift** (logged). Once the sheet has landed (``termination.drift_settle_steps`` into the episode)
-the stationary half's grid points are latched as its anchor; ``drift`` is their mean in-plane (xy)
+the stationary half's grid points are latched as its anchor; an episode from the reset bank starts with
+the sheet on the table already and latches on its first step. ``drift`` is their mean in-plane (xy)
 distance from it, ``yaw`` their in-plane rotation about their centroid (least-squares 2-D fit,
 |rad|), both 0 before the latch. ``slide`` pays the same points' per-step travel, which the policy
 can sense, not the accumulated drift, which it cannot.
@@ -537,7 +538,9 @@ class ClothTask:
     def _update_drift(self, view: FoldView, episode_length_buf: torch.Tensor) -> None:
         """Latch the anchor once landed; this step's travel, the drift, the yaw and their maxima (module doc)."""
         stationary_xy = view.points_w[:, self.geometry.stationary_idx, :2]
-        latch = ~self.drift_anchored & (episode_length_buf >= int(self.cfg.termination.drift_settle_steps))
+        settled = episode_length_buf >= int(self.cfg.termination.drift_settle_steps)
+        starts_on_table = self.start_kind != START_HOME                  # from the reset bank: nothing to wait for
+        latch = ~self.drift_anchored & (settled | starts_on_table)
         self.drift_anchor_xy = torch.where(latch.view(-1, 1, 1), stationary_xy, self.drift_anchor_xy)
         self.drift_prev_xy = torch.where(latch.view(-1, 1, 1), stationary_xy, self.drift_prev_xy)
         self.landed_z = torch.where(latch, view.points_w[:, :, 2].amin(dim=1), self.landed_z)
