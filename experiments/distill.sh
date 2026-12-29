@@ -9,11 +9,12 @@
 # TEACHER (required): the state policy's checkpoint. EXPERIMENT: a point-cloud recipe (env.obs.object:
 # pointcloud: the cloud, its DR), default experiments/nov16_pointcloud_dagger/rigidcloth_pc_dagger.
 # NAME, ENVS (4096), ITERS (2000), SEED (default INDEX + 1), EXTRA (more distill_pc args or hydra
-# overrides, e.g. env.obs.pointcloud.goal=none). Writes outputs/distill/<NAME>_s<seed>_<job>/.
+# overrides, e.g. env.obs.pointcloud.goal=none). FOLD: the fold criterion's overrides, by default 1.5 cm held 10
+# steps; FOLD= (empty) keeps the recipe's own. Writes outputs/distill/<NAME>_s<seed>_<job>/.
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 TEACHER="${TEACHER:?set TEACHER to the teacher checkpoint}"
 EXPERIMENT="${EXPERIMENT:-experiments/nov16_pointcloud_dagger/rigidcloth_pc_dagger}"
-FOLD=(env.cloth.keypoint_tolerance=0.015 env.termination.success_steps=10 env.cloth.nan_policy=reset)
+read -r -a FOLD <<<"${FOLD-env.cloth.keypoint_tolerance=0.015 env.termination.success_steps=10 env.cloth.nan_policy=reset}"
 SEED="${SEED:-$(( INDEX + 1 ))}"
 echo "[distill] mode=${MODE:-train} teacher=$TEACHER experiment=$EXPERIMENT"
 BACKEND=physx provenance distill

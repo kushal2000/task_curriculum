@@ -63,6 +63,28 @@ def test_student_copy_matches_teacher_when_the_vision_columns_carry_nothing():
         assert torch.allclose(mu.clamp(-1, 1), act, atol=1e-5)
 
 
+def test_split_student_starts_as_the_teacher():
+    """The same with one PointNet per cloud (``split_goal``), and each cloud reaches the action."""
+    state = _teacher_state()
+    cols = [0, 1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    state["a2c_network.rnn.rnn.weight_ih_l0"][:, [c for c in range(OBS) if c not in cols]] = 0.0
+    teacher = st.TeacherNet(state)
+    student = st.SplitStudentNet(len(cols), ACT, point_dim=3, aux_dim=24, n_live=6, widths=(32, 64, 128))
+    student.load_teacher(teacher, cols)
+    n, obs, points, mask = 4, torch.randn(4, OBS), torch.randn(4, 10, 3), torch.ones(4, 10, dtype=torch.bool)
+    start = torch.zeros(n, dtype=torch.bool)
+    live, goal = points.clone(), points.clone()
+    live[:, :6] += 1.0
+    goal[:, 6:] += 1.0
+    with torch.no_grad():
+        mu = [student.step(obs[:, cols], p, mask, student.initial_state(n, "cpu"), start)[0] for p in (points, live, goal)]
+        assert not torch.equal(mu[0], mu[1]) and not torch.equal(mu[0], mu[2])
+        student.rnn.weight_ih_l0[:, len(cols):] = 0.0
+        blind, _, _ = student.step(obs[:, cols], points, mask, student.initial_state(n, "cpu"), start)
+    act, _ = teacher.step(obs, teacher.initial_state(n, "cpu"), start)
+    assert torch.allclose(blind.clamp(-1, 1), act, atol=1e-5)
+
+
 def test_forward_seq_equals_stepping():
     torch.manual_seed(1)
     student = st.StudentNet(7, ACT, point_dim=10, aux_dim=24)

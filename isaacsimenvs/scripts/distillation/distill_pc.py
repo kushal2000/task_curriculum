@@ -173,7 +173,7 @@ def main() -> None:
     import torch
 
     import isaacsimenvs  # noqa: F401  gym.register side effects
-    from isaacsimenvs.scripts.distillation.student import StudentNet, TeacherNet, student_env
+    from isaacsimenvs.scripts.distillation.student import SplitStudentNet, StudentNet, TeacherNet, student_env
     from isaacsimenvs.tasks.loader import hydra_task_config_with_yaml
 
     @hydra_task_config_with_yaml(args.task, "rl_games_sapg_cfg_entry_point", experiment=args.experiment)
@@ -182,7 +182,7 @@ def main() -> None:
             env_cfg.scene.num_envs = args.num_envs
         env_cfg.sim.device = args.sim_device
         env_cfg.seed = args.seed
-        from isaacsimenvs.scripts.distillation.pc_rl import load_student_any
+        from isaacsimenvs.scripts.distillation.pc_rl import load_student_any, net_args_from_layout
 
         student_ckpt = load_student_any(args.student) if args.student else None   # distilled or RL-trained
         if env_cfg.obs.object != "pointcloud":
@@ -202,10 +202,15 @@ def main() -> None:
         if teacher.obs_dim != sin.teacher_dim:
             raise ValueError(f"teacher reads {teacher.obs_dim} obs columns, the env's keypoint vector has {sin.teacher_dim}")
 
+        # The recipe's network: ``obs.pointcloud.pointnet_widths``, and with ``split_goal`` one PointNet for the live
+        # cloud and one for the goal cloud (as the point-cloud RL actor, ``pc_rl.py``).
         net_args = dict(use_rnn_state=not args.no_rnn_state)
+        if env_cfg.obs.pointcloud.split_goal:
+            net_args.update(net_args_from_layout(inner.observations.pointcloud_layout))
+        net_cls = SplitStudentNet if "n_live" in net_args else StudentNet
         env_settings = student_env(env_cfg)
         point_dim = sin.point_dim
-        student = StudentNet(sin.n_proprio, num_actions, point_dim, int(sin.aux_cols.numel()), **net_args).to(device)
+        student = net_cls(sin.n_proprio, num_actions, point_dim, int(sin.aux_cols.numel()), **net_args).to(device)
         if student_ckpt is not None:
             # an RL-trained actor has no auxiliary head: that part keeps its initial values
             student.load_state_dict(student_ckpt["model"], strict=not student_ckpt.get("from_rl", False))
@@ -213,7 +218,7 @@ def main() -> None:
         else:
             student.load_teacher(teacher, sin.proprio_cols.cpu())   # the normaliser is always the teacher's
             if args.no_teacher_init:
-                fresh = StudentNet(student.n_proprio, num_actions, point_dim, student.aux_dim, **net_args)
+                fresh = net_cls(student.n_proprio, num_actions, point_dim, student.aux_dim, **net_args)
                 keep = {k: v for k, v in student.state_dict().items() if k in ("mean", "var")}
                 student.load_state_dict({**fresh.state_dict(), **keep})
                 student.to(device)
