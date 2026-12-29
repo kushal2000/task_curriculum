@@ -20,19 +20,36 @@ from pathlib import Path
 #: Env overrides of the training command that are not part of the policy's world.
 _NOT_CARRIED = ("env.scene.num_envs",)
 
-#: Env config fields removed since, which an older ``run.json`` still lists: dropped when it is read. All but
-#: ``cloth.fold_error_points`` only set rewards, so the policy's world is the same without them. A training that
-#: used one runs again from the branch yiboc/2026-12-22_snapshot_before_cleanup.
+#: Env config fields (or whole blocks) removed since, which an older ``run.json`` still lists: dropped when it is
+#: read. A training that used one runs again from a snapshot branch: the first group from
+#: yiboc/2026-12-22_snapshot_before_cleanup, the second from yiboc/2026-12-28_snapshot_before_cleanup.
 _REMOVED_FIELDS = (
     "cloth.fold_error_points",
     "reward.progress_goal",
     "multi_finger.progress_thumb",
     "multi_finger.lift_weights", "multi_finger.lift_angle_deg", "multi_finger.lift_rew", "multi_finger.lift_max_height",
+
+    "action.hand_speed_scale", "reset.fixed_sheet_curriculum", "termination.gate_curriculum.after_fixed_sheet",
 )
 
 
 def _key(override: str) -> str:
     return override.split("=", 1)[0].lstrip("+~")
+
+
+def _is_removed(key: str) -> bool:
+    """Whether the override ``key`` (``env.<field>``) sets a removed field, or one inside a removed block."""
+    field = key.removeprefix("env.")
+    return any(field == removed or field.startswith(removed + ".") for removed in _REMOVED_FIELDS)
+
+
+def _check_removed(run: dict) -> None:
+    """A policy trained with ``action.hand_speed_scale`` > 0 commands hand velocities; today's env would read
+    them as positions. Refuse it instead of evaluating nonsense."""
+    speed = ((run.get("env") or {}).get("action") or {}).get("hand_speed_scale", 0.0)
+    if float(speed or 0.0) > 0.0:
+        raise ValueError("this policy was trained with action.hand_speed_scale (the hand as a velocity), which was removed: "
+                         "run it from the branch yiboc/2026-12-28_snapshot_before_cleanup")
 
 
 def training_run(checkpoint: str | Path) -> dict | None:
@@ -44,7 +61,8 @@ def training_run(checkpoint: str | Path) -> dict | None:
         if run.is_file():
             meta = json.loads(run.read_text())
             overrides = [o for o in meta.get("overrides", []) if _key(o).startswith("env.")
-                         and _key(o) not in _NOT_CARRIED and _key(o).removeprefix("env.") not in _REMOVED_FIELDS]
+                         and _key(o) not in _NOT_CARRIED and not _is_removed(_key(o))]
+            _check_removed(meta)
             return {"experiment": meta.get("experiment"), "overrides": overrides, "env": meta.get("env"),
                     "task": meta.get("task"), "source": str(run)}
         args = folder / "args.json"
@@ -63,8 +81,11 @@ def resolved_recipe(run: dict) -> dict | None:
         return None
     env = copy.deepcopy(run["env"])
     for field in _REMOVED_FIELDS:
-        block, name = field.split(".")
-        env.get(block, {}).pop(name, None)
+        *blocks, name = field.split(".")
+        parent = env
+        for block in blocks:
+            parent = parent.get(block) or {}
+        parent.pop(name, None)
     out = {"env": env, "agent": {}, "dr": [], "files": [run["source"] + " (resolved env)"]}
     if run.get("task"):
         out["task"] = run["task"]
