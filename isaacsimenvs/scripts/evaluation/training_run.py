@@ -33,6 +33,16 @@ _REMOVED_FIELDS = (
 )
 
 
+#: Renamed since: ``reward.approach_target`` / ``reward.approach_outside_dist`` of runs from 2026-12-28.
+_RENAMED = {"outside_far_edge": "pinch_start", "approach_outside_dist": "pinch_start_dist"}
+
+
+def _renamed(override: str) -> str:
+    for old, new in _RENAMED.items():
+        override = override.replace(old, new)
+    return override
+
+
 def _key(override: str) -> str:
     return override.split("=", 1)[0].lstrip("+~")
 
@@ -60,7 +70,7 @@ def training_run(checkpoint: str | Path) -> dict | None:
         run = folder / "run.json"
         if run.is_file():
             meta = json.loads(run.read_text())
-            overrides = [o for o in meta.get("overrides", []) if _key(o).startswith("env.")
+            overrides = [_renamed(o) for o in meta.get("overrides", []) if _key(o).startswith("env.")
                          and _key(o) not in _NOT_CARRIED and not _is_removed(_key(o))]
             _check_removed(meta)
             return {"experiment": meta.get("experiment"), "overrides": overrides, "env": meta.get("env"),
@@ -86,6 +96,12 @@ def resolved_recipe(run: dict) -> dict | None:
         for block in blocks:
             parent = parent.get(block) or {}
         parent.pop(name, None)
+    reward = env.get("reward", {})
+    for old, new in _RENAMED.items():
+        if old in reward:
+            reward[new] = reward.pop(old)
+        if reward.get("approach_target") == old:
+            reward["approach_target"] = new
     out = {"env": env, "agent": {}, "dr": [], "files": [run["source"] + " (resolved env)"]}
     if run.get("task"):
         out["task"] = run["task"]

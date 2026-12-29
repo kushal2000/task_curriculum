@@ -9,7 +9,9 @@ Reward::
 * ``fingertip_approach``: pay for every fingertip getting closer to its target than it has been
   this episode (``distance_delta_rew_scale``), until the sheet is lifted. The target
   (``approach_target``): the moving half's centre for all five, or with ``far_edge`` the middle of the
-  moving half's far edge for the four fingers, the thumb unpaid;
+  moving half's far edge for the four fingers, the thumb unpaid, or with ``pinch_start`` a point
+  ``pinch_start_dist`` beyond that edge at the flat sheet's height for the four fingers and the middle
+  of the edge for the thumb;
 * ``fold_progress``: pay for every new best fold error this episode (``keypoint_rew_scale``), times
   the finger count's share (below). With ``reward.fold_progress: angle`` it pays for every
   new best angle of the crease hinges instead (``ClothBackend.crease_angle``, up to the goal angle):
@@ -165,6 +167,7 @@ class ClothTask:
         #: ``reward.fold_progress: angle``: the fold progress reward ratchets on the crease hinges' angle.
         self.angle_progress = cfg.reward.fold_progress == "angle"
         self.approach_far_edge = cfg.reward.approach_target == "far_edge"
+        self.approach_pinch_start = cfg.reward.approach_target == "pinch_start"
         self._allocate()
 
     def _allocate(self) -> None:
@@ -489,11 +492,28 @@ class ClothTask:
         return pos
 
     def approach_targets(self, view: FoldView) -> torch.Tensor:
-        """``(N, 1, 3)`` env frame: where the fingertip approach reward leads the fingertips
+        """``(N, 1 or 5, 3)`` env frame: where the fingertip approach reward leads the fingertips
         (``reward.approach_target``, module doc). The keypoints are the moving half's corners, crease-near
         then crease-far (``grid.corner_indices``)."""
-        target = view.keypoints_w[:, 2:4].mean(dim=1) if self.approach_far_edge else view.object_pos_w
-        return (target - self.env_origins).unsqueeze(1)
+        far_edge = view.keypoints_w[:, 2:4].mean(dim=1) - self.env_origins
+        if self.approach_pinch_start:
+            return self._pinch_start_targets(view, far_edge)
+        if self.approach_far_edge:
+            return far_edge.unsqueeze(1)
+        return (view.object_pos_w - self.env_origins).unsqueeze(1)
+
+    def _pinch_start_targets(self, view: FoldView, far_edge: torch.Tensor) -> torch.Tensor:
+        """``(N, 5, 3)`` env frame, ``approach_target: pinch_start``: the thumb to the middle of the far edge
+        (``far_edge``), the four fingers ``pinch_start_dist`` outside it, low enough to get under the sheet."""
+        crease = view.keypoints_w[:, 0:2].mean(dim=1) - self.env_origins
+        outward = far_edge - crease
+        outward[:, 2] = 0.0
+        outward = outward / outward.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+        finger_target = far_edge + float(self.cfg.reward.pinch_start_dist) * outward
+        finger_target[:, 2] = crease[:, 2]           # the crease stays on the table while the moving half is lifted
+        targets = finger_target.unsqueeze(1).repeat(1, NUM_FINGERTIPS, 1)
+        targets[:, self.thumb] = far_edge
+        return targets
 
     def _update_hand_and_goal_metrics(self, state: SimState, view: FoldView) -> None:
         """Fingertip-to-sheet distances and the goal keypoint distance, with their best-so-far values."""

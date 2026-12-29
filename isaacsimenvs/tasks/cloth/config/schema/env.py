@@ -192,7 +192,11 @@ class RewardCfg:
     approach_target: str = "moving_centre"
     """Where the fingertip approach reward leads the fingertips. ``moving_centre``: all five to the
     centre of the moving half's four corners. ``far_edge``: the four fingers to the middle of the moving
-    half's far edge (where it is lifted from); the thumb gets no approach reward."""
+    half's far edge (where it is lifted from); the thumb gets no approach reward. ``pinch_start``: where
+    a pinch of the flat sheet starts. The four fingers to a point ``pinch_start_dist`` outside the middle of the
+    far edge, at the flat sheet's height, so that they can get under it; the thumb to the middle of the far edge."""
+    pinch_start_dist: float = 0.02
+    """``approach_target: pinch_start``: how far [m] outside the far edge the four fingers are led."""
     pinch_rew: float = 0.0
     """Paid once per episode, the first time the moving half is pinched (``ClothTask`` module doc); 0: off.
     Not paid in an episode that starts from a lifted state of the reset bank. Rigid backend, needs
@@ -207,8 +211,8 @@ class RewardCfg:
     def check(self) -> None:
         if self.fold_progress not in ("keypoint_error", "angle"):
             raise ValueError(f"reward.fold_progress must be keypoint_error or angle, got {self.fold_progress!r}")
-        if self.approach_target not in ("moving_centre", "far_edge"):
-            raise ValueError(f"reward.approach_target must be moving_centre or far_edge, got {self.approach_target!r}")
+        if self.approach_target not in ("moving_centre", "far_edge", "pinch_start"):
+            raise ValueError(f"reward.approach_target must be moving_centre, far_edge or pinch_start, got {self.approach_target!r}")
         if float(self.pinch_rew) < 0.0 or int(self.pinch_steps) < 1 or not 1 <= int(self.pinch_fingers) <= 4:
             raise ValueError(f"reward.pinch_rew must be >= 0, pinch_steps >= 1 and pinch_fingers in 1..4, got "
                              f"{self.pinch_rew}, {self.pinch_steps}, {self.pinch_fingers}")
