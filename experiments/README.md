@@ -69,10 +69,17 @@ Keep a cluster's own settings (partition, GPU type, nodes to avoid, chained subm
 | [dec21_angle_progress](dec21_angle_progress/README.md) | pay progress by crease angle | **worked** | split full fold 29-40 %, not every seed |
 | [dec21_nothumb_lift](dec21_nothumb_lift/README.md) | scripted lift without the thumb | failed | reachable, but 0 lifts |
 | [dec21_progress_goal](dec21_progress_goal/README.md) | box2 + split in place | **worked, part of the directions** | split 87 % at 2 cm within +- 60 deg |
+| [dec22_goal180_angle_pc](dec22_goal180_angle_pc/README.md) | `goal180_angle` as a point-cloud policy, DAgger | **worked** | 48 % against the teacher's 49 % (6 cm), 3 % within 2 cm |
 | [dec22_multifinger_finetune](dec22_multifinger_finetune/README.md) | more fingers by finetuning | not finished | |
+| [dec22_reset_bank](dec22_reset_bank/README.md) | scripted states to start episodes from: hand at the sheet's edge, or the half lifted | used | the starts of dec27_agentReset |
+| [dec23_hinge_bounce](dec23_hinge_bounce/README.md) | why do the plates spring around? | **solved** | the hinge spring was far too strong for the light sheets; hinges are now set from the weight they carry |
+| [dec23_physics_hz](dec23_physics_hz/README.md) | physics at 480 instead of 120 Hz | failed | 120 Hz: 50 % folds after 15-16 h; 480 Hz: 4-11 % after 23 h |
+| [dec26_new_plate_physics](dec26_new_plate_physics/README.md) | point-cloud RL on the new hinges | **worked** | epoch 12000, every piece folded: towards the robot 83 %, every direction 56 % |
+| [dec27_agentReset](dec27_agentReset/README.md) | keypoint policy, episodes started from the reset bank | worked from the Play prior | at a 12 cm gate, from home: diag 75 %, strips 56 % |
 
 Fold rates are training rates unless a README says otherwise: `episode_final/done_fold`, mean of the last 20 logged
 points. Studies differ in success criterion and gate, so rates compare only within one table.
 
 Some failed features were removed from the code on 2026-12-22. The code as it was then is on the local branch
-`yiboc/2026-12-22_snapshot_before_cleanup`.
+`yiboc/2026-12-22_snapshot_before_cleanup`. On 2026-12-28 the fixed-sheet curriculum (`reset.fixed_sheet_curriculum`, dec26 and dec27) and
+the velocity hand (`action.hand_speed_scale`, dec27) followed; that code is on `yiboc/2026-12-28_snapshot_before_cleanup`.

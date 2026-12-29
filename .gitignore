@@ -83,3 +83,9 @@ assets/flexiv_wuji/wuji_hand2_right_sysid_fit_*.json
 # SimToolReal deploy: the lift1 open-loop rollout archive (robot.mode=openloop; tens of MB). Its sim
 # rollouts sit in docs/results/simtoolreal/, ignored with the rest of docs/results above.
 /lift1.zip
+
+# Raw results of the studies: states, recordings, checkpoints. Large, kept local.
+/experiments/**/*.pt
+/experiments/**/*.pth
+/experiments/**/*.pkl
+/experiments/**/*.npz
