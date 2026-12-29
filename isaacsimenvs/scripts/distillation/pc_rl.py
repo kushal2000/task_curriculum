@@ -9,7 +9,8 @@ is the privileged state as for every run.
   front end: proprio normaliser + PointNet, then the usual [.., SAPG embedding] -> LSTM ->
   LayerNorm -> MLP -> mu. ``network.pc.init_student`` starts it from a distilled student
   (the embedding's input weights start at zero, so every SAPG block is the student at first) and
-  ``network.pc.init_sigma`` takes the exploration noise of a state-policy checkpoint.
+  ``network.pc.init_sigma`` takes the exploration noise of a state-policy checkpoint
+  (times ``init_sigma_scale``).
 * ``student_from_rl`` -- an rl_games checkpoint of that actor as a ``StudentNet`` state dict (one
   SAPG block, embedding folded into the LSTM bias), so ``experiments/eval.sh`` runs it;
   ``write_student_env`` puts the env settings it needs next to the checkpoints.
@@ -18,6 +19,7 @@ is the privileged state as for every run.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import torch
@@ -242,8 +244,9 @@ def register_network() -> None:
                     ckpt = torch.load(str(pc["init_sigma"]), map_location="cpu", weights_only=False)
                     ckpt = ckpt[0] if 0 in ckpt else ckpt
                     with torch.no_grad():
-                        self.sigma.copy_(ckpt["model"]["a2c_network.sigma"].float())
-                    print(f"[pc_rl] sigma <- {pc['init_sigma']}", flush=True)
+                        scale = float(pc.get("init_sigma_scale", 1.0))
+                        self.sigma.copy_(ckpt["model"]["a2c_network.sigma"].float() + math.log(scale))  # a log std
+                    print(f"[pc_rl] sigma <- {scale:g} x {pc['init_sigma']}", flush=True)
 
             def _init_from_student(self, path: str) -> None:
                 state = load_student_any(path)["model"]

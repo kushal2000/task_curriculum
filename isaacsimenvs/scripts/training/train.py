@@ -198,6 +198,7 @@ def main() -> None:
     # --- Point-cloud actor (a recipe with env.obs.object: pointcloud; scripts/distillation/pc_rl.py) ---
     parser.add_argument("--pc_init_student", default=None, help="Start the actor from this distilled student (.pth)")
     parser.add_argument("--pc_init_sigma", default=None, help="Take the exploration sigma of this state-policy checkpoint")
+    parser.add_argument("--pc_init_sigma_scale", type=float, default=1.0, help="... times this")
     parser.add_argument("--pc_freeze_norm", action="store_true", help="Keep the proprio normaliser fixed")
     parser.add_argument("--pc_actor_freeze_epochs", type=int, default=0,
                         help="Critic warm-up: the actor is not updated for this many epochs (a finetune from a student)")
@@ -387,7 +388,7 @@ def main() -> None:
             net = agent_cfg["params"]["network"]
             net["name"] = "pc_actor_critic"
             net["pc"] = {**layout, "init_student": args_cli.pc_init_student, "init_sigma": args_cli.pc_init_sigma,
-                         "freeze_norm": bool(args_cli.pc_freeze_norm)}
+                         "init_sigma_scale": args_cli.pc_init_sigma_scale, "freeze_norm": bool(args_cli.pc_freeze_norm)}
             agent_cfg["params"]["config"]["normalize_input"] = False     # the network normalises the proprio part
             if is_main_rank:
                 pc_rl.write_student_env(hydra_run_dir, student_env(env_cfg), layout, args_cli.pc_init_sigma)
