@@ -33,14 +33,12 @@ class PlateRandomization:
         n = b.num_envs
         self.mass_base = [a.root_physx_view.get_masses().clone() for a in b.arts]
         self.inertia_base = [a.root_physx_view.get_inertias().clone() for a in b.arts]
-        # The full host tensors the mass draw hands the views: it changes the reset rows here instead of
-        # reading every instance back from PhysX at each reset. ``set_masses`` / ``set_inertias`` apply
-        # only the rows named by their indices, so the other rows' values do not matter (what PhysX
-        # reads back differs from what was written by float round-off, up to ~1e-8 kg).
+        # What PhysX holds now, one CPU tensor per articulation. draw() changes the reset envs' rows here
+        # and hands the whole tensor to PhysX, which applies only those rows. Asking PhysX for the current
+        # values at every reset instead is slow: 0.5 s of a 10 s epoch for the two offsets (24576 envs).
+        # (A mass read back from PhysX differs from the one written by round-off, up to ~1e-8 kg.)
         self.mass_now = [m.clone() for m in self.mass_base]
         self.inertia_now = [i.clone() for i in self.inertia_base]
-        # The same for the contact margin draw: nothing else writes these offsets, and reading them back
-        # at every reset took 0.5 s of a 10 s epoch (24576 envs).
         self.rest_offsets_now = [a.root_physx_view.get_rest_offsets().clone() for a in b.arts]
         self.contact_offsets_now = [a.root_physx_view.get_contact_offsets().clone() for a in b.arts]
         self.contact_margin = contacts.contact_margin(b)
@@ -165,15 +163,6 @@ class PlateRandomization:
         # which of `ids` it exists in and its own instance rows for them.
         todo = b.pool.shapes_in(ids)
         arts = [b.arts[k] for k in todo]
-        hinge_factor = [self.hinge_factor[k] for k in todo]
-        hinge_stiff_factor = [self.hinge_stiff_factor[k] for k in todo]
-        centre = [self.centre[k] for k in todo]
-        mass_base = [self.mass_base[k] for k in todo]
-        inertia_base = [self.inertia_base[k] for k in todo]
-        mass_now = [self.mass_now[k] for k in todo]
-        inertia_now = [self.inertia_now[k] for k in todo]
-        rest_offsets_now = [self.rest_offsets_now[k] for k in todo]
-        contact_offsets_now = [self.contact_offsets_now[k] for k in todo]
         rows = []
         for k in todo:
             keep, local = b.pool_rows(k, ids)
@@ -185,10 +174,11 @@ class PlateRandomization:
         if varies(rd.contact_margin_offset) and self.contact_margin > 0.0:
             margin = (self.contact_margin + uni(rd.contact_margin_offset)).clamp(min=0.0)
             m_cpu = margin.cpu().unsqueeze(1)
-            for art, rest, contact, (keep, local, l_cpu) in zip(arts, rest_offsets_now, contact_offsets_now, rows):
+            for k, art, (keep, local, l_cpu) in zip(todo, arts, rows):
                 if local.numel() == 0:
                     continue
                 view = art.root_physx_view
+                rest, contact = self.rest_offsets_now[k], self.contact_offsets_now[k]     # changed in place
                 instances = l_cpu.long()
                 new_rest = sel(m_cpu, keep).expand(-1, rest.shape[1])
                 if not self.contact_offset_follows_rest:
@@ -234,10 +224,10 @@ class PlateRandomization:
 
         if varies(rd.hinge_damping_scale) or self.material or split_on["centre_hinge_damping"] or split_on["other_hinge_damping"]:
             damp = float(r.joint_damping) * log_uni(rd.hinge_damping_scale)
-            for art, fac, cen, (keep, local, _l) in zip(arts, hinge_factor, centre, rows):
+            for k, art, (keep, local, _l) in zip(todo, arts, rows):
                 if local.numel():
                     d = sel(damp, keep)
-                    f = per_hinge(fac, cen, keep, "centre_hinge_damping", "other_hinge_damping")
+                    f = per_hinge(self.hinge_factor[k], self.centre[k], keep, "centre_hinge_damping", "other_hinge_damping")
                     art.write_joint_damping_to_sim(d.unsqueeze(1) * f, env_ids=local)
             self.sample["hinge_damping"][ids] = damp
         if (varies(rd.hinge_stiffness) or (self.material and float(rd.hinge_stiffness[1]) > 0.0)
@@ -247,25 +237,25 @@ class PlateRandomization:
                 stiff = torch.exp(torch.empty(n, device=b.device).uniform_(log_lo, log_hi))
             else:
                 stiff = uni(rd.hinge_stiffness)
-            for art, fac, cen, (keep, local, _l) in zip(arts, hinge_stiff_factor, centre, rows):
+            for k, art, (keep, local, _l) in zip(todo, arts, rows):
                 if local.numel():
                     k_ = sel(stiff, keep)
-                    f = per_hinge(fac, cen, keep, "centre_hinge_stiffness", "other_hinge_stiffness")
+                    f = per_hinge(self.hinge_stiff_factor[k], self.centre[k], keep, "centre_hinge_stiffness", "other_hinge_stiffness")
                     art.write_joint_stiffness_to_sim(k_.unsqueeze(1) * f, env_ids=local)
             self.sample["hinge_stiffness"][ids] = stiff
         mass_scale = torch.ones(n, device=b.device)
         if varies(rd.mass_scale):
             mass_scale = uni(rd.mass_scale)
             s_cpu = mass_scale.cpu()
-            for art, m0, i0, masses, inertias, (keep, local, l_cpu) in zip(
-                arts, mass_base, inertia_base, mass_now, inertia_now, rows
-            ):
+            for k, art, (keep, local, l_cpu) in zip(todo, arts, rows):
                 if local.numel() == 0:
                     continue
                 view = art.root_physx_view
+                masses, inertias = self.mass_now[k], self.inertia_now[k]                  # changed in place
+                instances = l_cpu.long()
                 sc = sel(s_cpu, keep)
-                masses[l_cpu.long()] = m0[l_cpu.long()] * sc.unsqueeze(1)
-                inertias[l_cpu.long()] = i0[l_cpu.long()] * sc.view(-1, 1, 1)
+                masses[instances] = self.mass_base[k][instances] * sc.unsqueeze(1)
+                inertias[instances] = self.inertia_base[k][instances] * sc.view(-1, 1, 1)
                 view.set_masses(masses, l_cpu)
                 view.set_inertias(inertias, l_cpu)
             self.sample["mass"][ids] = mass_scale
