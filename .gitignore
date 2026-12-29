@@ -89,3 +89,13 @@ assets/flexiv_wuji/wuji_hand2_right_sysid_fit_*.json
 /experiments/**/*.pth
 /experiments/**/*.pkl
 /experiments/**/*.npz
+# ... and their tables, pictures and pages. A report's make_report.py and template stay visible to git.
+/experiments/*/results*/
+/experiments/*/compare/
+/experiments/*/probe_drift/
+/experiments/*/eval_fingers/
+/experiments/*/eval_fullfold/
+/experiments/*/report*/*.json
+/experiments/*/report*/index.html
+/experiments/*/report*/still/
+/experiments/*/jobs*.txt
