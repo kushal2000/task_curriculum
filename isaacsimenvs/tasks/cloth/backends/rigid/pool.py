@@ -689,6 +689,24 @@ class PlatePool:
                 art.write_root_pose_to_sim(pose, local)
             self._stop(s, env_ids)
 
+    def restore(self, env_ids: torch.Tensor, root_w: torch.Tensor, hinge: torch.Tensor) -> None:
+        """The active shape of ``env_ids`` at a stored state, at rest: its articulation root at ``root_w`` (n, 7: world
+        position + xyzw quaternion) and its hinges at ``hinge`` (n, J). After :meth:`place` (a reset bank's state)."""
+        env_ids = torch.as_tensor(env_ids, device=self._device, dtype=torch.long)
+        pose = torch.cat((root_w[:, :3], root_w[:, 6:7], root_w[:, 3:6]), dim=-1)  # wxyz
+        if self.mv is not None:
+            self.mv.set_root_pose(pose, env_ids)
+            self.mv.set_dof_state(hinge, env_ids)
+            return
+        for s in self.shapes_in(env_ids):
+            art = self._arts[s]
+            on = self.active[env_ids] == s
+            _, local = self.local_rows(s, env_ids[on])
+            art.write_root_pose_to_sim(pose[on], local)
+            art.write_root_velocity_to_sim(torch.zeros((local.numel(), 6), device=self._device), local)
+            q = hinge[on][:, : art.num_joints]
+            self._write_joints(art, q, torch.zeros_like(q), local)
+
     def park(self) -> None:
         """Re-place every parked shape at its hover pose, at rest. Called once per policy step.
 

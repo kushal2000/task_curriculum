@@ -112,6 +112,8 @@ def _env_problems(overlay: dict, classes: dict, cls: str, path: str) -> list[str
             problems.append(f"{where} is not a field of {cls}")
         elif isinstance(value, dict):
             sub = annotations.get(key)
+            if sub == "dict":        # a plain dict field (reset.bank.group_weights): any keys
+                continue
             if sub not in classes:
                 problems.append(f"cannot resolve {where} (annotated {sub})")
             else:

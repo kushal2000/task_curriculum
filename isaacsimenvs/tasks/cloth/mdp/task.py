@@ -72,6 +72,7 @@ The stage advances when the gated fold rate over a window of ``window_episodes``
 reaches ``advance_rate``; ``start_stage`` restarts a resumed run where it stood (``mdp/curriculum.py``).
 ``termination.off_table_curriculum.overhang`` steps the ``off_table`` end the same way, on its own
 stages: stage ``k`` lets the sheet reach ``overhang[k]`` past the table's edges (``.inf``: no end).
+With ``reset.bank.curricula_from_home_only`` both count only the episodes that started from home (``start_kind``).
 
 A non-finite or implausibly large reward (a diverging env) is zeroed and the env flagged for reset.
 
@@ -97,6 +98,7 @@ from .curriculum import StagedCurriculum
 from .fold import FoldGeometry
 from .geometry import quat
 from .multi_finger import FingerCount
+from .reset_bank import START_HOME, START_LIFTED
 from .robot import NUM_FINGERTIPS, RobotLayout
 from .state import FoldView, SheetLayout, SimState
 
@@ -231,6 +233,8 @@ class ClothTask:
         self.aligned_yaw = torch.zeros(n, device=dev)
         #: The old criterion (``fold_error``), reported for comparison when ``surface`` decides.
         self.designated_folded = torch.zeros(n, dtype=torch.bool, device=dev)
+        # Where each env's episode started (``reset_bank.START_*``; the env sets it after the bank's draw).
+        self.start_kind = torch.full((n,), START_HOME, dtype=torch.long, device=dev)
         # The pinch (module doc).
         #: (N, 5, 3) [N] the moving half's force on each finger this step.
         self.finger_force_vector: torch.Tensor | None = None
@@ -266,6 +270,8 @@ class ClothTask:
 
     def _advance_curricula(self, done: torch.Tensor, fold: torch.Tensor) -> None:
         """Count this step's finished episodes in both curricula; log the values in force."""
+        if self.cfg.reset.bank.curricula_from_home_only:
+            done = done & (self.start_kind == START_HOME)
         if self.gate_curriculum.count(done, fold):
             max_in_place, slide_scale = self.gate()
             print(f"[cloth] gate curriculum -> stage {self.gate_curriculum.stage}: fold rate "
@@ -421,6 +427,7 @@ class ClothTask:
         self.closest_fold_err[env_ids] = -1.0
         self.best_crease_angle[env_ids] = -1.0
         self.fold_bonus_mask[env_ids] = False
+        self.start_kind[env_ids] = START_HOME
         self.steps_pinched[env_ids] = 0
         self.can_earn_pinch[env_ids] = True
         self.drift_anchored[env_ids] = False
@@ -432,6 +439,12 @@ class ClothTask:
         self.goal_is_frozen[env_ids] = False
         self.aligned_dist[env_ids] = float("inf")
         self.in_place_dist[env_ids] = float("inf")
+
+    def set_start_kind(self, env_ids: torch.Tensor, kind: torch.Tensor) -> None:
+        """Where the episodes of ``env_ids`` start (``reset_bank.START_*``), after :meth:`reset`. An episode
+        that starts with the sheet lifted cannot earn the pinch reward."""
+        self.start_kind[env_ids] = kind
+        self.can_earn_pinch[env_ids] = kind != START_LIFTED
 
     def draw_goal_angle(self, env_ids: torch.Tensor, closable_angle: torch.Tensor | None) -> None:
         """This episode's goal angle for ``env_ids``: uniform in ``cloth.goal_angle_deg``, but not past

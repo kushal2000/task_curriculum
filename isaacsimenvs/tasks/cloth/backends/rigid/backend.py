@@ -250,6 +250,18 @@ class RigidBackend(ClothBackend):
             xy_w, yaw = self._fit_on_table(env_ids, xy_w, yaw)
         self.pool.place(env_ids, xy_w, yaw)
 
+    def restore_sheet(self, env_ids: torch.Tensor, root_w: torch.Tensor, hinge: torch.Tensor) -> None:
+        """A reset bank's state (``reset.bank``): see :meth:`PlatePool.restore`."""
+        self.pool.restore(env_ids, root_w, hinge)
+
+    def envs_of_shape(self, name: str) -> torch.Tensor:
+        """(N,) bool: the envs that carry pool shape ``name`` and no other."""
+        carried = self.pool.carried                               # (shapes, N)
+        names = [s.name for s in self.shapes]
+        if name not in names:
+            return torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        return (carried[names.index(name)] & (carried.sum(dim=0) == 1)).to(self.device)
+
     def _fit_on_table(self, env_ids: torch.Tensor, xy_w: torch.Tensor, yaw: torch.Tensor):
         """``reset.init_sheet_on_table``: the drawn start moved so the whole sheet lies on the table
         (``table_fit.fit_start``). ``xy_w`` is world xy before the pool's reach shift, in and out."""

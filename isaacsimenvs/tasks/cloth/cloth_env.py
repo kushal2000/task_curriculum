@@ -34,6 +34,7 @@ from .backends.base import ClothBackend
 from .mdp.actions import JointController
 from .mdp.observations import ObservationBuilder, obs_dim
 from .mdp.randomization import DomainRandomization
+from .mdp.reset_bank import ResetBank
 from .mdp.robot import RobotLayout, to_torch
 from .mdp.state import FoldView, SimState
 from .mdp.task import ClothTask
@@ -87,6 +88,10 @@ class ClothEnv(DirectRLEnv):
             env_origins=self.scene.env_origins, extras=self.extras,
         )
         self.backend.finish_setup()
+        self.reset_bank = None
+        if cfg.reset.bank.path is not None:
+            size = torch.as_tensor(self.backend.env_size_np, device=dev, dtype=torch.float32)
+            self.reset_bank = ResetBank(cfg.reset.bank, size, self.backend.envs_of_shape, dev)
         view = self._derive_sheet()
         # Fold error of a flat sheet: the stand-in for a non-finite one (ClothTask.compute_reward).
         self.task.flat_fold_err = float(view.fold_error.nan_to_num(nan=0.0).max().item())
@@ -202,6 +207,8 @@ class ClothEnv(DirectRLEnv):
         if env_ids is None:
             env_ids = torch.arange(self.num_envs, device=self.device)
         ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long).reshape(-1)
+        if self.reset_bank is not None:
+            self.reset_bank.record(ids, self.task.successes[ids] > 0)   # the episodes that just ended
         self.backend.begin_reset(ids)
         super()._reset_idx(env_ids)
         # Draws in a fixed order (it sets the random stream): robot, table, sheet, then DR.
@@ -211,6 +218,8 @@ class ClothEnv(DirectRLEnv):
         self._reset_table(ids)
         self.backend.write_sheet(ids, self._to_world(ids, self.task.sample_sheet(ids)))
         self.task.reset(ids)
+        if self.reset_bank is not None:
+            self._start_from_bank(ids)
         self.dr.reset(ids)
         self.observations.reset(ids)
         self.backend.end_reset(ids)
@@ -218,6 +227,24 @@ class ClothEnv(DirectRLEnv):
         if self.task.goal_angle_range is not None:
             self.task.draw_goal_angle(ids, self.backend.closable_fold_angle(ids))
         self._write_goal(self._derive_sheet())
+
+    def _start_from_bank(self, env_ids: torch.Tensor) -> None:
+        """``reset.bank``: the envs that drew a stored state start in it, over the usual start written above -- the
+        robot with its joint targets, the sheet, and the table at the height the bank was made at."""
+        states = self.reset_bank.draw(env_ids)
+        self.task.set_start_kind(env_ids, self.reset_bank.start_kind(env_ids))
+        ids = states.env_ids
+        if ids.numel() == 0:
+            return
+        self.robot.write_joint_state_to_sim(states.joint_pos, torch.zeros_like(states.joint_pos), env_ids=ids)
+        self.controller.reset(ids, states.joint_targets)
+        table = torch.zeros(ids.numel(), 7, device=self.device)
+        table[:, 2], table[:, 3] = self.cfg.reset.table_reset_z, 1.0
+        self.task.table_z[ids] = self.cfg.reset.table_reset_z
+        self.table.write_root_pose_to_sim(self._to_world(ids, table), env_ids=ids)
+        root = states.sheet_root
+        root[:, :3] += self.scene.env_origins[ids]
+        self.backend.restore_sheet(ids, root, states.hinge_pos)
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
         state = self.sim_state()
@@ -241,6 +268,9 @@ class ClothEnv(DirectRLEnv):
         final["stationary_drift"] = task.drift.clone()
         final["stationary_drift_max"] = task.drift_max.clone()
         final["stationary_yaw"] = task.yaw.clone()
+        if self.reset_bank is not None:
+            final.update(self.reset_bank.episode_final(task.termination_reasons["fold"]))
+            self.extras["bank_home_share"] = float(self.reset_bank.shares()[0])
         if task.goal_angle_range is not None:
             # The fold rate in each third of the goal angle range: fold x [goal in that third] x 3,
             # whose mean over the finished episodes (the logger's) is the rate within that third.

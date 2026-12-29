@@ -223,6 +223,38 @@ class RewardCfg:
 
 
 @configclass
+class ResetBankCfg:
+    """Episodes that start from stored states (``mdp/reset_bank.py``): the hand at a sheet edge or holding the moving
+    part lifted. ``path`` None: off. Rigid backend, one shape per env; envs of other shapes start as usual."""
+
+    path: str | None = None
+    """The merged bank (experiments/dec22_reset_bank/merge_bank.py)."""
+    group_weights: dict = {"pinch": 0.5, "lift": 0.5}
+    """Share of the resets per group of families; within a group its families and the usual start from home are drawn
+    by their fold rates (equal shares at first)."""
+    home_share: float | None = None
+    """Share of the resets that start from home as usual, fixed; None: home is one more family, drawn by its fold rate."""
+    flat_share: float | None = None
+    """Share of the resets that start from the bank's flat states (the hand at the edge of the sheet lying flat), fixed
+    and split among those families by their fold rates; None: they are drawn like every other family."""
+    curricula_from_home_only: bool = False
+    """The gate and off-table curricula count only the episodes that started from home: the lifted
+    starts fold long before the start from home does, and would tighten the task for it."""
+    size_tolerance: float = 0.005
+    """[m] a state fits an env whose sheet side is within this of the state's."""
+    sgs_window: float = 2000.0
+    """Episodes of the running fold rate per family."""
+    sgs_history: int = 100
+    """Outcomes kept per stored state (the paper's H): its fold rate is their mean."""
+    sgs_target: float = 0.5
+    sgs_concentration: float = 1.0
+    sgs_eps: float = 1.0e-4
+    sgs_temperature: float = 2.0
+    """Success-guided sampling (arXiv 2610.12465, its manipulation values): weight (p + eps)^(k t) (1 - p + eps)^(k (1 - t))
+    of a fold rate p, drawn in proportion to weight^(1 / T). For the families and for the states within one."""
+
+
+@configclass
 class ResetCfg:
     """The episode's start; see ``ClothTask.sample_table`` / ``sample_sheet`` and ``JointController.sample_reset``."""
 
@@ -249,6 +281,8 @@ class ResetCfg:
     sheet_table_margin: float = MISSING
     """[m] how far inside the table's edges the sheet starts (``init_sheet_on_table``): room for the
     landing, so ``termination.sheet_off_table`` does not end the episode before the robot acts."""
+
+    bank: ResetBankCfg = ResetBankCfg()
 
     def check(self) -> None:
         if float(self.sheet_table_margin) < 0.0:
