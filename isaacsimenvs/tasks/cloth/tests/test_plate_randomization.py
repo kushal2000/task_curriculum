@@ -6,6 +6,7 @@ back from PhysX at a reset (slow, see the comment in ``PlateRandomization.__init
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -142,3 +143,18 @@ def test_each_env_holds_its_own_draw_and_the_others_keep_theirs():
         assert held["rest_offsets"][env // 2] == pytest.approx(float(margin))
         assert held["contact_offsets"][env // 2] == pytest.approx(float(margin) + 0.002)
         assert held["masses"][env // 2] == pytest.approx(0.02 * float(mass_scale))
+
+
+def test_hinges_from_geometry_scale_with_size_and_density():
+    """box2: one hinge that carries half the sheet, k = S x density x g x side^3 / 8 / pi, armature = density x side^4 / 24."""
+    torch.manual_seed(0)
+    backend = make_backend(hinge_from_geometry=True)
+    draw = make_draw(backend)
+    for env in range(0, NUM_ENVS, 2):                    # the envs with box2
+        side = float(backend.env_size[env])
+        density = 1.0 * float(draw.sample["mass"][env])
+        hinge = {name: float(values[env // 2, 0]) for name, values in backend.arts[0].hinges.items()}
+        stiffness = float(draw.sample["hinge_stiffness_ratio"][env]) * density * 9.81 * side**3 / 8 / math.pi
+        armature = density * side**4 / 24
+        damping = float(draw.sample["hinge_damping_ratio"][env]) * 2.0 * math.sqrt(stiffness * 2.0 * armature)
+        assert hinge == pytest.approx(dict(stiffness=stiffness, damping=damping, armature=armature), rel=1e-4)
