@@ -21,7 +21,8 @@ for the VBD evaluation and the viewer. The network is the
 teacher's LSTM + MLP with a PointNet in front (``scripts/distillation/student.py``).
 
 A student is fine-tuned by RL with ``train.py`` on a point-cloud recipe (``pc_rl.py``); ``--student``
-also takes such an rl_games checkpoint as a warm start.
+also takes such an rl_games checkpoint as a warm start, and then runs all ``--iters`` from 0, the teacher
+driving at first (``--beta_iters 0``: only on the first iteration).
 """
 
 from __future__ import annotations
@@ -132,6 +133,17 @@ DRAG_BINS = ((0.0, 0.01), (0.01, 0.03), (0.03, 1e9))
 DRAG_NAMES = ("drag<1cm", "drag1-3cm", "drag>3cm")
 
 
+def first_iteration(student_ckpt: dict | None, iters: int) -> int:
+    """The iteration to start at: a distilled student goes on from its own; a student from RL starts at 0 (its
+    ``iter`` counts RL epochs)."""
+    if student_ckpt is None or student_ckpt.get("from_rl", False):
+        return 0
+    first_iter = int(student_ckpt.get("iter", 0))
+    if first_iter >= iters:
+        raise ValueError(f"the student is at iteration {first_iter} already: set --iters above it, got {iters}")
+    return first_iter
+
+
 def main() -> None:
     from isaaclab.app import AppLauncher
 
@@ -185,6 +197,7 @@ def main() -> None:
         from isaacsimenvs.scripts.distillation.pc_rl import load_student_any, net_args_from_layout
 
         student_ckpt = load_student_any(args.student) if args.student else None   # distilled or RL-trained
+        first_iter = first_iteration(student_ckpt, args.iters)
         if env_cfg.obs.object != "pointcloud":
             raise ValueError("a student reads the point cloud: use a recipe with env.obs.object: pointcloud")
         torch.manual_seed(args.seed)
@@ -265,7 +278,6 @@ def main() -> None:
         win = {"s_ep": 0, "s_ok": 0, "t_ep": 0, "t_ok": 0, "loss_act": 0.0, "loss_aux": 0.0, "upd": 0,
                "e_palm": 0.0, "e_goal": 0.0, "vis": 0.0, "pts": 0.0, "cloth": 0.0, "low": 0.0, "outl": 0.0, "it": 0, "skipped": 0,
                "bin_sum": torch.zeros(len(DRAG_BINS), device=device), "bin_cnt": torch.zeros(len(DRAG_BINS), device=device)}
-        first_iter = int(student_ckpt.get("iter", 0)) if student_ckpt is not None else 0
         t0 = time.time()
         frames = 0
 

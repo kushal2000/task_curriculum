@@ -14,6 +14,8 @@ base: rigid_cloth_right_wuji
 dr: [pointcloud]
 
 env:
+  termination:
+    success_steps: 10           # the fold held 10 policy steps, as the evaluations
   obs:
     object: pointcloud
     pointcloud:

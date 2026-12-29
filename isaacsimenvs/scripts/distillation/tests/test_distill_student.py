@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 
 from isaacsimenvs.conftest import load_module
 
 st = load_module("isaacsimenvs/scripts/distillation/student.py", "distill_student")
+distill_pc = load_module("isaacsimenvs/scripts/distillation/distill_pc.py", "distill_pc")
 
 OBS, ACT, EMB, UNITS = 20, 5, 32, 1024
 
@@ -131,3 +133,11 @@ def test_legacy_pc_args_become_env_settings():
     assert clean["domain_randomization"]["action"] == {"delay_max": 0}
     with pytest.raises(ValueError):
         st.legacy_env_overrides({"vis": "cams", "goal": "g1"})            # the deleted cloth-and-hand cloud
+
+
+def test_first_iteration():
+    assert distill_pc.first_iteration(None, 2000) == 0
+    assert distill_pc.first_iteration({"iter": 500}, 2000) == 500                       # a distilled student goes on
+    assert distill_pc.first_iteration({"iter": 13200, "from_rl": True}, 2000) == 0      # RL epochs do not count
+    with pytest.raises(ValueError):
+        distill_pc.first_iteration({"iter": 2000}, 2000)
