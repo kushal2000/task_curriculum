@@ -82,7 +82,7 @@ if [ "$WANDB" = 1 ]; then
     esac
     RECIPE="$(basename "${EXPERIMENT:-none}" .yaml)"
     ARGS+=(--wandb_activate --wandb_project "${WANDB_PROJECT:-task_curriculum}" --wandb_group "${WANDB_GROUP:-$STUDY}"
-           --wandb_name "$NAME" --wandb_tags "$KIND" "recipe:$RECIPE" "tag:${RUN_TAG:-run}" "s$SEED" "job:$JOB")
+           --wandb_name "$NAME" --wandb_tags "$KIND" "$(printf %.64s "recipe:$RECIPE")" "$(printf %.64s "tag:${RUN_TAG:-run}")" "s$SEED" "job:$JOB")
 fi
 [ "${VIEWER:-1}" = 1 ] && ! has '^--capture_viewer$' && ARGS+=(--capture_viewer)
 
