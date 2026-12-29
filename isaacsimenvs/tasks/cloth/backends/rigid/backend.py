@@ -87,7 +87,7 @@ class RigidBackend(ClothBackend):
         if p.families:
             fw = [1.0] * len(p.families) if p.family_weights is None else [float(x) for x in p.family_weights]
             self.family_assignment = fold_families.assign(
-                dict(zip(p.families, fw)), n, int(p.size_seed) + 1, designs=p.family_designs
+                dict(zip(p.families, fw)), n, int(p.size_seed) + 1, designs=p.family_designs, aspects=p.family_aspects
             )
             p.shapes = list(self.family_assignment.shape_names)
             print(

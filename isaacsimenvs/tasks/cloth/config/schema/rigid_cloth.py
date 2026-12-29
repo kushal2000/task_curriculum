@@ -280,6 +280,10 @@ class FoldPoolCfg:
     """Only these designs of each family (the keys of its ``family.yaml`` ``designs``, e.g. ``[d0, d1]``).
     ``None``: all of them."""
 
+    family_aspects: list[float] | None = None
+    """Only the geometries of each family with one of these aspects (e.g. ``[1.0]``: square sheets only).
+    ``None``: all of them."""
+
     merged_view: bool = False
     """One PhysX articulation view over the whole pool (needs ``one_shape_per_env``): the per-step reads
     (plate poses, velocities, hinge angles) and writes (hinge targets, resets) are one call instead of one
