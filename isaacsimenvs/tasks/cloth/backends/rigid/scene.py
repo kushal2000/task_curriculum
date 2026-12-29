@@ -21,12 +21,15 @@ from isaacsimenvs.tasks.cloth.backends.rigid.pool import PlatePool, to_torch
 from isaacsimenvs.tasks.cloth.backends.rigid.usd import bulk_edit_layer
 from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
 from isaacsimenvs.tasks.cloth.mdp.geometry.grid import corner_indices, grid_mesh
-from isaacsimenvs.tasks.cloth.mdp.goal_tasks import GoalTasks
+from isaacsimenvs.tasks.cloth.mdp.goal_tasks import GoalTasks, sector_yaw
 
 __all__ = [
-    "build_goal_tasks", "draw_env_sizes", "draw_episode", "goal_task_yaw", "init_start_folds", "install_pool",
-    "start_goal_tasks",
+    "build_goal_tasks", "draw_env_sizes", "draw_episode", "init_start_folds", "install_pool", "start_goal_tasks",
+    "start_heading",
 ]
+
+#: [rad] the way the half fold carries the moving half on a sheet at heading 0: along -x.
+HALF_FOLD_DIRECTION = math.pi
 
 
 # ---------------------------------------------------------------------------- sizes
@@ -433,13 +436,20 @@ def draw_goal_tasks(b, env_ids: torch.Tensor, draw: torch.Tensor) -> None:
     b.start_folded[env_ids] = gt.q_start[task].abs().amax(dim=1) > 1e-6
 
 
-def goal_task_yaw(b, env_ids: torch.Tensor, yaw: torch.Tensor) -> torch.Tensor:
-    """The reset yaw of ``env_ids``: the sheet's own, or (``goal_task.sector_deg`` < 360) one that
-    puts the designated fold's travel direction in the sector."""
-    gt, g = b.goal_tasks, b.cfg.fold_pool.goal_task
-    if gt is None or gt.task is None or float(g.sector_deg) >= 360.0:
-        return yaw
-    return gt.sector_yaw(gt.task[env_ids], g.sector_deg, g.sector_centre_deg, g.sector_margin_deg).to(yaw.dtype)
+def start_heading(b, env_ids: torch.Tensor, drawn: torch.Tensor) -> torch.Tensor:
+    """``(n,)`` [rad] the heading the sheets of ``env_ids`` start their episode at. Any (``drawn``, the task's
+    uniform draw), or with ``goal_task.sector_deg`` < 360 a random one among those that make the episode's fold
+    travel within the sector. That fold is the designated one, or without goal tasks the half fold."""
+    goal_tasks, sector = b.goal_tasks, b.cfg.fold_pool.goal_task
+    if float(sector.sector_deg) >= 360.0:
+        return drawn
+    if goal_tasks is None:
+        travel_direction = torch.full_like(drawn, HALF_FOLD_DIRECTION)
+    elif goal_tasks.task is not None:
+        travel_direction = goal_tasks.direction[goal_tasks.task[env_ids]].to(drawn.dtype)
+    else:
+        return drawn
+    return sector_yaw(travel_direction, sector.sector_deg, sector.sector_centre_deg, sector.sector_margin_deg)
 
 
 def hinge_abs(b) -> torch.Tensor:

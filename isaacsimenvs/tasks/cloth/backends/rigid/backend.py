@@ -244,7 +244,7 @@ class RigidBackend(ClothBackend):
     places_sheet_on_table = True
 
     def write_sheet(self, env_ids: torch.Tensor, pose_w: torch.Tensor) -> None:
-        yaw = pool_scene.goal_task_yaw(self, env_ids, reset_yaw(pose_w[:, 3:7]))
+        yaw = pool_scene.start_heading(self, env_ids, reset_yaw(pose_w[:, 3:7]))
         xy_w = pose_w[:, :2]
         if self.cfg.reset.init_sheet_on_table:
             xy_w, yaw = self._fit_on_table(env_ids, xy_w, yaw)

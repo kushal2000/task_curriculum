@@ -12,7 +12,7 @@ import torch
 from isaacsimenvs.tasks.cloth.mdp.fold import FoldGeometry
 from isaacsimenvs.tasks.cloth.mdp.geometry import fold_shapes as fs
 from isaacsimenvs.tasks.cloth.mdp.geometry.grid import corner_indices, grid_mesh
-from isaacsimenvs.tasks.cloth.mdp.goal_tasks import GoalTasks
+from isaacsimenvs.tasks.cloth.mdp.goal_tasks import GoalTasks, sector_yaw
 from isaacsimenvs.tasks.cloth.mdp.state import SheetLayout
 from isaacsimenvs.tasks.cloth.mdp.task import ClothTask
 
@@ -66,7 +66,7 @@ def test_goal_error(mode):
     shape_ids = torch.arange(len(shapes)).repeat(100)
     draw = gt.draw(shape_ids)
     assert bool((gt.task_shape[draw] == shape_ids).all())
-    travel = torch.rad2deg(gt.sector_yaw(draw, 90.0, 180.0, 10.0) + gt.direction[draw]) % 360.0
+    travel = torch.rad2deg(sector_yaw(gt.direction[draw], 90.0, 180.0, 10.0) + gt.direction[draw]) % 360.0
     assert float(travel.min()) >= 145.0 - 1e-3 and float(travel.max()) <= 215.0 + 1e-3
 
 

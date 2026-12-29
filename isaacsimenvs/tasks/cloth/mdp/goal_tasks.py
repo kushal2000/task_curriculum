@@ -26,7 +26,7 @@ import torch
 
 from .geometry import fold_states as ft
 
-__all__ = ["GoalTasks", "rigid_fit"]
+__all__ = ["GoalTasks", "rigid_fit", "sector_yaw"]
 
 
 def rigid_fit(src: torch.Tensor, cur: torch.Tensor, w: torch.Tensor):
@@ -49,6 +49,15 @@ def rigid_fit(src: torch.Tensor, cur: torch.Tensor, w: torch.Tensor):
         r = r.clone()
         r[bad] = torch.eye(3, device=r.device, dtype=r.dtype)
     return r, cs, cc
+
+
+def sector_yaw(direction: torch.Tensor, width_deg: float, centre_deg: float, margin_deg: float) -> torch.Tensor:
+    """(n,) random start headings of sheets whose fold travels along ``direction`` (n,) [rad] at heading 0, such
+    that it travels within the sector: ``width_deg`` wide around ``centre_deg``, less ``margin_deg`` on each side."""
+    half_width = math.radians(max(0.5 * float(width_deg) - float(margin_deg), 0.0))
+    offset = (2.0 * torch.rand(direction.shape[0], device=direction.device) - 1.0) * half_width
+    yaw = math.radians(float(centre_deg)) + offset - direction
+    return torch.atan2(torch.sin(yaw), torch.cos(yaw))
 
 
 class GoalTasks:
@@ -210,10 +219,3 @@ class GoalTasks:
         ok[:, 0] = False
         d = torch.where(ok, d, torch.full_like(d, float("inf")))
         return d.argmin(dim=1), ok.any(dim=1)
-
-    def sector_yaw(self, task: torch.Tensor, width_deg: float, centre_deg: float, margin_deg: float) -> torch.Tensor:
-        """A yaw that puts the designated fold's travel direction in the sector."""
-        half = max(0.5 * float(width_deg) - float(margin_deg), 0.0)
-        u = (2.0 * torch.rand(task.shape[0], device=self.device) - 1.0) * math.radians(half)
-        yaw = math.radians(float(centre_deg)) + u - self.direction[task]
-        return torch.atan2(torch.sin(yaw), torch.cos(yaw))
