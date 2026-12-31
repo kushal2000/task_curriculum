@@ -6,7 +6,7 @@
 #   TEACHER=<pth> NAME=<name> [EXPERIMENT=<point-cloud recipe>] experiments/distill.sh
 #   TEACHER=<pth> MODE=smoke experiments/distill.sh          (30 iterations at 256 envs)
 #
-# TEACHER (required): the state policy's checkpoint. EXPERIMENT: a point-cloud recipe (env.obs.object:
+# TEACHER (required): the state policy's checkpoint, or one per fold-shape family, "<family>=<pth> <family>=<pth>". EXPERIMENT: a point-cloud recipe (env.obs.object:
 # pointcloud: the cloud, its DR), default experiments/nov16_pointcloud_dagger/rigidcloth_pc_dagger.
 # NAME, ENVS (4096), ITERS (2000), SEED (default INDEX + 1), EXTRA (more distill_pc args or hydra
 # overrides, e.g. env.obs.pointcloud.goal=none). The fold criterion is the recipe's own, as in RL training.
@@ -21,8 +21,9 @@ BACKEND=physx provenance distill
 train() {  # name envs iters <extra args...>
     local name=$1 envs=$2 iters=$3; shift 3
     read -r -a extra <<<"${EXTRA:-}"
+    read -r -a teachers <<<"$TEACHER"
     .venv_isaacsim/bin/python -m isaacsimenvs.scripts.distillation.distill_pc --headless \
-        --task Isaacsimenvs-RigidCloth-Direct-v0 --experiment "$EXPERIMENT" --teacher "$TEACHER" --seed "$SEED" \
+        --task Isaacsimenvs-RigidCloth-Direct-v0 --experiment "$EXPERIMENT" --teacher "${teachers[@]}" --seed "$SEED" \
         --out "outputs/distill/$name" --iters "$iters" "$@" "${extra[@]}" \
         "env.scene.num_envs=$envs" env.cloth.nan_policy=reset
 }

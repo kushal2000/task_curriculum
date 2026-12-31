@@ -141,3 +141,20 @@ def test_first_iteration():
     assert distill_pc.first_iteration({"iter": 13200, "from_rl": True}, 2000) == 0      # RL epochs do not count
     with pytest.raises(ValueError):
         distill_pc.first_iteration({"iter": 2000}, 2000)
+
+
+def test_family_teachers():
+    """Each env gets its own family's teacher, with that teacher's own LSTM state."""
+    a, b = _teacher_state(), _teacher_state()
+    b["a2c_network.mu.bias"] = b["a2c_network.mu.bias"] + 0.3
+    one, two = st.TeacherNet(a), st.TeacherNet(b)
+    both = st.FamilyTeachers({"strips": st.TeacherNet(a), "diag": st.TeacherNet(b)}, ["diag", "strips", "diag"], "cpu")
+    s1, s2, s = one.initial_state(3, "cpu"), two.initial_state(3, "cpu"), both.initial_state(3, "cpu")
+    for _ in range(3):
+        obs = torch.randn(3, OBS)
+        a1, s1 = one.step(obs, s1)
+        a2, s2 = two.step(obs, s2)
+        act, s = both.step(obs, s)
+        assert torch.equal(act, torch.stack((a2[0], a1[1], a2[2])))
+    with pytest.raises(ValueError):
+        st.FamilyTeachers({"strips": one}, ["diag"], "cpu")

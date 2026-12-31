@@ -1,0 +1,48 @@
+# strips_diag_pc (2026-12-28): the world a point-cloud student is distilled in from the keypoint policies strips_prior_gate_pinch and
+# diag_prior_gate_pinch (dec27_agentReset). The teachers' sheets, hinges, hand, frictions and fold criterion (every grid point of the
+# moving half within 5 deg, held 30 steps); what differs:
+#
+#   starts        from home only (no reset bank), all four fold directions
+#   in-place gate fixed at 6 cm
+#   sheet         square sheets of the families named in launch.sh, 10-25 cm
+#   observation   64 live + 64 goal points (the folded goal sheet, frozen at step 12), one PointNet each
+#   DR            block pointcloud (cloud 0-8 steps late, depth noise 1-4 mm, 0-30 % dropped), proprioception 0-3 and actions 0-2 steps late
+base: experiments/dec27_agentReset/strips_diag_keypoint.yaml
+dr: [pointcloud]
+
+env:
+  scene:
+    num_envs: 4096
+  fold_pool:
+    shapes: []                      # filled by the families
+    weights: null
+    families: [strips, center_precise_diag]
+    family_designs: [strips/d2, center_precise_diag/d1]
+    family_aspects: [1.0]
+    merged_view: true
+  reward:
+    pinch_rew: 25.0                 # as the teachers; the distillation reads no reward
+  reset:
+    bank:
+      path: null
+      curricula_from_home_only: false
+  termination:
+    max_in_place_dist: 0.06
+    gate_curriculum: {max_in_place_dist: [], slide_penalty_scale: []}
+  obs:
+    object: pointcloud
+    pointcloud:
+      n_points: 64
+      n_cloth_cand: 768
+      manipuland_only: true
+      use_warp: true
+      goal: goal_fixed
+      ref_step: 12
+      n_ref: 64
+      labels: false
+      split_goal: true
+      pointnet_widths: [32, 64, 128]
+      compile_pointnet: true
+  domain_randomization:
+    proprio: {delay_max: 3}
+    action: {delay_max: 2}

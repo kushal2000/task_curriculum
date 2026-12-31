@@ -166,6 +166,27 @@ class TeacherNet(_Core):
         return mu.clamp(-1.0, 1.0), state
 
 
+class FamilyTeachers:
+    """One teacher per fold-shape family: every env gets the action of its own family's teacher. All of them run on
+    every env (each with its own LSTM state), which costs little next to the simulation."""
+
+    def __init__(self, teachers: dict[str, TeacherNet], env_family: list[str], device) -> None:
+        missing = sorted(set(env_family) - set(teachers))
+        if missing or len({t.obs_dim for t in teachers.values()}) != 1:
+            raise ValueError(f"one teacher per family, all with the same observations: none for {missing}, got {list(teachers)}")
+        self.teachers = [t.to(device).eval() for t in teachers.values()]
+        names = list(teachers)
+        self.of_env = torch.tensor([names.index(f) for f in env_family], device=device)
+        self.obs_dim = self.teachers[0].obs_dim
+
+    def initial_state(self, n: int, device):
+        return [t.initial_state(n, device) for t in self.teachers]
+
+    def step(self, obs: torch.Tensor, states, start: torch.Tensor | None = None):
+        actions, states = zip(*(t.step(obs, s, start) for t, s in zip(self.teachers, states)))
+        return torch.stack(actions)[self.of_env, torch.arange(obs.shape[0], device=obs.device)], list(states)
+
+
 #: Activations of the widest per-point layer in one PointNet chunk (PointNet.forward): 4M points at
 #: width 256, 8M at 128.
 CHUNK_ACTIVATIONS = 1 << 30

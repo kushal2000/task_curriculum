@@ -189,5 +189,6 @@ def players_init_with_modes(self, *args, **kwargs):
     players_init(self, *args, **kwargs)
 
 
-policies.Players.__init__ = players_init_with_modes
-app.main()
+if __name__ == "__main__":
+    policies.Players.__init__ = players_init_with_modes
+    app.main()

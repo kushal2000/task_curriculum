@@ -277,7 +277,8 @@ class FoldPoolCfg:
     ``None`` is equal shares."""
 
     family_designs: list[str] | None = None
-    """Only these designs of each family (the keys of its ``family.yaml`` ``designs``, e.g. ``[d0, d1]``).
+    """Only these designs of each family (the keys of its ``family.yaml`` ``designs``, e.g. ``[d0, d1]``); with the
+    family's name in front only in that family (``[strips/d2, center_precise_diag/d1]``).
     ``None``: all of them."""
 
     family_aspects: list[float] | None = None

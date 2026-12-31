@@ -116,14 +116,14 @@ def _largest_remainder(weights, n: int) -> np.ndarray:
 def assign(families: dict[str, float], num_envs: int, seed: int, designs: list[str] | None = None,
            aspects: list[float] | None = None) -> FamilyAssignment:
     """Every env's family, (design, geometry) pair, pool shape and sheet side. ``designs``: only these
-    designs of each family (``fold_pool.family_designs``); None: all of them. ``aspects``: only the geometry
+    designs of each family (``fold_pool.family_designs``: ``d2`` in every family, ``strips/d2`` in that one); None: all of them. ``aspects``: only the geometry
     rows with one of these aspects (``fold_pool.family_aspects``); None: all of them."""
     fams = [load_family(f) for f in families]
     counts = _largest_remainder(list(families.values()), num_envs)
     rng = np.random.default_rng(seed)
     rows = []  # (family index, design, geometry, shape name)
     for i, (fam, n_f) in enumerate(zip(fams, counts)):
-        kept = [d for d in fam.designs if designs is None or d in designs]
+        kept = [d for d in fam.designs if designs is None or d in designs or f"{fam.name}/{d}" in designs]
         if not kept:
             raise ValueError(f"fold_pool.family_designs {designs}: family {fam.name} has none of them ({list(fam.designs)})")
         rows_kept = [g for g, (_side, aspect) in enumerate(fam.geometries)

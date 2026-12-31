@@ -150,7 +150,9 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Point-cloud student distillation (DAgger).")
     p.add_argument("--task", required=True)
     p.add_argument("--experiment", default=None, help="run recipe: the point-cloud env (cloud, DR) the student trains in")
-    p.add_argument("--teacher", required=True, help="teacher checkpoint (.pth)")
+    p.add_argument("--teacher", required=True, nargs="+", metavar="PTH | FAMILY=PTH",
+                   help="teacher checkpoint (.pth); or one per fold-shape family (fold_pool.families), <family>=<pth> each: "
+                        "an env learns from its own family's teacher, the student starts from the first")
     p.add_argument("--student", default=None, help="a student checkpoint to start from (distilled or RL-trained)")
     p.add_argument("--out", default=None, help="output directory")
     p.add_argument("--seed", type=int, default=1)
@@ -185,7 +187,7 @@ def main() -> None:
     import torch
 
     import isaacsimenvs  # noqa: F401  gym.register side effects
-    from isaacsimenvs.scripts.distillation.student import SplitStudentNet, StudentNet, TeacherNet, student_env
+    from isaacsimenvs.scripts.distillation.student import FamilyTeachers, SplitStudentNet, StudentNet, TeacherNet, student_env
     from isaacsimenvs.tasks.loader import hydra_task_config_with_yaml
 
     @hydra_task_config_with_yaml(args.task, "rl_games_sapg_cfg_entry_point", experiment=args.experiment)
@@ -209,9 +211,22 @@ def main() -> None:
         sin = StudentInput(inner)
         drag = DragTracker(inner)
 
-        ckpt = torch.load(args.teacher, map_location="cpu", weights_only=False)
-        ckpt = ckpt[0] if 0 in ckpt else ckpt
-        teacher = TeacherNet(ckpt["model"]).to(device).eval()
+        def load_teacher(path: str) -> TeacherNet:
+            ckpt = torch.load(path, map_location="cpu", weights_only=False)
+            return TeacherNet((ckpt[0] if 0 in ckpt else ckpt)["model"]).to(device).eval()
+
+        # Every env's fold-shape family (one, "sheet", without families): whose teacher labels it, and the log's success per family.
+        assigned = inner.backend.family_assignment
+        families = [f.name for f in assigned.families] if assigned is not None else ["sheet"]
+        env_family = torch.as_tensor(assigned.env_family, device=device) if assigned is not None else torch.zeros(n, dtype=torch.long, device=device)
+        if "=" in args.teacher[0]:
+            nets = {family: load_teacher(path) for family, path in (t.split("=", 1) for t in args.teacher)}
+            first_teacher = next(iter(nets.values()))
+            teacher = FamilyTeachers(nets, [families[k] for k in env_family.tolist()], device)
+        elif len(args.teacher) == 1:
+            first_teacher = teacher = load_teacher(args.teacher[0])
+        else:
+            raise ValueError("several teachers: name each one's family, --teacher <family>=<pth> <family>=<pth>")
         if teacher.obs_dim != sin.teacher_dim:
             raise ValueError(f"teacher reads {teacher.obs_dim} obs columns, the env's keypoint vector has {sin.teacher_dim}")
 
@@ -229,7 +244,7 @@ def main() -> None:
             student.load_state_dict(student_ckpt["model"], strict=not student_ckpt.get("from_rl", False))
             print(f"[distill] student <- {args.student} (iter {student_ckpt.get('iter')})", flush=True)
         else:
-            student.load_teacher(teacher, sin.proprio_cols.cpu())   # the normaliser is always the teacher's
+            student.load_teacher(first_teacher, sin.proprio_cols.cpu())   # the normaliser is always the teacher's
             if args.no_teacher_init:
                 fresh = net_cls(student.n_proprio, num_actions, point_dim, student.aux_dim, **net_args)
                 keep = {k: v for k, v in student.state_dict().items() if k in ("mean", "var")}
@@ -278,12 +293,13 @@ def main() -> None:
         win = {"s_ep": 0, "s_ok": 0, "t_ep": 0, "t_ok": 0, "loss_act": 0.0, "loss_aux": 0.0, "upd": 0,
                "e_palm": 0.0, "e_goal": 0.0, "vis": 0.0, "pts": 0.0, "cloth": 0.0, "low": 0.0, "outl": 0.0, "it": 0, "skipped": 0,
                "bin_sum": torch.zeros(len(DRAG_BINS), device=device), "bin_cnt": torch.zeros(len(DRAG_BINS), device=device)}
+        by_family = torch.zeros(len(families), 4, device=device)   # this window's episodes and folds: the student's, the teacher's
         t0 = time.time()
         frames = 0
 
         def save(it: int, name: str) -> None:
             torch.save({"model": student.state_dict(), "iter": it, "env": env_settings, "net_args": net_args,
-                        "teacher": args.teacher, "task": args.task}, out_dir / name)
+                        "teacher": " ".join(args.teacher), "task": args.task}, out_dir / name)
 
         print(
             f"[distill] train: {n} envs x {h} steps = {n * h} samples/iter, {args.iters} iters, "
@@ -316,6 +332,8 @@ def main() -> None:
                     win["s_ok"] += int((ended & ~use_teacher & ok).sum())
                     win["t_ep"] += int((ended & use_teacher).sum())
                     win["t_ok"] += int((ended & use_teacher & ok).sum())
+                    for k, on in enumerate((~use_teacher, ~use_teacher & ok, use_teacher, use_teacher & ok)):
+                        by_family[:, k].index_add_(0, env_family, (ended & on).float())
                 drag.reset(ended.nonzero(as_tuple=True)[0])
                 start = ended
             frames += n * h
@@ -372,6 +390,8 @@ def main() -> None:
                     "student_episodes": win["s_ep"],
                     "teacher_success": round(win["t_ok"] / win["t_ep"], 4) if win["t_ep"] else None,
                     "teacher_episodes": win["t_ep"],
+                    "success_by_family": {name: {who: round(ok / max(eps, 1.0), 4) for who, eps, ok in (("student", r[0], r[1]), ("teacher", r[2], r[3])) if eps}
+                                          for name, r in zip(families, by_family.tolist())},
                     "visible_cloth_fraction": round(win["vis"] / k, 4),
                     "cloud_points": round(win["pts"] / k, 1), "cloth_share": round(win["cloth"] / k, 4),
                     "robot_points_low_3cm": round(win["low"] / k, 2), "outlier_points": round(win["outl"] / k, 2),
@@ -385,6 +405,7 @@ def main() -> None:
                     win[key] = 0
                 for key in ("loss_act", "loss_aux", "e_palm", "e_goal", "vis", "pts", "cloth", "low", "outl"):
                     win[key] = 0.0
+                by_family.zero_()
                 win["bin_sum"].zero_()
                 win["bin_cnt"].zero_()
             if (it + 1) % args.save_every == 0:
