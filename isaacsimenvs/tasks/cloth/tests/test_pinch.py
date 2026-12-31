@@ -74,3 +74,24 @@ def test_pinch_needs_the_force_readout(cfg):  # noqa: F811
     task = _pinch_task(cfg)
     with pytest.raises(RuntimeError):
         task.pinched()
+
+
+def test_pinch_hold_is_off_by_default(cfg):  # noqa: F811
+    assert list(cfg.reward.pinch_hold_weights) == []
+    assert _pinch_task(cfg)._pinch_hold_share() == 1.0
+
+
+@pytest.mark.parametrize("thumb, fingers, angle_deg, share", [
+    (UP * 0.3, [], 40.0, 1.0),                                      # the thumb alone
+    (UP * 0.3, [-UP * 0.2], 40.0, 1.5),
+    (UP * 0.3, [-UP * 0.2, -UP * 0.2], 40.0, 2.0),
+    (UP * 0.3, [-UP * 0.2, -UP * 0.2, -UP * 0.2, -UP * 0.2], 40.0, 2.5),   # more fingers than entries: the last one
+    (UP * 0.05, [-UP * 0.2, -UP * 0.2], 40.0, 1.0),                 # no thumb, no pinch
+    (UP * 0.3, [UP * 0.2, UP * 0.2], 40.0, 1.0),                    # all on the same face
+    (UP * 0.3, [-UP * 0.2, -UP * 0.2], 130.0, 1.0),                 # past pinch_hold_max_deg
+])
+def test_pinch_hold_share(cfg, thumb, fingers, angle_deg, share):  # noqa: F811
+    task = _pinch_task(cfg, pinch_hold_weights=[1.0, 1.5, 2.0, 2.5])
+    task.finger_force_vector = _forces(task, thumb, *fingers)
+    task.crease_angle = torch.full((N,), angle_deg).deg2rad()
+    assert task._pinch_hold_share().tolist() == pytest.approx([share] * N)

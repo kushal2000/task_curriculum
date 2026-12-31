@@ -1,0 +1,14 @@
+# keypoint_split (2026-12-28): fold the square split sheet d0 all the way in all four directions, from home. strips_diag_keypoint's
+# world, starts, approach target and in-place gate, on the sheet the split bank was made on. The control run of launch.sh
+# switches the bank off: every episode starts from home.
+base: experiments/dec27_agentReset/strips_diag_keypoint.yaml
+
+env:
+  fold_pool:
+    shapes: [split_d0_a100]
+  reward:
+    pinch_rew: 25.0
+  reset:
+    bank:
+      path: experiments/dec22_reset_bank/bank/merged_round1_no_low.pt    # no low states (merged.pt has them)
+      group_weights: {pinch: 1.0, lift: 0.0}                            # this bank also holds lift-only poses

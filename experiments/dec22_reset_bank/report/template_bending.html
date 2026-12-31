@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="claude:search" content="一份实验页面：用脚本而不是策略生成的折叠初始状态，板是{{name}}。一张总表列出各类姿势（按几根手指在抬分组）在四个方向各留下多少个起点，点表里的数字可以看那一类的可旋转三维姿态。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600&family=Noto+Sans+SC:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ecec);--mute:light-dark(#5b6168,#9aa7a8);--rule:light-dark(#d9dcdf,#26343a);--teal:light-dark(#0b5d63,#5cc2c6);--soft:light-dark(#e7f1f1,#12262a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 "Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Noto Serif SC","Songti SC",serif;font-weight:600;line-height:1.15;margin:0}
+h1{font-size:clamp(30px,4.2vw,46px);max-width:20em}
+h2{font-size:clamp(22px,2.6vw,30px);margin-bottom:12px}
+p{margin:0 0 12px;max-width:44em}
+.lede{font-size:17px;color:var(--mute);margin-top:14px}
+.top{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:clamp(20px,3vw,40px);align-items:start;margin-top:26px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border:1px solid var(--rule);background:transparent;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:var(--bg)}
+button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+#view{width:100%;height:min(62vh,560px);min-height:360px;border:1px solid var(--rule);position:relative}
+#view .wait{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px}
+#view canvas{display:block;width:100%;height:100%;touch-action:none}
+.figs{border-top:2px solid var(--ink)}
+.fig{padding:12px 0;border-bottom:1px solid var(--rule)}
+.fig .h{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.fig .y{font-size:24px;font-weight:600;color:var(--teal)}
+.fig .n{font-size:24px;font-weight:600}
+.fig small{display:block;color:var(--mute);font-size:13px;line-height:1.5;margin-top:2px}
+.alt{background:var(--soft)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:14px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,3vw,40px)}
+ul{margin:0;padding-left:1.2em;max-width:46em}
+li{margin-bottom:8px}
+@media(max-width:820px){.top,.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+.grid td button{min-height:36px;width:100%;padding:0 6px;font-variant-numeric:tabular-nums}
+.grid td{padding:4px 6px 4px 0}
+.zero{color:var(--mute)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;font-size:15px;margin:0}
+.kv dt{color:var(--mute)}.kv dd{margin:0;font-variant-numeric:tabular-nums}
+.grp th{padding-top:18px;color:var(--ink);font-size:15px;border-bottom:2px solid var(--ink)}
+#kinds td.num{padding:4px 6px 4px 0}
+#kinds td.num button{min-height:40px;width:100%;padding:2px 6px;font-variant-numeric:tabular-nums;line-height:1.2}
+#kinds button small{display:block;font-size:11px;opacity:.75}
+#kinds td.sum{font-weight:600}
+button:disabled{color:var(--mute);cursor:default;opacity:.55}
+.sel{font-size:13px;color:var(--mute);margin:-6px 0 12px}
+.hint{font-size:13px;color:var(--mute);margin-top:6px}
+.sw{display:inline-block;width:.8em;height:.8em;vertical-align:-.05em;margin-right:.25em}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band"><div class="wrap">
+<h1 id="headline"></h1>
+<p class="lede">{{name}}。{{sheet}}每个起点按实际用力的手指归类，点表里的数字看那一类的三维姿态。</p>
+<div class="scroll" style="margin-top:22px"><table id="kinds"><thead></thead><tbody></tbody></table></div>
+<p class="hint">大数字是板已经抬起的起点个数（摆在 15° 到 70°）。“平铺”是板平铺、手还没碰板的起点：手在从 home 去的路上或者已经到位。每个阶段各有多少，点进去看角度按钮。</p>
+</div></section>
+
+<section class="band alt" id="look"><div class="wrap">
+<h2 id="sel"></h2>
+<p class="sel" id="selnote"></p>
+<div class="top" style="margin-top:0">
+  <div>
+    <div class="bar" id="angs" role="group" aria-label="摆放角度"></div>
+    <div id="view"><div class="wait" id="wait">三维视图加载中…</div></div>
+    <div class="bar" style="margin-top:10px" role="group" aria-label="样本和视角">
+      <button id="prev">上一个样本</button><button id="next">下一个样本</button>
+      <button id="c-near">近景</button><button id="c-far">全景</button>
+      <button id="hl" aria-pressed="true">给手指上色</button>
+    </div>
+    <p class="hint"><span class="sw" style="background:#0b8a92"></span>在抬的手指　<span class="sw" style="background:#c2410c"></span>夹住或压住的手指　<span class="sw" style="background:#b8915a"></span>活动的一半（深浅交替是不同的片）　<span class="sw" style="background:#6f8fae"></span>静止的一半，外面半透明的一层是 5 mm 接触壳。拖动旋转，滚轮缩放。机器人底座在 +y 方向。</p>
+  </div>
+  <div>
+    <div class="figs" id="figs"></div>
+  </div>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap cols">
+<div>
+<h2>怎么生成和验证</h2>
+<ul>
+<li>板：{{name}}，边长 10 到 25 cm，质量 1 到 10 倍，新物理的铰链，120 Hz，接触壳 5 mm。</li>
+<li>姿势：逆运动学求解，没有用任何策略。求解时把活动的一半当作平的，抬的指腹贴在它下面任意一片，放手后板再自己垂到稳定的形状。表里写"悬空"的手指离板 1.5 cm 以上。</li>
+<li>平铺的起点：到位姿态是同一类摆在 25°（拇指在下时是 40°）的抬起姿态，整只手沿板面往外退到指腹离板边 1 cm、再降到桌面，手的朝向不变。路上是从 home 到它按关节插值取 1/3 和 2/3。留下的条件是手不碰板、板没动。</li>
+<li>验证：先松手 4 秒等板垂稳，再看 45 步。板不动（每条折痕的角度变化不超过 2°）、静止部分移动不到 1 cm、手进入接触壳不超过 2 mm，才留下。</li>
+<li>力的要求：{{liftrule}}夹住的姿势，拇指 ≥0.1 N，其他手指里至少两根 ≥0.1 N。</li>
+<li>角度：活动的一半会弯，所以“松手后的角度”取从中间折痕到远边的连线，中间折痕自己的角度另外列出。</li>
+<li>归类：一根手指的力 ≥0.05 N 才算被用。每个起点按实际用上的手指归类，所以“四指在下面但只有两根受力”算两指抬。</li>
+</ul>
+</div>
+<div>
+<h2>注意</h2>
+<ul>
+<li id="hiddennote"></li>
+<li>夹住或压住的手指，目标比接触位置多压 4 mm（抬的手指 1 mm），否则上面一侧几乎没有力。{{load}}</li>
+<li>平铺的起点按原定姿势归类，重新归类后才出现的类（比如中指无名指抬）没有平铺阶段。</li>
+<li>接触壳固定在 5 mm，训练里是 0 到 10 mm 随机。</li>
+<li>{{note}}还没有接进训练的 reset，也没有训练。</li>
+</ul>
+</div>
+</div></section>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+(async()=>{
+const D=await (await fetch('data.json')).json();
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const runKeys=Object.keys(D.runs);
+const order=D.angles.map((a,i)=>i).sort((i,j)=>D.angles[i]-D.angles[j]);   // angles from low to high
+const cell=(r,d,a)=>D.runs[r].find(c=>c.dir===D.dirs[d].key&&c.angle===D.angles[a]);
+const kept=(r,d)=>D.angles.reduce((s,_,a)=>s+cell(r,d,a).kept,0);
+const total=r=>D.dirs.reduce((s,_,d)=>s+kept(r,d),0);
+const lift=r=>D.kinds[r].lift.map(f=>D.fingers[f]).join('、');
+const press=r=>D.kinds[r].press.map(f=>D.fingers[f]).join('、')||'无';
+const stage=a=>a>0?`摆在 ${a}°`:['','到位','路上 2/3','路上 1/3'][-a];
+const flat=(r,d)=>D.angles.reduce((s,x,a)=>s+(x<0?cell(r,d,a).kept:0),0);
+const REST={free:'其余手指不碰板',pinch:'在上面夹住活动部分',hold:'压住静止部分'};
+let cur={r:runKeys[0],d:0,a:D.angles.indexOf(40),k:0,hl:true};
+try{const s=JSON.parse(localStorage.getItem('reset-bank-{{title}}')||'{}');if(runKeys.includes(s.r))cur.r=s.r;if(s.d>=0&&s.d<4)cur.d=s.d;if(s.a>=0&&s.a<D.angles.length)cur.a=s.a;cur.hl=s.hl!==false}catch(e){}
+if(cur.a<0)cur.a=0;
+// a cell with nothing kept shows nothing: move to the nearest angle that has states
+function fixAngle(){if(cell(cur.r,cur.d,cur.a).kept)return;const p=order.indexOf(cur.a);
+  const near=order.filter(i=>cell(cur.r,cur.d,i).kept).sort((i,j)=>Math.abs(order.indexOf(i)-p)-Math.abs(order.indexOf(j)-p));if(near.length)cur.a=near[0]}
+const all=runKeys.reduce((n,r)=>n+total(r),0),cells=runKeys.length*D.dirs.length*D.angles.length;
+const none=runKeys.reduce((n,r)=>n+D.runs[r].filter(c=>!c.kept).length,0);
+const allFlat=runKeys.reduce((n,r)=>n+D.dirs.reduce((s,_,d)=>s+flat(r,d),0),0);
+$('headline').textContent=`${runKeys.length} 类姿势，抬起的起点 ${all-allFlat} 个，平铺的起点 ${allFlat} 个`;
+$('hiddennote').textContent=`另有 ${D.hidden.kinds} 类没放进表里（用上的手指不相邻、只有无名指和小指，或不到 100 个），共 ${D.hidden.states} 个起点。`;
+
+function table(){
+  document.querySelector('#kinds thead').innerHTML='<tr><th>在下面抬的手指</th><th>在上面的手指</th>'+D.dirs.map(d=>`<th>${esc(d.name)}</th>`).join('')+'<th>合计</th></tr>';
+  let h='';
+  const th=r=>+D.kinds[r].lift.includes('thumb');
+  for(const [g,name] of [['pinch','夹住：上面的手指压在活动部分上'],['hold free','压住和只抬：活动部分上面没有手指']]){
+    const rs=runKeys.filter(r=>g.includes(D.kinds[r].mode)).sort((x,y)=>th(x)-th(y)||D.kinds[y].lift.length-D.kinds[x].lift.length||D.kinds[y].press.length-D.kinds[x].press.length);if(!rs.length)continue;
+    h+=`<tr class="grp"><th colspan="${3+D.dirs.length}">${name}（${rs.length} 类，${rs.reduce((s,r)=>s+total(r),0)} 个）</th></tr>`;
+    for(const r of rs)h+=`<tr><td>${esc(lift(r))}</td><td>${esc(D.kinds[r].mode==='hold'?press(r)+'压住静止部分':press(r))}</td>`+D.dirs.map((d,i)=>{
+      const miss=order.filter(a=>!cell(r,i,a).kept).map(a=>D.angles[a]>0?D.angles[a]+'°':stage(D.angles[a]));
+      return `<td class="num"><button data-r="${r}" data-d="${i}" aria-pressed="${r===cur.r&&i===cur.d}" aria-label="${esc(lift(r))}抬，${esc(d.name)}，${kept(r,i)} 个">${kept(r,i)-flat(r,i)}<small>平铺 ${flat(r,i)}</small></button></td>`}).join('')+`<td class="sum">${total(r)}</td></tr>`;
+  }
+  document.querySelector('#kinds tbody').innerHTML=h;
+}
+function side(){
+  const c=cell(cur.r,cur.d,cur.a),d=D.dirs[cur.d],s=c.shown[cur.k],K=D.kinds[cur.r];
+  $('sel').textContent=`${lift(cur.r)}抬 · ${d.name}`;
+  $('selnote').textContent=`${K.press.length?press(cur.r)+REST[K.mode]:REST.free}。${d.desc}。`;
+  $('angs').innerHTML=order.map(i=>{const n=cell(cur.r,cur.d,i).kept;return `<button data-a="${i}" aria-pressed="${i===cur.a}"${n?'':' disabled'}>${stage(D.angles[i])} · ${n} 个</button>`}).join('');
+  let h=`<div class="fig"><div class="h"><span>这个角度留下</span><span class="${c.kept?'y':'n'}">${c.kept} 个</span></div>`;
+  if(c.kept)h+=`<dl class="kv" style="margin-top:8px">${c.angle>0?`<dt>松手后的角度</dt><dd>${c.angle_min}° 到 ${c.angle_max}°</dd>`:''}
+    <dt>板 10 到 15 cm</dt><dd>${c.by_size[0]} 个</dd><dt>板 15 到 20 cm</dt><dd>${c.by_size[1]} 个</dd><dt>板 20 到 25 cm</dt><dd>${c.by_size[2]} 个</dd></dl>`;
+  h+='</div>';
+  if(s){const f=k=>Object.entries(s[k]).filter(e=>e[1]>0.005).map(([n,v])=>`${D.fingers[n]} ${v.toFixed(2)} N`).join('，')||'无';
+    h+=`<div class="fig"><div class="h"><span>正在看的样本</span><span>${cur.k+1} / ${c.shown.length}</span></div><dl class="kv" style="margin-top:8px">
+    <dt>板的边长</dt><dd>${(100*s.size).toFixed(1)} cm</dd><dt>松手后的角度</dt><dd>${s.angle}°</dd><dt>中间折痕</dt><dd>${s.crease}°</dd><dt>活动一侧其他折痕</dt><dd>${Object.keys(s.hinges).filter(k=>k[0]==='r'&&k!==(s.hinges.r0===undefined?'r1':'r0')).sort().map(k=>Math.round(s.hinges[k])+'°').join('，')}</dd>
+    <dt>对活动部分的力</dt><dd>${f('force')}</dd><dt>对静止部分的力</dt><dd>${f('force_stat')}</dd>
+    <dt>板移动</dt><dd>${s.shift_mm} mm</dd><dt>进入接触壳</dt><dd>${s.pen} mm</dd></dl>
+    <small>每个格子在页面上放了最多 5 个样本。</small></div>`}
+  $('figs').innerHTML=h;
+}
+
+const view=document.getElementById('view'),wait=document.getElementById('wait');
+const T=window.THREE;
+let draw=()=>{},aim=()=>{};
+if(!T||!T.OrbitControls){wait.textContent='三维视图没有加载出来（需要访问 cdn.jsdelivr.net）。'}else{
+  const renderer=new T.WebGLRenderer({antialias:true,alpha:true});
+  renderer.setPixelRatio(Math.min(2,window.devicePixelRatio||1));
+  view.appendChild(renderer.domElement);
+  const scene=new T.Scene();
+  const camera=new T.PerspectiveCamera(35,1,0.005,20);camera.up.set(0,0,1);
+  const controls=new T.OrbitControls(camera,renderer.domElement);
+  scene.add(new T.HemisphereLight(0xffffff,0x8a8f96,0.85));
+  const sun=new T.DirectionalLight(0xffffff,0.75);sun.position.set(0.6,0.9,1.6);scene.add(sun);
+  const fill=new T.DirectionalLight(0xffffff,0.3);fill.position.set(-1,-0.6,0.4);scene.add(fill);
+  const render=()=>renderer.render(scene,camera);
+  controls.addEventListener('change',render);
+  function size(){const w=view.clientWidth,h=view.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();render()}
+  new ResizeObserver(size).observe(view);
+  const mat=c=>new T.MeshStandardMaterial({color:c,roughness:.75,metalness:0});
+  const PH=0.0005+D.shell;
+  const table=new T.Mesh(new T.BoxGeometry(0.6,0.4,0.03),mat(0xd9d3c7));table.position.set(0,0,-PH-0.015);scene.add(table);
+  const pms=[mat(0xb8915a),mat(0x8a6a3c)],fixed=[mat(0x6f8fae),mat(0x4f6d8a)],sm=new T.MeshStandardMaterial({color:0xb8915a,transparent:true,opacity:.22,depthWrite:false});
+  // one set of plates per run (the sheet's size differs). Each piece: an outer group that takes the sim's transform of
+  // that plate (flat sheet -> now, about the crease's middle), a yaw group for the fold direction, the box in the flat sheet.
+  const sheet=new T.Group();scene.add(sheet);
+  // a convex outline moved out by d (sharp corners cut short), and a slab of it about z = 0
+  const grow=(Q,d)=>Q.map((p,i)=>{const n=Q.length,a=Q[(i+n-1)%n],b=Q[(i+1)%n],u=(s,t)=>{const x=t[0]-s[0],y=t[1]-s[1],l=Math.hypot(x,y);return [y/l,-x/l]};
+    const e=u(a,p),f=u(p,b),k=1+e[0]*f[0]+e[1]*f[1],g=d/Math.max(k,1e-6);let x=(e[0]+f[0])*g,y=(e[1]+f[1])*g;const l=Math.hypot(x,y),q=Math.min(1,2*Math.abs(d)/l);return [p[0]+x*q,p[1]+y*q]});
+  const slab=(Q,h)=>{const g=new T.ExtrudeGeometry(new T.Shape(Q.map(p=>new T.Vector2(p[0],p[1]))),{depth:h,bevelEnabled:false});g.translate(0,0,-h/2);return g};
+  function buildSheet(L,m,frames,angle,design){
+    const slanted=!!(D.plate_sets[design]||D.plates).r0;
+    for(const o of [...sheet.children]){sheet.remove(o);o.traverse(x=>{if(x.geometry)x.geometry.dispose()})}
+    for(const [k,P] of Object.entries(D.plate_sets[design]||D.plates)){
+      const Q=P.map(p=>[p[0]*L,p[1]*L]),x0=Math.min(...Q.map(p=>p[0]));
+      const outer=new T.Group();outer.matrixAutoUpdate=false;const yaw=new T.Group();outer.add(yaw);yaw.rotation.z=Math.atan2(m[1],m[0]);
+      const c=slanted?(+k.slice(1)?1:0):(+k.slice(1))%2;
+      const a=new T.Mesh(slab(grow(Q,-0.0006),0.001),(k[0]==='r'?pms:fixed)[c]),b=new T.Mesh(slab(grow(Q,D.shell),2*PH),sm);
+      yaw.add(a);yaw.add(b);sheet.add(outer);
+      const f=frames&&frames[k];
+      if(f)outer.matrix.set(f[0],f[1],f[2],f[9],f[3],f[4],f[5],f[10],f[6],f[7],f[8],f[11],0,0,0,1);
+      else outer.matrix.makeRotationAxis(new T.Vector3(-m[1],m[0],0),x0>=0?-angle*Math.PI/180:0);
+    }
+  }
+  const links={};
+  const hlOf=r=>{const h={};for(const [fs,col] of [[D.kinds[r].lift,0x0b8a92],[D.kinds[r].press,0xc2410c]])for(const f of fs)h[`r_${f}_distal`]=h[`r_${f}_tip_sensor_frame`]=col;return h};
+  async function loadRobot(){
+    const res=await fetch('robot.json');
+    if(!res.ok)throw new Error('robot.json '+res.status);
+    const rd=res.body.getReader(),parts=[];
+    let got=0;
+    for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;wait.textContent=`机器人网格加载中… ${(got/1e6).toFixed(1)} MB`}
+    const text=new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+    const bin=atob(JSON.parse(text).b64),buf=new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+    const pos=new Float32Array(buf.buffer,0,D.mesh.n_pos),idx=new Uint32Array(buf.buffer,4*D.mesh.n_pos,D.mesh.n_idx);
+    for(const l of D.mesh.links){
+      const g=new T.BufferGeometry();
+      g.setAttribute('position',new T.BufferAttribute(pos.slice(3*l.v[0],3*(l.v[0]+l.v[1])),3));
+      g.setIndex(new T.BufferAttribute(idx.slice(l.i[0],l.i[0]+l.i[1]),1));
+      g.computeVertexNormals();
+      const base=new T.Color(...l.color);
+      const m=new T.Mesh(g,new T.MeshStandardMaterial({color:base,roughness:.55,metalness:.05,flatShading:true}));
+      m.userData.base=base;m.matrixAutoUpdate=false;scene.add(m);links[l.name]=m;
+    }
+    wait.remove();
+  }
+  const dirM={top_to_bottom:[0,-1],bottom_to_top:[0,1],left_to_right:[1,0],right_to_left:[-1,0]};
+  draw=()=>{
+    const c=cell(cur.r,cur.d,cur.a),s=c.shown[cur.k],m=dirM[c.dir];
+    buildSheet(s?s.size/2:0.075,m,s&&s.pieces,Math.max(0,c.angle),s&&s.design);
+    const HL=hlOf(cur.r);
+    for(const [name,mesh] of Object.entries(links)){
+      const f=s&&s.frames[name];mesh.visible=!!f;if(!f)continue;
+      mesh.matrix.set(f[0],f[1],f[2],f[9],f[3],f[4],f[5],f[10],f[6],f[7],f[8],f[11],0,0,0,1);
+      mesh.material.color.set(cur.hl&&HL[name]!==undefined?HL[name]:mesh.userData.base);
+    }
+    render();
+  };
+  aim=kind=>{
+    const c=cell(cur.r,cur.d,cur.a),m=dirM[c.dir],L=(c.shown[cur.k]?c.shown[cur.k].size:0.15)/2,th=Math.max(0,c.angle_mean||c.angle)*Math.PI/180,x=L*Math.cos(th)/2,z=L*Math.sin(th)/2;
+    if(kind==='far'){controls.target.set(0,0.2,0.15);camera.position.set(1.1,-0.9,0.9)}
+    else{controls.target.set(m[0]*x*1.4,m[1]*x*1.4,z);camera.position.set(m[0]*x-0.26*m[1]+0.2*m[0],m[1]*x+0.26*m[0]+0.2*m[1],0.2)}
+    controls.update();render();
+  };
+  size();
+  loadRobot().then(()=>{draw();aim('near')}).catch(err=>{wait.textContent='机器人网格没有加载出来：'+err.message});
+}
+function update(reaim){
+  fixAngle();const c=cell(cur.r,cur.d,cur.a);if(cur.k>=c.shown.length)cur.k=0;
+  $('hl').setAttribute('aria-pressed',String(cur.hl));
+  table();side();draw();if(reaim)aim('near');
+  try{localStorage.setItem('reset-bank-{{title}}',JSON.stringify({r:cur.r,d:cur.d,a:cur.a,hl:cur.hl}))}catch(e){}
+}
+$('kinds').addEventListener('click',e=>{const b=e.target.closest('button');if(b){cur.r=b.dataset.r;cur.d=+b.dataset.d;cur.k=0;update(true);$('look').scrollIntoView({behavior:'smooth',block:'start'})}});
+$('angs').addEventListener('click',e=>{const b=e.target.closest('button');if(b&&!b.disabled){cur.a=+b.dataset.a;cur.k=0;update(true)}});
+const stepK=n=>{const c=cell(cur.r,cur.d,cur.a);if(c.shown.length){cur.k=(cur.k+n+c.shown.length)%c.shown.length;update(false)}};
+$('prev').addEventListener('click',()=>stepK(-1));
+$('next').addEventListener('click',()=>stepK(1));
+$('c-near').addEventListener('click',()=>aim('near'));
+$('c-far').addEventListener('click',()=>aim('far'));
+$('hl').addEventListener('click',()=>{cur.hl=!cur.hl;update(false)});
+update(false);
+})().catch(e=>{document.getElementById('wait').textContent='数据没有加载出来：'+e.message});
+</script>
+</body>
+</html>

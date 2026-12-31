@@ -1,0 +1,11 @@
+# strips_diag_home_only (2026-12-28): the control of the two pinchHold runs of launch_strips_diag.sh. The same recipe and reward, no reset
+# bank: every episode starts from home. The sheet of each run is in launch_strips_diag_home_only.sh.
+base: experiments/dec27_agentReset/strips_diag_keypoint.yaml
+
+env:
+  reward:
+    pinch_rew: 25.0
+    pinch_hold_weights: [1.0, 1.5, 2.0, 2.5]
+  reset:
+    bank:
+      path: null

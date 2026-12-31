@@ -4,8 +4,12 @@ Point-cloud RL of the full split fold (180 deg) on the new plate physics (`dec23
 point-cloud Play prior. Two questions: does the policy still press down on the folded sheet, and can one policy fold in all
 four directions?
 
-**Outcome: did not learn to fold; one run left.** 469145-469150 in table order (seeds 1 and 2), fixed sheet 469152, 469153.
+**Outcome: with `approach_target: far_edge` it folds; top-to-bottom 84-85 %, all directions 51-55 %.** First launch (moving_centre): 469145-469150 in table order (seeds 1 and 2), fixed sheet 469152, 469153.
 
+- **Final (epoch 15000, both ended there; no more training).** Every crease piece > 175 deg, 12 cm gate, 2048 episodes; then with drift < 4 cm:
+  `top2bottom` far_edge s2 (475998) 83.8 / 82.3 % (epoch 13200: 85.1 / 82.6 %); `alldirs` far_edge s1 (476033) 51.0 / 25.2 % (epoch 12500: 55.3 / 15.7 %; by
+  direction 0 / 90 / 180 / 270: 66 / 72 / 41 / 24 %). Its gate went 6 -> 4 cm at ~13400: less drift, but 41 % timeouts, 9 in 10 of them with the sheet never raised past 20 deg.
+  Deployed: `policy/pc/stage8_newPlates/` (top2bottom epoch 13200, alldirs epoch 12500).
 - **Fold rates below are too high.** The success check reads only the moving half's four corners, so on d2 / d4 (three moving pieces) a fold
   with the middle piece left flat counts. With every crease piece folded, epoch 12000: `top2bottom` far_edge 91.9 -> 83.3 %, `alldirs` far_edge
   63.0 -> 55.8 %, `alldirs` moving_centre 45.8 -> 40.2 % (probe files: `fold` and `angle` >= 90).

@@ -194,7 +194,8 @@ class RigidBackend(ClothBackend):
         if self._finger_link_names is not None:
             self.penetration = FingerPenetration(
                 self, self._finger_link_names, self.cfg.termination.max_finger_penetration,
-                measure_force=self.cfg.multi_finger.on or float(self.cfg.reward.pinch_rew) > 0.0,
+                measure_force=self.cfg.multi_finger.on or float(self.cfg.reward.pinch_rew) > 0.0
+                or len(self.cfg.reward.pinch_hold_weights) > 0,
             )
         self.shape_weights = self.shape_weights.to(self.device)
         pool_scene.init_start_folds(self)

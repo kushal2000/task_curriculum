@@ -92,6 +92,17 @@ Again at epochs 4400-5000 (job 476007, same setting):
 | `diag_scratch_fixed_pinch` | 4500 | 57.1 % | 41.3 % | 61.4 % |
 
 Both scratch runs were stopped on 2026-12-28 ~17:35 ET at Yibo's word (epochs ~4697 and ~4855); checkpoints kept.
+On 2026-12-28 ~19:00 ET Yibo kept only the two `prior_gate_pinch` runs; both ended at epoch 9000. Final evaluation (jobs 477255 / 477372 / 477373; 1 seed,
+~4000 episodes a row; code of 2026-12-28 evening: every grid point of the moving half must be folded, slide counted from the first step, so not comparable with the tables above):
+
+| run | may slide | home | flat | lifted |
+|---|---|---|---|---|
+| `diag_prior_gate_pinch` | 12 cm | 83.6 % | 64.0 % | 60.0 % |
+| | 2 cm | 57.4 % | 52.9 % | 16.9 % |
+| `strips_prior_gate_pinch` | 12 cm | 72.0 % | 52.1 % | 66.9 % |
+| | 2 cm | 26.5 % | 41.7 % | 18.1 % |
+
+Lifted at 2 cm: trained with the slide not counted in the first 30 steps. Flat is weakest at 180 / 270 deg (2 cm: diag 23 / 33 %, strips 5 / 37 %).
 
 
 ## Round 2: start from the policy that folds split (2026-12-28)
@@ -236,3 +247,113 @@ The five Play prior settings end up alike (1 seed each). Last training rates, fr
 | `strips_splitpolicy_gate_pinch` | 2886 | 9 cm | 48.8 % | 41.0 % | 39.1 % |
 
 The logged pinch share needs the thumb and TWO fingers; a pinch of thumb and one finger is not counted.
+
+## How long the pinch lasts (2026-12-28, `probe_pinch.py`, `run_probe_pinch.sh`, `render_pinch.py`)
+
+Question: does the pinch reward only buy a short pinch? First episodes of 4096 envs, free sheets, 4 cm slide limit, the stricter success test of 8e369ed7
+(rates not comparable with the tables above). Pinched = the reward's test with the thumb against at least one finger (in brackets: at least two).
+Home starts that fold; share of the steps pinched, by crease angle:
+
+| run | folds from home | 10-30 deg | 30-60 | 60-90 | 90-120 | 120-150 | longest pinch (median) |
+|---|---|---|---|---|---|---|---|
+| `strips_prior_gate_pinch` ep 5500 | 40.6 % | 93 (41) % | 91 (41) % | 83 (37) % | 49 (18) % | 11 (1) % | 0.67 (0.22) s |
+| `strips_prior_gate_nopinch` ep 5100 | 26.1 % | 79 (52) % | 85 (47) % | 73 (34) % | 41 (13) % | 23 (3) % | 0.50 (0.25) s |
+| `diag_prior_gate_pinch` ep 6100 | 69.5 % | 79 (40) % | 66 (42) % | 34 (19) % | 23 (8) % | 15 (2) % | 0.37 (0.18) s |
+| `diag_prior_fixed_nopinch` ep 6100 | 57.8 % | 24 (1) % | 12 (0) % | 9 (0) % | 8 (1) % | 2 (0) % | 0.18 (0.10) s |
+
+Outcome: on strips the policy pinches up to ~100 deg with or without the reward. On diag the reward creates the pinch (79 against 24 % at 10-30 deg) but it is
+let go early: half the episodes lose it by 73 deg, and only 40 % of the fold's angle is gained while pinched (strips 51 %). Three fingers against the thumb: under 1 % of the steps everywhere.
+Home episodes by the largest angle still pinched (diag with the reward): 30-90 deg fold 86.1 %, slide 5.4 cm; over 90 deg 86.0 %, 4.0 cm. Strips: 45.3 %, 10.1 cm and 50.8 %, 7.2 cm.
+So a longer pinch goes with a little less slide, not with more folds (observational). 11-14 % of the home episodes never pinch and never fold.
+Numbers in `results/pinch/<run>/pinch.json`, videos with the pinch marked in `results/pinch/videos/`.
+
+## pinchHold reward (2026-12-28)
+
+Hypothesis: paying the fold progress more while the half is pinched makes the policy keep the pinch while it folds (on diag it lets go by ~73 deg) and use more fingers.
+Change against `<sheet>_prior_gate_pinch`, nothing else: `reward.pinch_hold_weights: [1.0, 1.5, 2.0, 2.5]` (fold progress times this with 0 / 1 / 2 / 3+ fingers
+against the thumb, below 120 deg; every start). The runs use the code of 8e369ed7 (stricter success test, starts 25 / 25 / 50 %), the old runs the code before it, so compare
+with `probe_pinch.py` at equal epochs, not by the training logs. Yibo chose two runs, no control on the new code.
+Runs (`launch_strips_diag.sh strips_prior_gate_pinchHold diag_prior_gate_pinchHold`, `jobs_pinchHold.txt`): `keypoint_strips_agentReset_inplace_pinchHold`, `keypoint_diag_agentReset_inplace_pinchHold`, seed 1.
+Outcome: running.
+
+## Without the reset bank: every start from home (2026-12-28)
+
+Question (Yibo): do strips and center_precise_diag need AgentReset, or does direct RL from home do as well? The two pinchHold runs above against the same runs
+with `reset.bank.path: null` and nothing else changed (`strips_diag_home_only.yaml`; Play prior, seed 1, at most 9000 epochs):
+
+| sheet | home 25 %, flat 25 %, lifted 50 % | home 100 % |
+|---|---|---|
+| strips d2 | `keypoint_strips_agentReset_inplace_pinchHold` (476170) | `keypoint_strips_inplace_pinchHold` |
+| center_precise_diag d1 | `keypoint_diag_agentReset_inplace_pinchHold` (476210; 476171 failed on node 082) | `keypoint_diag_inplace_pinchHold` |
+
+Runs: `launch_strips_diag_home_only.sh`, jobs in `jobs_strips_diag_home_only.txt`. Judged by the fold rate from home at equal epochs (1500, 3000, 6000), at the 12 cm and
+the 4 cm gate, per direction. The home-only runs see four times as many home starts per epoch. Not called a failure before epoch 6000: strips folded only 8-23 % from
+home at epoch ~3000 even with the bank. One seed shows only large differences; a second seed on both sides needs Yibo's word.
+Outcome: running (strips 476170; diag 476210 after 476171 hung on node 082).
+Epoch 1500 (`results/pinch/*_ep1500`, 4 cm limit; the training gate is still 12 cm), pinchHold against the old `prior_gate_pinch` run at 1500:
+- From home neither folds yet (strips 0.0 / 0.0 %, diag 0.1 / 5.9 %); home episodes that pass 150 deg: diag 2 % against 44 %, strips 0 % against 4 %. The old runs
+  had twice the home starts (50 % against 25 %), so this is not the reward alone.
+- From lifted starts on strips pinchHold holds more: pinched 31 % of the steps against 19 %, thumb against two fingers 17 % against 6 %, 69 % of the angle gained
+  while pinched against 47 %; folds 8.5 against 5.6 %. On diag no gain: pinched 7 % against 17 %, folds 11.1 against 19.0 %.
+Epoch 3000 (`results/pinch/*_ep3000`, 4 cm limit), pinchHold against the old run at 3000:
+- diag from home folds 21.5 % against 39.1 % (flat 30.8 / 33.5 %, lifted 44.5 / 28.9 %). The pinch is NOT kept longer: folded home episodes are pinched 79 / 65 / 14 %
+  of the steps at 10-30 / 30-60 / 60-90 deg against 90 / 78 / 19 %. More fingers for a moment: 34 % of the home episodes pinch with three fingers against the thumb, old 5 %.
+- strips from home: neither folds yet (0.3 / 1.5 %). From lifted starts pinchHold keeps the pinch: half the episodes past 91 deg (old 26 deg), thumb against two fingers
+  14 % of the steps against 5 %, 63 % of the angle gained while pinched against 30 %; fold rate equal (18.1 / 19.2 %).
+- Home starts are 25 % of the resets here and 50 % in the old runs, so the lower home rate is not the reward alone. Both go on; next probe at 6000.
+
+
+Epochs 900-3700 of that comparison (12-29, `run_probe_batch1.sh`, jobs 477990-477997 and 478006-478009, `results/batch1/*_{agentReset,homeOnly}_pinchHold_ep*`; deterministic, free
+sheet, ~2000 home episodes each, 1 seed, seed 1; videos in `results/reset_vs_home_videos/`). Fold rate from home, bank / home only:
+
+| sheet, slide limit | epoch 1500 | 3000 | 3700 |
+|---|---|---|---|
+| strips, 12 cm | 0.0 / 22.2 % | 1.2 / 53.5 % | 14.6 / 61.4 % |
+| strips, 4 cm | 0.0 / 3.3 % | 0.3 / 12.0 % | 2.9 / 25.3 % |
+| diag, 12 cm | 0.9 / 66.5 % | 67.7 / 75.2 % | 76.7 / 77.1 % |
+| diag, 4 cm | 0.1 / 23.1 % | 21.1 / 51.8 % | 31.4 / 63.1 % |
+
+- At 0 / 90 / 180 / 270 deg, epoch 3700, 4 cm: strips 1 / 4 / 0 / 7 against 32 / 43 / 10 / 15 %; diag 24 / 38 / 11 / 52 against 42 / 74 / 55 / 84 %.
+- **At equal epochs home only is ahead from home on both sheets**; on diag at 12 cm the bank run has caught up by 3700.
+- With about the same number of home starts (home only at 900 against the bank at 3700) the bank is ahead: diag 45.8 / 76.7 %, strips 2.7 / 14.6 % (12 cm). So the
+  bank's starts do teach something, but less than the home starts they replace.
+- From flat / lifted starts the bank run is better: diag 56.2 / 60.9 against 22.7 / 7.3 %, strips 10.3 / 50.8 against 25.2 / 7.6 % (flat on strips: home only ahead), epoch 3700, 12 cm.
+- The in-place curriculum is further on in the home-only runs (strips 6 against 12 cm, diag 2 against 4 cm at ~3800), which adds to the gap at 4 cm.
+Epoch 6000 (`results/pinch/*_ep6000`, 4 cm limit), pinchHold against the old run at 6000; fold rate from home / flat / lifted starts:
+- strips 23.0 / 35.2 / 60.9 % against 44.2 / 36.9 / 39.8 %. The pinch is what was asked for: folded home episodes are pinched 96 % of the steps at 60-90 deg (83 % with two or
+  more fingers) against 61 % (25 %); 63 % of the home episodes pinch with three fingers, old 13 %; 60 % of the angle is gained while pinched against 42 %.
+  The home starts fail by sliding, not by folding: 99 % of those pinched past 90 deg reach 150 deg, median slide 12.2 cm (old 6.7 cm). The run's gate is still 6 cm (home 49.6 % there), the old run's was 4 cm.
+- diag 46.7 / 60.9 / 70.5 % against 64.4 / 48.9 / 34.5 %. More fingers (three-finger pinch in 55 % of the home episodes against 6 %) but not longer: 32 % of the steps at 60-90 deg against 36 %.
+- Lower from home and higher from lifted starts in both: the new runs reset 25 % from home and 50 % lifted, the old ones 50 % and 33 %; the reward's own part cannot be told apart with these runs.
+
+Epoch 6000 (12-29, jobs 478620-478627, same test; the bank runs agree with `probe_pinch.py`: 23.0 / 46.7 % at 4 cm). Fold rate, bank / home only:
+
+| sheet, slide limit | home | at 0 / 90 / 180 / 270 deg, bank | home only | flat | lifted |
+|---|---|---|---|---|---|
+| strips, 12 cm | 67.8 / 74.0 % | 64 / 63 / 62 / 82 | 78 / 79 / 71 / 69 | 53.3 / 27.3 % | 75.1 / 5.6 % |
+| strips, 4 cm | 24.2 / 55.7 % | 26 / 20 / 6 / 43 | 57 / 55 / 50 / 62 | 33.7 / 14.8 % | 60.4 / 1.8 % |
+| diag, 12 cm | 80.3 / 84.4 % | 84 / 85 / 70 / 83 | 73 / 88 / 81 / 96 | 62.9 / 25.5 % | 74.3 / 6.9 % |
+| diag, 4 cm | 45.0 / 75.5 % | 59 / 54 / 20 / 50 | 55 / 84 / 68 / 94 | 59.7 / 12.8 % | 74.4 / 2.3 % |
+
+Outcome: from home the bank run has nearly caught up at 12 cm, but folding in place (4 cm) stays 30 points behind on both sheets. Its curriculum is behind too (6 against 3 cm on
+strips, 3 against 2 cm on diag). With about the same number of home starts (home only at 1500) the bank run is still ahead: strips 67.8 / 22.2 %, diag 80.3 / 66.5 % at 12 cm. For the
+start the robot has, home only is the better use of the same training time. 1 seed.
+
+Epoch 9000, the end of all four runs (12-30, jobs 479796-479807, same test). Fold rate, bank / home only:
+
+| sheet | home, 12 cm | home, 4 cm | home, 2 cm | flat, 4 cm | lifted, 4 cm |
+|---|---|---|---|---|---|
+| strips | 78.0 / 85.0 % | 41.9 / 71.6 % | 8.9 / 42.3 % | 58.9 / 17.2 % | 80.5 / 1.2 % |
+| diag | 75.6 / 88.1 % | 51.7 / 83.7 % | 22.2 / 61.4 % | 64.2 / 17.6 % | 80.4 / 0.6 % |
+
+At 0 / 90 / 180 / 270 deg from home, 4 cm: strips bank 52 / 36 / 21 / 58, home only 72 / 64 / 67 / 84; diag bank 50 / 52 / 31 / 75, home only 68 / 92 / 78 / 96 %.
+Final outcome: the reset bank does not help strips or center_precise_diag fold from home, least of all in place; it only teaches folding on from flat and lifted states. 1 seed, one mix of
+starts (home 25 %).
+Epoch 9000, both runs finished (`results/pinch/*_ep9000`, 4 cm limit), pinchHold against the old run at 9000; fold rate from home / flat / lifted starts:
+- strips 38.9 / 59.6 / 84.2 % against 58.0 / 45.0 / 40.6 %. Folded home episodes are pinched 98 % of the steps at 60-90 deg (89 % with two or more fingers) against 61 % (28 %),
+  72 (50) % at 90-120 deg against 48 (20) %; 65 % of the angle is gained while pinched against 36 %; three fingers against the thumb in 56 % of the home episodes against 10 %.
+  Home starts still fail by sliding: of those pinched past 90 deg 99 % reach 150 deg, median slide 9.9 cm (old 3.9 cm), off the table 11.2 % (old 2.2 %).
+- diag 50.4 / 67.3 / 79.4 % against 81.2 / 61.2 / 38.8 %. By 9000 the pinch is also kept longer here (not yet at 6000): folded home episodes 40 (27) % of the steps at 60-90 deg
+  against 26 (10) %, 34 (20) % at 90-120 deg against 18 (4) %, half still pinched at 107 deg against 73 deg; three-finger pinch in 56 % of the home episodes against 14 %.
+- Outcome: pinchHold gives the behaviour (a pinch kept through the fold, with more fingers) on both sheets. The fold rate is lower from home and higher from flat / lifted starts;
+  the new runs reset 25 % from home and 50 % lifted, the old ones 50 % and 33 %, so the reward's own part of that is not known (1 seed each, no control on the new code).

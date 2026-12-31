@@ -14,6 +14,8 @@
 #   Round 2: splitpolicy_gate_nopinch, and splitpolicy_ with any other curriculum / reward: from the policy that folds split.
 #   Round 3: diagpolicy_gate_pinch: from the newest snapshot of diag_prior_gate_pinch (the log's [px_train] prior= line says which).
 #   Round 5: strips_splitpolicy_gate_nopinch_slide: the slide penalty (200 per m) from the start, not only from the 9 cm gate on.
+#   pinchHold (2026-12-28): prior_gate_pinchHold = prior_gate_pinch plus the fold progress x 1.5 / 2 / 2.5 while the thumb and 1 / 2 / 3+ fingers
+#     pinch the moving half, below 120 deg (reward.pinch_hold_weights). Run name: keypoint_<sheet>_agentReset_inplace_pinchHold.
 #   SEED=1 by default; SMOKE=1: 5 epochs at 192 envs, no wandb; PARTITION=gpu_5090 for the RTX 5090 nodes
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -36,6 +38,7 @@ GPU=(); [ "${PARTITION:-}" = gpu_5090 ] && GPU=(--partition=gpu_5090 --gres=gpu:
 WAIT=0   # the run folder is named by the second: jobs that start together would share it
 for run in "${RUNS[@]}"; do
     IFS=_ read -r sheet start curriculum reward approach <<<"$run"
+    TAG="$run"
     [ -n "${SHEET[$sheet]+x}" ] || { echo "[launch] unknown sheet in $run" >&2; exit 2; }
     read -r -a ARGS <<<"${SHEET[$sheet]}"
     case "$start" in
@@ -53,6 +56,7 @@ for run in "${RUNS[@]}"; do
     case "$reward" in
         pinch) ARGS+=(env.reward.pinch_rew=25.0) ;;
         nopinch) ;;
+        pinchHold) ARGS+=(env.reward.pinch_rew=25.0 "env.reward.pinch_hold_weights=[1.0,1.5,2.0,2.5]"); TAG="keypoint_${sheet}_agentReset_inplace_pinchHold" ;;
         *) echo "[launch] unknown reward in $run" >&2; exit 2 ;;
     esac
     case "$approach" in
@@ -62,9 +66,9 @@ for run in "${RUNS[@]}"; do
         *) echo "[launch] unknown approach in $run" >&2; exit 2 ;;
     esac
     job=$(cluster/submit.sh --time=$TIME --no-requeue --job-name=px_train "${GPU[@]+"${GPU[@]}"}" \
-        "--exclude=bos14-node-[030,032,033,035,036,040,042,047,048,049,051,057,058,059,062,068,070,086,092,094,099,100,104,105,109,110,112,116,120,121,123]" \
+        "--exclude=bos14-node-[030,032,033,035,036,040,042,047,048,049,051,057,058,059,062,068,070,082,086,092,094,099,100,104,105,109,110,112,116,120,121,123]" \
         bash -c 'sleep "$0"; for k in 1 2 3 4; do "$@" && exit 0; echo "[launch] attempt $k failed"; done; exit 1' $WAIT \
-        env TRAIN_AUTO_RESUME=1 SMOKE="${SMOKE:-0}" RUN_TAG="$run" experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
+        env TRAIN_AUTO_RESUME=1 SMOKE="${SMOKE:-0}" RUN_TAG="$TAG" experiments/train.sh --task Isaacsimenvs-RigidCloth-Direct-v0 \
         --experiment experiments/dec27_agentReset/strips_diag_keypoint.yaml --shape_stats_every 25 "${ARGS[@]}" agent.params.seed="${SEED:-1}")
     echo "$run seed ${SEED:-1} job $job"
     WAIT=$((WAIT + 40))

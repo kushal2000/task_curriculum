@@ -129,6 +129,13 @@ def main(env_cfg, _agent_cfg) -> None:
     hold = {k: torch.zeros(n, device=dev) for k in ("steps", "touch", "two", "pinch", "last_step", "release_deg", "pinch_end_deg", "gap", "gap_max")}
     direction = None                                                             # 0 / 1 / 2 / 3: the fold travels towards 0 / 90 / 180 / 270 deg
     press = {k: torch.zeros(n, device=dev) for k in ("steps", "total", "peak")}   # downward finger force on the folded half [N]
+    # Which digits lift: per env, the steps with the crease at 5-60 deg and those where the thumb / a finger presses the moving half's outer face.
+    moving = inner.task.geometry.moving_idx
+    rest = torch.as_tensor(inner.backend.sheet_layout().rest_local, device=dev, dtype=torch.float32)[moving]
+    rest = rest - rest.mean(0)
+    digits = [name.removeprefix("r_").replace("_finger", "").replace("_distal", "") for name in inner.backend.robot_spec.fingertip_link_names]
+    thumb_id = inner.task.thumb
+    lift = {k: torch.zeros(n, device=dev) for k in ("steps", "only_thumb", "only_fingers", "both", *digits)}
     for _ in range(args.steps):
         with torch.no_grad():
             action = player.get_action(obs, deterministic=True)
@@ -163,6 +170,19 @@ def main(env_cfg, _agent_cfg) -> None:
         hold["pinch_end_deg"] = torch.where(pinch, angle, hold["pinch_end_deg"])
         hold["gap"] = torch.where(touch | ~live, torch.zeros_like(angle), hold["gap"] + 1)
         hold["gap_max"] = torch.where(touch, torch.maximum(hold["gap_max"], hold["gap"]), hold["gap_max"])   # gaps that end in a new touch
+        vector = inner.task.finger_force_vector
+        if vector is not None:
+            points = inner._step_state[1].points_w[:, moving]
+            points = points - points.mean(1, keepdim=True)
+            up = torch.linalg.cross(torch.einsum("m,nmd->nd", rest[:, 0], points), torch.einsum("m,nmd->nd", rest[:, 1], points))   # the inner face's side
+            up = up / up.norm(dim=-1, keepdim=True).clamp(min=1e-9)
+            lifts = torch.einsum("nfd,nd->nf", vector, up) < -0.1                 # [N] the half pushes the finger away from its outer face
+            low = ~ended & ~done & (angle > 5.0) & (angle < 60.0)
+            lifts &= low.unsqueeze(-1)
+            thumb, fingers = lifts[:, thumb_id], lifts[:, [i for i in range(len(digits)) if i != thumb_id]].any(-1)
+            for key, value in (("steps", low), ("only_thumb", thumb & ~fingers), ("only_fingers", fingers & ~thumb), ("both", thumb & fingers),
+                               *((digit, lifts[:, i]) for i, digit in enumerate(digits))):
+                lift[key] += value.float()
         holding = inner.task.fold_in_tolerance & ~ended & ~done
         down = force_z.clamp(min=0.0).sum(-1) * holding
         press["steps"] += holding.float()
@@ -201,6 +221,13 @@ def main(env_cfg, _agent_cfg) -> None:
         by_direction = "" if kind == "lifted" else ", at 0/90/180/270 deg " + " / ".join(f"{v:.1%}" for v in row["fold_by_direction"])
         print(f"[start] {kind:6s} envs {row['envs']:5d} fold {row['fold']:.1%}{by_direction}; ever over 10 / 45 deg {row['over10']:.0%} / {row['over45']:.0%}; "
               f"pressing down on the fold {row['press_mean']:.1f} N mean, {row['press_peak']:.1f} N peak; {row['reasons']}", flush=True)
+    # who lifts, in the folds from home, per direction: the mean share of the 5-60 deg steps
+    lift_digits = {}
+    for d in range(4):
+        on = (family == 0) & folded & (direction == d) & (lift["steps"] > 0)
+        if bool(on.any()):
+            lift_digits[90 * d] = dict(folds=int(on.sum()), **{k: float((lift[k] / lift["steps"].clamp(min=1))[on].mean()) for k in lift if k != "steps"})
+            print(f"[lift] home {90 * d:3d} deg: " + " ".join(f"{k} {v if k == 'folds' else format(v, '.0%')}" for k, v in lift_digits[90 * d].items()), flush=True)
     # the bank's low and lifted starts together, by the angle they start at
     held = torch.tensor([nm.endswith(("low", "lifted")) for nm in names], device=dev)[family]
     by_angle = []
@@ -233,7 +260,7 @@ def main(env_cfg, _agent_cfg) -> None:
                   f"lets go and touches again in {row['regrasp']:.0%}; {row['steps']:.0f} steps", flush=True)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "probe.json").write_text(json.dumps(dict(checkpoint=args.checkpoint, steps=args.steps, rows=rows, by_start=by_start, by_angle=by_angle, hold=holds)))
+    (out / "probe.json").write_text(json.dumps(dict(checkpoint=args.checkpoint, steps=args.steps, rows=rows, by_start=by_start, lift_digits=lift_digits, by_angle=by_angle, hold=holds)))
     env.close()
 
 

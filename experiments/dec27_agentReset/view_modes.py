@@ -13,7 +13,7 @@ from fold_direction import fold_direction  # this folder's
 from isaacsimenvs.scripts.visualization.live_viser import app, policies
 
 STARTS = {"home（手在远处）": "home", "平铺（手在板边）": "flat", "抬起（已夹住）": "lifted"}
-DIRECTIONS = {"随机": None, "0°": 0, "90°": 1, "180°": 2, "270°": 3}
+DIRECTIONS = {"随机": None, "上到下（90°）": 1, "右到左（0°）": 0, "左到右（180°）": 2, "下到上（270°）": 3}
 BANK_DIRECTION = {0: 3, 1: 0, 2: 2, 3: 1}   # the task's fold direction (quarter turns) -> the bank's number for it (from its sheets' headings)
 
 FINGERS = {"thumb": "拇指", "index": "食指", "middle": "中指", "ring": "无名指", "pinky": "小指"}
@@ -152,7 +152,7 @@ def make_feature(Feature):
         def hud(self, w):
             task = self.inner.task
             rows = [("起点", f"**{self.running[w][1]}**" if self.running[w] else "-"),
-                    ("折的方向", f"{90 * int(self.fold_direction[w])}°"),
+                    ("折的方向", [name for name, turns in DIRECTIONS.items() if turns == int(self.fold_direction[w])][0]),
                     ("折角", f"**{math.degrees(float(self.inner.backend.crease_angle()[w])):.0f}°**"),
                     ("夹住（拇指 + 至少 1 指）", "**是**" if bool(task.pinched()[w]) else "否"),
                     *((name, "没发力" if colour == NONE else f"{'🔴 内侧' if colour == INNER else '🔵 外侧'} **{force:.1f} N**")

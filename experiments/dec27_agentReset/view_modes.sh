@@ -1,13 +1,14 @@
 #!/bin/bash
 # view_modes.py for diag (port 8080) and strips (port 8081) side by side on one GPU. scratch: the run from scratch, its newest
 # snapshot and earlier ones; prior: the newest snapshot of every run from the Play prior;
-# split: the runs that started from the split policy, and that policy itself.
-#   cluster/submit.sh --time=08:00:00 --job-name=modes_viser experiments/dec27_agentReset/view_modes.sh scratch|prior|split
+# agentReset: the two pinchHold runs next to the same runs without the reset bank (every start from home);
+# split: the runs that started from the split policy, and that policy itself; pinchHold: the two pinchHold runs next to the old pinch reward runs.
+#   cluster/submit.sh --time=08:00:00 --job-name=modes_viser experiments/dec27_agentReset/view_modes.sh scratch|prior|split|pinchHold|agentReset
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 BANK=experiments/dec22_reset_bank/bank
 OUT=experiments/dec27_agentReset/results; mkdir -p $OUT
-POLICIES=${1:?usage: view_modes.sh scratch|prior|split}
+POLICIES=${1:?usage: view_modes.sh scratch|prior|split|pinchHold}
 WS=""; for d in third_party/viser_websockets .venv_isaacsim/viser_overlay; do [ -d "$d/websockets" ] && { WS="$PWD/$d"; break; }; done
 export PYTHONUNBUFFERED=1 OMNI_KIT_ACCEPT_EULA=YES PYTHONPATH="$WS:$PWD${PYTHONPATH:+:$PYTHONPATH}"
 menu() {   # <menu name> <job> <epoch, or "newest">
@@ -25,6 +26,10 @@ case "$POLICIES" in
              { menu "逐步收紧" 473879 newest; menu "起点策略（只学过 split）" $SPLIT 7200; } >$OUT/view_menu_diag.yml
              { menu "逐步收紧 seed 1" 473878 newest; menu "逐步收紧 seed 1" 473878 2300; menu "逐步收紧 seed 2" 475590 newest
                menu "逐步收紧+夹住奖励" 474751 newest; menu "起点策略（只学过 split）" $SPLIT 7200; } >$OUT/view_menu_strips.yml ;;
+    pinchHold) { menu "pinchHold" 476210 newest; menu "pinchHold" 476210 3000; menu "旧 pinch reward" 473885 newest; menu "旧 pinch reward" 473885 4200; } >$OUT/view_menu_diag.yml
+             { menu "pinchHold" 476170 newest; menu "pinchHold" 476170 3000; menu "旧 pinch reward" 473906 newest; menu "旧 pinch reward" 473906 4000; } >$OUT/view_menu_strips.yml ;;
+    agentReset) { menu "只从 home" 476176 4000; menu "AgentReset" 476210 4000; menu "只从 home" 476176 3700; menu "AgentReset" 476210 3700; } >$OUT/view_menu_diag.yml
+             { menu "只从 home" 476175 4000; menu "AgentReset" 476170 4000; menu "只从 home" 476175 3700; menu "AgentReset" 476170 3700; } >$OUT/view_menu_strips.yml ;;
     *) echo "[viewer] unknown policies $POLICIES (scratch, prior, split)" >&2; exit 2 ;;
 esac
 view() {   # <sheet> <port> <sheet overrides...>

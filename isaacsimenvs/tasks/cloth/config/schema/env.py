@@ -207,6 +207,11 @@ class RewardCfg:
     """How many of the four fingers must press against the thumb."""
     pinch_steps: int = 5
     """Policy steps in a row the pinch must last before it is paid."""
+    pinch_hold_weights: list[float] = []
+    """The pinchHold reward: entry ``k`` multiplies a step's fold progress reward while the thumb and ``k``
+    other fingers pinch the moving half (the last entry for more fingers), e.g. ``[1, 1.5, 2, 2.5]``. Empty: off."""
+    pinch_hold_max_deg: float = 120.0
+    """``pinch_hold_weights`` apply while the crease angle is below this; past it the progress is paid as usual."""
 
     def check(self) -> None:
         if self.fold_progress not in ("keypoint_error", "angle"):
@@ -216,6 +221,8 @@ class RewardCfg:
         if float(self.pinch_rew) < 0.0 or int(self.pinch_steps) < 1 or not 1 <= int(self.pinch_fingers) <= 4:
             raise ValueError(f"reward.pinch_rew must be >= 0, pinch_steps >= 1 and pinch_fingers in 1..4, got "
                              f"{self.pinch_rew}, {self.pinch_steps}, {self.pinch_fingers}")
+        if any(float(w) < 0.0 for w in self.pinch_hold_weights):
+            raise ValueError(f"reward.pinch_hold_weights must be >= 0, got {list(self.pinch_hold_weights)}")
         if self.angle_pieces not in ("lagging", "mean"):
             raise ValueError(f"reward.angle_pieces must be lagging or mean, got {self.angle_pieces!r}")
         if not 0.0 <= float(self.progress_max_tilt_deg) <= 180.0:
